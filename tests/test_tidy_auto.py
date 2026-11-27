@@ -108,7 +108,7 @@ class FakeClient:
 
 def _patch_client(monkeypatch, *, memory_auto: bool = True) -> None:
     FakeClient.instances = []
-    monkeypatch.setattr(cli, "LLMClient", FakeClient)
+    monkeypatch.setattr(cli, "create_client", lambda **kwargs: FakeClient(**kwargs))
     monkeypatch.setattr(
         cli,
         "load_config",

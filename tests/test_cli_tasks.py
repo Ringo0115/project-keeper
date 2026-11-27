@@ -45,7 +45,7 @@ def _patch_fake_llm(monkeypatch) -> None:
         def close(self) -> None:
             pass
 
-    monkeypatch.setattr("keeper.cli.LLMClient", FakeClient)
+    monkeypatch.setattr("keeper.cli.create_client", lambda **kwargs: FakeClient(**kwargs))
 
 
 def test_cli_add_and_list(tmp_path: Path, capsys) -> None:

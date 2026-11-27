@@ -66,8 +66,10 @@ keeper memory tidy --check           # 只看状态：是否该整理、预算�
 | 环境变量 | 默认值 | 说明 |
 |---|---|---|
 | `KEEPER_API_KEY` / `DEEPSEEK_API_KEY` | 无 | 必填 |
-| `KEEPER_BASE_URL` | `https://api.deepseek.com/v1` | OpenAI 兼容地址，需带版本号 |
+| `KEEPER_PROVIDER` | `openai` | 协议：`openai`（OpenAI Chat Completions）或 `anthropic`（Anthropic Messages） |
+| `KEEPER_BASE_URL` | `https://api.deepseek.com/v1` | 服务地址；`openai` 需带版本号（如 `/v1`），`anthropic` 不要带 `/v1` |
 | `KEEPER_MODEL` | `deepseek-chat` | 模型名 |
+| `KEEPER_MAX_TOKENS` | `8192` | 单次响应的最大 tokens（`anthropic` 必填项，其余协议忽略） |
 | `KEEPER_MAX_STEPS` | `30` | 单任务最大步数 |
 | `KEEPER_APPROVAL_TIMEOUT` | `60` | 等待 y/N 的秒数，`0` 表示不超时；超时按拒绝处理 |
 | `KEEPER_CONTEXT_WINDOW` | `65536` | 模型上下文窗口（tokens） |
@@ -76,6 +78,16 @@ keeper memory tidy --check           # 只看状态：是否该整理、预算�
 | `KEEPER_MEMORY_AUTO` | 开 | 会话 / 任务结束后自动整理记忆；`0` / `false` / `off` / `no` 关闭 |
 | `KEEPER_HOME` | `~/.keeper` | 全局项目注册表所在目录 |
 | `KEEPER_WORKER_<SLUG>_ARGV` | 见下 | 覆盖外部 worker 的启动命令，JSON 数组，`{input}` 为任务文本占位 |
+
+用 Anthropic 协议的服务时，把三行一起改：
+
+```ini
+KEEPER_PROVIDER=anthropic
+KEEPER_BASE_URL=https://你的服务地址           # 不要带 /v1，客户端会自己拼 /v1/messages
+KEEPER_MODEL=你的模型名
+```
+
+请求头走 `x-api-key` + `anthropic-version: 2023-06-01`；工具调用按 Anthropic 的 `tool_use` / `tool_result` 转换，会话与压缩仍保存 OpenAI 形状的消息，两种 provider 的会话文件可以互相续跑。
 
 ## 多项目与管理 agent
 

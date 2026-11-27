@@ -306,7 +306,7 @@ def test_cli_memory_tidy_with_fake_client(tmp_path, monkeypatch, capsys) -> None
         def close(self) -> None:
             self.closed = True
 
-    monkeypatch.setattr(cli, "LLMClient", FakeClient)
+    monkeypatch.setattr(cli, "create_client", lambda **kwargs: FakeClient(**kwargs))
     monkeypatch.setattr(
         cli,
         "load_config",

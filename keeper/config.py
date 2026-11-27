@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
+DEFAULT_PROVIDER = "openai"
+DEFAULT_MAX_TOKENS = 8192
 DEFAULT_MAX_STEPS = 30
 DEFAULT_APPROVAL_TIMEOUT = 60.0
 DEFAULT_CONTEXT_WINDOW = 65536
@@ -21,6 +23,8 @@ class Config:
     base_url: str
     api_key: str
     model: str
+    provider: str = DEFAULT_PROVIDER
+    max_tokens: int = DEFAULT_MAX_TOKENS
     max_steps: int = DEFAULT_MAX_STEPS
     temperature: float = 0.2
     approval_timeout: float = DEFAULT_APPROVAL_TIMEOUT
@@ -68,6 +72,8 @@ def load_config(*, model: str | None = None, max_steps: int | None = None) -> Co
     api_key = os.getenv("KEEPER_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or ""
     base_url = (os.getenv("KEEPER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     model_name = model or os.getenv("KEEPER_MODEL") or DEFAULT_MODEL
+    provider = (os.getenv("KEEPER_PROVIDER") or DEFAULT_PROVIDER).strip().lower()
+    max_tokens = _int_env("KEEPER_MAX_TOKENS", DEFAULT_MAX_TOKENS)
     steps = max_steps if max_steps is not None else _int_env("KEEPER_MAX_STEPS", DEFAULT_MAX_STEPS)
     approval_timeout = _float_env(
         "KEEPER_APPROVAL_TIMEOUT", DEFAULT_APPROVAL_TIMEOUT
@@ -80,6 +86,8 @@ def load_config(*, model: str | None = None, max_steps: int | None = None) -> Co
         base_url=base_url,
         api_key=api_key,
         model=model_name,
+        provider=provider,
+        max_tokens=max(max_tokens, 1),
         max_steps=max(steps, 1),
         approval_timeout=max(approval_timeout, 0.0),
         context_window=max(context_window, 1),

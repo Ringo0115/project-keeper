@@ -29,16 +29,20 @@ from keeper.events import (
     ToolCallEvent,
     ToolResultEvent,
 )
-from keeper.llm import LLMClient
+from keeper.llm import ChatClient, create_client
+from keeper.locate_answer import LocateAnswerError, parse_locate_answer
 from keeper.loop import AgentLoop
 from keeper.projects import (
     RegistryError,
     current_project,
+    keeper_home,
     load_registry,
     register_project,
+    set_project,
     use_project,
 )
 from keeper.prompts import manager_system_prompt
+from keeper.sub_agent_config import SubAgentConfigError, SubAgentConfigStore
 from keeper.workers import WorkerError, default_workers, roster_for
 from keeper.session import Session
 from keeper.task_runner import (
@@ -206,8 +210,7 @@ def _manager_main(argv: list[str]) -> int:
         print(_api_key_error(), file=sys.stderr)
         return 2
     session = Session.create(root, config.model)
-    llm = LLMClient(base_url=config.base_url, api_key=config.api_key, model=config.model,
-                    temperature=config.temperature)
+    llm = _make_llm(config)
     approver = StdioApprover(timeout=config.approval_timeout)
     tools = [ReadFileTool(root), ListDirTool(root), WriteFileTool(root), SearchTool(root),
              UpdateMemoryTool(root), RequestCheckpointTool(root), ShellTool(root),
@@ -325,6 +328,17 @@ def _task_events(changes: Iterable) -> list[TaskEvent]:
     ]
 
 
+def _make_llm(config: Config) -> ChatClient:
+    return create_client(
+        provider=config.provider,
+        base_url=config.base_url,
+        api_key=config.api_key,
+        model=config.model,
+        temperature=config.temperature,
+        max_tokens=config.max_tokens,
+    )
+
+
 def _api_key_error() -> str:
     return (
         "error: 没有找到 API key。\n"
@@ -364,14 +378,9 @@ def _execute_task(
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    llm: LLMClient | None = None
+    llm: ChatClient | None = None
     try:
-        llm = LLMClient(
-            base_url=config.base_url,
-            api_key=config.api_key,
-            model=config.model,
-            temperature=config.temperature,
-        )
+        llm = _make_llm(config)
         if prepared.repaired:
             print(
                 f"note: 修复了 {prepared.repaired} 个中断的工具调用（已写入会话）",
@@ -484,18 +493,13 @@ def _execute_task_worker(
         )
         return 2
 
-    llm: LLMClient | None = None
+    llm: ChatClient | None = None
     try:
         if spec.kind == "built-in":
             if not config.api_key:
                 print(_api_key_error(), file=sys.stderr)
                 return 2
-            llm = LLMClient(
-                base_url=config.base_url,
-                api_key=config.api_key,
-                model=config.model,
-                temperature=config.temperature,
-            )
+            llm = _make_llm(config)
         record = run_task_worker(
             project,
             store,
@@ -516,8 +520,7 @@ def _execute_task_worker(
             record_llm = llm
             own_llm = False
             if record_llm is None and config.api_key:
-                record_llm = LLMClient(base_url=config.base_url, api_key=config.api_key,
-                                       model=config.model, temperature=config.temperature)
+                record_llm = _make_llm(config)
                 own_llm = True
             if record_llm is not None:
                 _maybe_auto_tidy(root, config, record_llm, "task-worker",
@@ -709,6 +712,15 @@ def _project_main(argv: list[str]) -> int:
     sub.add_parser("list", help="列出已注册项目")
     show_parser = sub.add_parser("show", help="查看一个项目")
     show_parser.add_argument("id")
+    set_parser = sub.add_parser("set", help="修改部署指令或名册")
+    set_parser.add_argument("id")
+    set_parser.add_argument(
+        "--instructions", default=None, help="项目级部署指令（strip 后存）"
+    )
+    set_parser.add_argument(
+        "--worker", action="append", dest="workers", help="启用的 worker，可重复"
+    )
+    set_parser.add_argument("--default-worker", default=None, help="默认 worker")
     use_parser = sub.add_parser("use", help="选择当前项目")
     use_parser.add_argument("id")
 
@@ -753,10 +765,123 @@ def _project_main(argv: list[str]) -> int:
             print(f"instructions: {project.instructions}")
             return 0
 
+        if args.command == "set":
+            project = set_project(
+                args.id,
+                instructions=args.instructions,
+                workers=tuple(args.workers) if args.workers is not None else None,
+                default_worker=args.default_worker,
+            )
+            print(f"updated {project.id}")
+            return 0
+
         project = use_project(args.id)
         print(f"current project: {project.id}  {project.root}")
         return 0
     except RegistryError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+# ---------------------------------------------------------------------------
+# per-agent 配置（照搬 Orbital sub_agent_config_store）
+# ---------------------------------------------------------------------------
+
+
+def _sub_agent_store() -> SubAgentConfigStore:
+    """keeper 侧存储位置：``keeper_home()/sub_agent_config.json``。"""
+    return SubAgentConfigStore(str(keeper_home() / "sub_agent_config.json"))
+
+
+def _request_to_params(args: argparse.Namespace) -> dict[str, str]:
+    """照搬 Orbital api/routes/settings.py 的 _request_to_params：None 跳过。
+
+    Orbital 从 HTTP body 取值，这里从命令行参数取值；字段映射保持一致。
+    """
+    raw = {
+        "model": args.model,
+        "effort": args.effort,
+        "permission-mode": args.permission_mode,
+        "approval-mode": args.approval_mode,
+    }
+    return {k: v for k, v in raw.items() if v is not None}
+
+
+def _agent_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="keeper agent", description="per-agent 配置（参数覆盖 / 可执行文件位置）"
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    sub.add_parser("list", help="列出已持久化的 agent 参数")
+    config_parser = sub.add_parser(
+        "config", help="设置或查看一个 agent 的 CLI 参数（不带参数时为查看）"
+    )
+    config_parser.add_argument("slug")
+    config_parser.add_argument("--model", default=None)
+    config_parser.add_argument("--effort", default=None)
+    config_parser.add_argument("--permission-mode", default=None)
+    config_parser.add_argument("--approval-mode", default=None)
+
+    set_parser = sub.add_parser(
+        "set-override", help="保存用户指定的 agent 可执行文件位置（locate 覆盖）"
+    )
+    set_parser.add_argument("slug")
+    set_parser.add_argument(
+        "--answer", default="", help="agent 对 locate 提示的回答，或可执行文件路径"
+    )
+
+    clear_parser = sub.add_parser(
+        "clear-override", help="清除 locate 覆盖（参数保持不变）"
+    )
+    clear_parser.add_argument("slug")
+
+    args = parser.parse_args(argv)
+    store = _sub_agent_store()
+    try:
+        if args.command == "list":
+            print(json.dumps(store.all(), ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "config":
+            params = _request_to_params(args)
+            if params:
+                # 照搬 settings.py:put_sub_agent_config：store.set 负责校验与持久化。
+                cleaned = store.set(args.slug, params)
+                print(json.dumps(
+                    {"slug": args.slug, "config": cleaned}, ensure_ascii=False
+                ))
+                return 0
+            payload = {
+                "slug": args.slug,
+                "config": store.get(args.slug),
+                "schema": store.schema_for(args.slug),
+            }
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+            return 0
+
+        if args.command == "set-override":
+            # 照搬 settings.py:1510-1532（put_sub_agent_locate）：
+            # 解析 answer → set_override(binary, path_prepend, env=names)。
+            parsed = parse_locate_answer(args.answer)
+            cleaned = store.set_override(
+                args.slug,
+                binary=parsed.command,
+                path_prepend=list(parsed.path_prepend),
+                env={name: "" for name in parsed.env_names},
+            )
+            print(json.dumps(
+                {"slug": args.slug, "override": cleaned}, ensure_ascii=False
+            ))
+            return 0
+
+        # 照搬 settings.py:1534-1537（delete_sub_agent_locate）：只清 locate。
+        store.clear_override(args.slug)
+        print(json.dumps(
+            {"slug": args.slug, "override": None}, ensure_ascii=False
+        ))
+        return 0
+    except (SubAgentConfigError, LocateAnswerError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
@@ -814,12 +939,7 @@ def _memory_main(argv: list[str]) -> int:
         print(_api_key_error(), file=sys.stderr)
         return 2
 
-    llm = LLMClient(
-        base_url=config.base_url,
-        api_key=config.api_key,
-        model=config.model,
-        temperature=config.temperature,
-    )
+    llm = _make_llm(config)
     try:
         report = run_tidy(
             root, llm, force=True, trigger="manual", context_window=context_window
@@ -870,7 +990,7 @@ def _startup_tidy_hint(
 def _maybe_auto_tidy(
     root: Path,
     config: Config,
-    llm: LLMClient,
+    llm: ChatClient,
     trigger: str,
     *,
     no_tidy: bool = False,
@@ -980,12 +1100,7 @@ def _chat_main(argv: list[str]) -> int:
             file=sys.stderr,
         )
 
-    llm = LLMClient(
-        base_url=config.base_url,
-        api_key=config.api_key,
-        model=config.model,
-        temperature=config.temperature,
-    )
+    llm = _make_llm(config)
     registry = _build_registry(root)
     approver = StdioApprover(timeout=config.approval_timeout)
     loop = AgentLoop(
@@ -1049,12 +1164,22 @@ def main(argv: list[str] | None = None) -> int:
             print("\ninterrupted.", file=sys.stderr)
             return 130
 
+    if raw and raw[0] == "agent":
+        try:
+            return _agent_main(raw[1:])
+        except KeyboardInterrupt:
+            print("\ninterrupted.", file=sys.stderr)
+            return 130
+
     if raw and raw[0] == "manager":
         try:
             return _manager_main(raw[1:])
         except KeyboardInterrupt:
             print("\ninterrupted; manager session saved.", file=sys.stderr)
             return 130
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     if raw and raw[0] == "memory":
         try:
@@ -1066,6 +1191,9 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 130
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     if raw and raw[0] == "task":
         try:
@@ -1079,10 +1207,16 @@ def main(argv: list[str] | None = None) -> int:
         except TaskStoreError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
 
     try:
         return _chat_main(raw)
     except TaskStoreError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 

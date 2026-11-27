@@ -426,7 +426,7 @@ def test_cli_run_unassigned_task_still_uses_manager_loop(
             max_steps=5,
         ),
     )
-    monkeypatch.setattr("keeper.cli.LLMClient", FakeClient)
+    monkeypatch.setattr("keeper.cli.create_client", lambda **kwargs: FakeClient(**kwargs))
 
     assert main(["task", "run", task.id, "--root", str(tmp_path)]) == 0
     done = TaskStore.load(tmp_path).get(task.id)
