@@ -24,7 +24,8 @@ from typing import TYPE_CHECKING, Any, Iterable
 from keeper.events import ApprovalRequest
 from keeper.fanout import FanoutBatch
 from keeper.memory import FILE_NAMES, INJECTION_ORDER, memory_path
-from keeper.projects import Project
+from keeper.projects import Project, keeper_home
+from keeper.sub_agent_config import SubAgentConfigStore
 from keeper.tools.base import Tool, ToolResult, error
 from keeper.tools.fs import ListDirTool, ReadFileTool, SearchTool
 from keeper.tools.registry import Registry
@@ -46,6 +47,50 @@ _CLI_DEFAULTS = {
     "codex": ["codex", "exec", "-", "-s", "workspace-write"],
     "pi": ["pi", "--print"],
 }
+# per-agent 配置的位置与 Orbital 同名（``~/.keeper/sub_agent_config.json``）。
+CONFIG_FILE = "sub_agent_config.json"
+
+
+def _config_store() -> SubAgentConfigStore | None:
+    """读 per-agent 配置；文件不存在时返回 None，接入前行为保持不变。"""
+    path = keeper_home() / CONFIG_FILE
+    if not path.exists():
+        return None
+    return SubAgentConfigStore(str(path))
+
+
+def _prepend_path(path_prepend: list[str], base: str | None = None) -> str:
+    """``path_prepend`` in front of ``base`` (the daemon PATH by default),
+    each directory once."""
+    # 照搬 Orbital agent_os/agents/setup_engine.py:981-987。
+    existing = [p for p in (base if base is not None
+                            else os.environ.get("PATH", "")).split(os.pathsep) if p]
+    front = [p for p in path_prepend if p]
+    return os.pathsep.join(front + [p for p in existing if p not in front])
+
+
+def _worker_env(slug: str) -> dict[str, str] | None:
+    """子进程环境：locate 的 PATH/env 与参数型 env。
+
+    合并顺序照搬 Orbital agent_os/agents/setup_engine.py:1576-1625：locate
+    的 ``path_prepend`` 置于 PATH 最前，locate 的 env 不覆盖已存在的变量，
+    store 的参数型 env 用 ``setdefault``。没有配置文件时返回 None（Popen
+    继承父进程环境，行为与接入前一致）。
+    """
+    store = _config_store()
+    if store is None:
+        return None
+    env = dict(os.environ)
+    location = store.get_override(slug)
+    if location is not None:
+        if location.get("path_prepend"):
+            env["PATH"] = _prepend_path(list(location["path_prepend"]))
+        for name, value in (location.get("env") or {}).items():
+            if value and name not in env:
+                env[name] = value
+    for name, value in (store.build_extra_env(slug) or {}).items():
+        env.setdefault(name, value)
+    return env
 
 
 @dataclass(frozen=True)
@@ -190,12 +235,23 @@ def _cli_argv(slug: str, task: str) -> list[str]:
     # Windows 上 npm 装的是 .CMD 垫片，CreateProcess 只补 .exe 不补 .CMD；
     # 用 which() 解析成真实可执行文件路径，shell=False 才能直接启动。
     name = argv[0]
+    store = _config_store()
+    if store is not None:
+        # locate 覆盖：用户指定的可执行文件替换 argv[0]，仍走 which() 解析。
+        # 照搬 Orbital setup_engine.resolve_binary 的策略 0。
+        location = store.get_override(slug)
+        if location is not None:
+            name = location["binary"]
     resolved = shutil.which(name)
     if resolved is None:
         looks_like_path = Path(name).is_absolute() or os.sep in name or bool(os.altsep and os.altsep in name)
         hint = "" if looks_like_path else f"；可用环境变量 {key} 覆盖"
         raise ValueError(f"{name} 不存在或不是可执行文件{hint}")
     argv[0] = resolved
+    if store is not None:
+        # 照搬 Orbital setup_engine.py:1617-1629：持久化参数追加在自带参数
+        # 之后；重复时由 CLI 自己的「后值胜出」决定。
+        argv.extend(store.build_extra_args(slug))
     return argv
 
 
@@ -376,7 +432,7 @@ def kill_live_workers() -> list[int]:
 
 
 async def _claude_sdk_run(argv: list[str], context: str, root: Path,
-                          timeout: float) -> tuple[str, str, int]:
+                          timeout: float, slug: str) -> tuple[str, str, int]:
     """Run Claude through the SDK; only pre-query setup failures permit fallback."""
     try:
         from claude_agent_sdk import (ClaudeAgentOptions, ClaudeSDKClient,
@@ -391,15 +447,25 @@ async def _claude_sdk_run(argv: list[str], context: str, root: Path,
         return PermissionResultDeny(message="tool requires approval")
 
     try:
-        options = ClaudeAgentOptions(
-            cwd=str(root), permission_mode="default", can_use_tool=can_use_tool,
-            cli_path=native_claude_cli(argv[0]) or None,
-            env={**os.environ, "CLAUDECODE": ""},
+        options_kwargs: dict[str, Any] = {
+            "cwd": str(root), "permission_mode": "default", "can_use_tool": can_use_tool,
+            "cli_path": native_claude_cli(argv[0]) or None,
+            "env": {**(_worker_env(slug) or os.environ), "CLAUDECODE": ""},
             # 照 Orbital（sdk_transport.py:392）：SDK 默认 1 MiB 单行上限，
             # 一次大文件 Read 回来的 base64 工具结果就能把它撑爆并杀掉 reader。
             # 16 MiB 是余量，不是许可证。
-            max_buffer_size=16 * 1024 * 1024,
-        )
+            "max_buffer_size": 16 * 1024 * 1024,
+        }
+        # 照搬 Orbital sdk_transport.py:440-447：持久化的 model/effort 作为
+        # ClaudeAgentOptions 字段，而不是 argv。
+        store = _config_store()
+        params = store.get(slug) if store is not None else {}
+        if params.get("model") is not None:
+            options_kwargs["model"] = params["model"]
+        if params.get("effort") is not None and "effort" in getattr(
+                ClaudeAgentOptions, "__dataclass_fields__", {}):
+            options_kwargs["effort"] = params["effort"]
+        options = ClaudeAgentOptions(**options_kwargs)
         client = ClaudeSDKClient(options=options)
     except Exception as exc:
         raise _SDKUnavailable(f"SDK setup failed: {exc}") from exc
@@ -498,7 +564,8 @@ def _read_text(path: str) -> str:
         return ""
 
 
-def _run_cli(argv: list[str], context: str, root: Path, timeout: float) -> tuple[str, str, int]:
+def _run_cli(argv: list[str], context: str, root: Path, timeout: float,
+             slug: str) -> tuple[str, str, int]:
     """跑外部 CLI，stdout/stderr 各自落临时文件，返回 (stdout, stderr, 退出码)。
 
     照 Orbital ``proc_runner``：``communicate(timeout=)`` 超时时异常里的
@@ -509,13 +576,14 @@ def _run_cli(argv: list[str], context: str, root: Path, timeout: float) -> tuple
     """
     out_fd, out_name = tempfile.mkstemp(prefix="keeper-stdout-", suffix=".log")
     err_fd, err_name = tempfile.mkstemp(prefix="keeper-stderr-", suffix=".log")
+    env = _worker_env(slug)
     try:
         timed_out: subprocess.TimeoutExpired | None = None
         with os.fdopen(out_fd, "w", encoding="utf-8", errors="replace") as out_file, \
                 os.fdopen(err_fd, "w", encoding="utf-8", errors="replace") as err_file:
             proc = subprocess.Popen(argv, cwd=root, stdin=subprocess.PIPE, stdout=out_file,
                                     stderr=err_file, text=True, encoding="utf-8",
-                                    errors="replace", shell=False)
+                                    errors="replace", shell=False, env=env)
             _register_live(proc)
             try:
                 proc.communicate(input=context, timeout=timeout)
@@ -591,12 +659,14 @@ def _run_one_inner(project: Project, worker: WorkerSpec, brief: WorkerBrief, *, 
             if worker.slug == "claude-code":
                 try:
                     stdout, stderr_text, return_code = asyncio.run(
-                        _claude_sdk_run(argv, context, root, timeout))
+                        _claude_sdk_run(argv, context, root, timeout, worker.slug))
                 except _SDKUnavailable as exc:
                     logger.warning("Claude SDK unavailable before dispatch; falling back to Popen: %s", exc)
-                    stdout, stderr_text, return_code = _run_cli(argv, context, root, timeout)
+                    stdout, stderr_text, return_code = _run_cli(
+                        argv, context, root, timeout, worker.slug)
             else:
-                stdout, stderr_text, return_code = _run_cli(argv, context, root, timeout)
+                stdout, stderr_text, return_code = _run_cli(
+                    argv, context, root, timeout, worker.slug)
             reply = stdout.strip()
             stderr = stderr_text.strip()[:2000]
             with transcript_path.open("w", encoding="utf-8") as fh:

@@ -63,3 +63,46 @@ def test_memory_is_reread_on_every_call(tmp_path: Path) -> None:
     second = manager_system_prompt(tmp_path, _project(tmp_path), default_workers())
     assert "第二条决策" in second
     assert "第一条决策" not in second
+
+def _write_preferences(tmp_path: Path, monkeypatch, text: str) -> None:
+    home = tmp_path / "keeper-home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "user_preferences.md").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("KEEPER_HOME", str(home))
+
+
+def test_global_preferences_injected_before_deployment_instructions(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_preferences(tmp_path, monkeypatch, "回答尽量短。\n")
+    prompt = manager_system_prompt(
+        tmp_path, _project(tmp_path, instructions="先读 docs/"), default_workers()
+    )
+    assert "## Global User Preferences" in prompt
+    assert "回答尽量短。" in prompt
+    assert prompt.index("Global User Preferences") < prompt.index("先读 docs/")
+    assert prompt.index("Global User Preferences") < prompt.index("worker 名册：")
+
+
+def test_no_global_preferences_section_when_file_missing(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("KEEPER_HOME", str(tmp_path / "missing-home"))
+    prompt = manager_system_prompt(tmp_path, _project(tmp_path), default_workers())
+    assert "Global User Preferences" not in prompt
+
+
+def test_no_global_preferences_section_when_file_is_blank(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _write_preferences(tmp_path, monkeypatch, "  \n\t\n")
+    prompt = manager_system_prompt(tmp_path, _project(tmp_path), default_workers())
+    assert "Global User Preferences" not in prompt
+
+
+def test_global_preferences_are_truncated(tmp_path: Path, monkeypatch) -> None:
+    _write_preferences(tmp_path, monkeypatch, "x" * 20_050)
+    prompt = manager_system_prompt(tmp_path, _project(tmp_path), default_workers())
+    assert "x" * 20_000 in prompt
+    assert "... [truncated]" in prompt
+    assert "x" * 20_001 not in prompt

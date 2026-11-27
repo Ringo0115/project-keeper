@@ -7,8 +7,34 @@ from pathlib import Path
 from typing import Iterable
 
 from keeper.memory import render_memory
-from keeper.projects import Project
+from keeper.projects import Project, keeper_home
+from keeper.text_io import read_text_lenient
 from keeper.workers import WorkerSpec, render_roster
+
+# 照搬 Orbital agent_os/agent/prompt_builder.py:140 的截断上限。
+_BOOTSTRAP_TRUNCATE = 20_000
+
+
+def _read_truncated(filepath: str) -> str | None:
+    """Read a file, truncating at _BOOTSTRAP_TRUNCATE chars. Returns None if missing."""
+    # 照搬 Orbital agent_os/agent/prompt_builder.py:878-885。
+    content = read_text_lenient(filepath, limit=_BOOTSTRAP_TRUNCATE + 1)
+    if content is None:
+        return None
+    if len(content) > _BOOTSTRAP_TRUNCATE:
+        content = content[:_BOOTSTRAP_TRUNCATE] + "\n... [truncated]"
+    return content if content.strip() else None
+
+
+def _global_preferences() -> str | None:
+    """用户级个人偏好：``keeper_home()/user_preferences.md``。
+
+    段落格式照搬 Orbital agent_os/agent/prompt_builder.py:484-490。
+    """
+    content = _read_truncated(str(keeper_home() / "user_preferences.md"))
+    if content is None:
+        return None
+    return f"## Global User Preferences\n\n{content}"
 
 
 @dataclass(frozen=True)
@@ -113,6 +139,11 @@ def manager_system_prompt(
     ]
 
     instructions = project.instructions.strip()
+    # 全局个人偏好放在部署指令之前：Orbital 把它排在 semi-stable 段首位。
+    preferences = _global_preferences()
+    if preferences:
+        parts.append(preferences)
+
     if instructions:
         parts.append(
             "## 项目部署指令（优先）\n\n"

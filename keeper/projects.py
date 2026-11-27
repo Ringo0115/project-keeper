@@ -182,6 +182,23 @@ def _validate_project_id(project_id: str) -> None:
         )
 
 
+def _normalize_workers(
+    workers: tuple[str, ...] | None, default_worker: str | None
+) -> tuple[tuple[str, ...], str]:
+    """register_project 与 set_project 共用的名册规则（单一来源）。"""
+    normalized = tuple(worker.strip() for worker in (workers or ()))
+    if not normalized:
+        normalized = ((default_worker or DEFAULT_WORKER),)
+    if any(not worker for worker in normalized):
+        raise RegistryError("workers 不能包含空项")
+    default = default_worker or normalized[0]
+    if default not in normalized:
+        raise RegistryError(
+            f"默认 worker {default!r} 不在启用的 worker 里: {', '.join(normalized)}"
+        )
+    return normalized, default
+
+
 def register_project(
     root: Path,
     *,
@@ -206,16 +223,7 @@ def register_project(
         if other.root == root:
             raise RegistryError(f"该目录已注册为项目 {other.id}: {root}")
 
-    normalized = tuple(worker.strip() for worker in (workers or ()))
-    if not normalized:
-        normalized = ((default_worker or DEFAULT_WORKER),)
-    if any(not worker for worker in normalized):
-        raise RegistryError("workers 不能包含空项")
-    default = default_worker or normalized[0]
-    if default not in normalized:
-        raise RegistryError(
-            f"默认 worker {default!r} 不在启用的 worker 里: {', '.join(normalized)}"
-        )
+    normalized, default = _normalize_workers(workers, default_worker)
     display_name = (name or pid).strip() or pid
     project = Project(
         id=pid,
@@ -228,6 +236,44 @@ def register_project(
     registry.projects[pid] = project
     save_registry(registry)
     return project
+
+
+def set_project(
+    project_id: str,
+    *,
+    instructions: str | None = None,
+    workers: tuple[str, ...] | None = None,
+    default_worker: str | None = None,
+) -> Project:
+    """修改已注册项目的部署指令或名册；``None`` 表示该字段保持原值。
+
+    校验复用 register_project 的同一条名册规则（``_normalize_workers``）；
+    instructions 按 Orbital 项目设置的做法 strip 后存
+    （api/routes/agents_v2.py:864-866、1065-1067）。
+    """
+    registry = load_registry()
+    project = registry.projects.get(project_id)
+    if project is None:
+        known = ", ".join(sorted(registry.projects)) or "(none)"
+        raise RegistryError(f"未注册的项目: {project_id}；已注册: {known}")
+    updated_instructions = project.instructions
+    if instructions is not None:
+        updated_instructions = instructions.strip()
+    normalized, default = _normalize_workers(
+        workers if workers is not None else project.workers,
+        default_worker if default_worker is not None else project.default_worker,
+    )
+    updated = Project(
+        id=project.id,
+        name=project.name,
+        root=project.root,
+        workers=normalized,
+        default_worker=default,
+        instructions=updated_instructions,
+    )
+    registry.projects[project_id] = updated
+    save_registry(registry)
+    return updated
 
 
 def use_project(project_id: str) -> Project:

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import asyncio
+import os
 import shutil
 import sys
 import time
@@ -11,8 +12,17 @@ from pathlib import Path
 import pytest
 
 from keeper.context import WorkerBrief
-from keeper.dispatch import ScopedWriteTool, _cli_argv, _worker_registry, dispatch_fanout, dispatch_one
-from keeper.projects import Project
+from keeper.dispatch import (
+    ScopedWriteTool,
+    _cli_argv,
+    _run_cli,
+    _worker_env,
+    _worker_registry,
+    dispatch_fanout,
+    dispatch_one,
+)
+from keeper.projects import Project, keeper_home
+from keeper.sub_agent_config import SubAgentConfigStore
 from keeper.tools.dispatch import manager_dispatch_tools
 from keeper.workers import worker_memory_path
 
@@ -167,6 +177,9 @@ def _install_fake_claude_sdk(monkeypatch, *, pid=12345, slow=False):
     events = []
 
     class ClaudeAgentOptions:
+        # 真 SDK 的 dataclass 有 effort 字段；keeper 只在字段存在时才下发。
+        __dataclass_fields__ = {"effort": None}
+
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
@@ -316,3 +329,83 @@ def test_scoped_writer_blocks_memory_escape_symlink_and_forbidden(tmp_path):
     except (OSError, NotImplementedError):
         pytest.skip("symlink creation unavailable")
     assert not tool.execute({"path": "src/link", "content": "bad"}).ok
+
+
+# ---------------------------------------------------------------------------
+# per-agent 配置接入派发（A2）
+# ---------------------------------------------------------------------------
+
+
+def _store() -> SubAgentConfigStore:
+    return SubAgentConfigStore(str(keeper_home() / "sub_agent_config.json"))
+
+
+def test_cli_argv_appends_store_params(monkeypatch):
+    monkeypatch.setenv("KEEPER_WORKER_CODEX_ARGV", json.dumps([sys.executable, "{input}"]))
+    _store().set("codex", {"model": "gpt-5", "effort": "high"})
+    argv = _cli_argv("codex", "hello")
+    assert argv[0] == shutil.which(sys.executable)
+    assert argv[1:] == ["hello", "-m", "gpt-5", "-c", "model_reasoning_effort=high"]
+
+
+def test_cli_argv_locate_override_replaces_binary(tmp_path, monkeypatch):
+    binary = tmp_path / "myagent.exe"
+    binary.write_text("", encoding="utf-8")
+    _store().set_override("codex", binary=str(binary))
+    seen = []
+    monkeypatch.setattr(
+        "keeper.dispatch.shutil.which", lambda name: seen.append(name) or str(binary)
+    )
+    argv = _cli_argv("codex", "hello")
+    assert seen == [str(binary)]
+    assert argv[0] == str(binary)
+
+
+def test_worker_env_merges_locate_path_env_and_params(tmp_path):
+    binary = tmp_path / "dsh.exe"
+    binary.write_text("", encoding="utf-8")
+    node = tmp_path / "node"
+    node.mkdir()
+    _store().set_override(
+        "dsh", binary=str(binary), path_prepend=[str(node)],
+        env={"KEEPER_TEST_LOCATE": "1"},
+    )
+    _store().set("dsh", {"permission-mode": "read-only"})
+    env = _worker_env("dsh")
+    assert env["PATH"].split(os.pathsep)[0] == str(node)
+    assert env["KEEPER_TEST_LOCATE"] == "1"
+    assert env["DSH_PERMISSION_MODE"] == "read-only"
+
+
+def test_worker_env_is_none_without_config_file():
+    assert _worker_env("codex") is None
+
+
+def test_run_cli_passes_worker_env_to_child(tmp_path):
+    binary = tmp_path / "dsh.exe"
+    binary.write_text("", encoding="utf-8")
+    _store().set_override("dsh", binary=str(binary), env={"KEEPER_TEST_CHILD": "yes"})
+    code = "import os; print(os.environ.get('KEEPER_TEST_CHILD', ''))"
+    stdout, _stderr, rc = _run_cli(
+        [sys.executable, "-c", code], "", tmp_path, 10, "dsh"
+    )
+    assert (stdout.strip(), rc) == ("yes", 0)
+
+
+def test_claude_sdk_receives_store_model_and_effort(tmp_path, monkeypatch):
+    captured, _events = _install_fake_claude_sdk(monkeypatch)
+    _store().set("claude-code", {"model": "opus", "effort": "high"})
+    monkeypatch.setenv("KEEPER_WORKER_CLAUDE_CODE_ARGV", json.dumps([sys.executable, "{input}"]))
+    dispatch_one(project(tmp_path), WorkerBrief("sdk", "do", ("src",)), "claude-code", Approver())
+    assert captured["model"] == "opus"
+    assert captured["effort"] == "high"
+
+
+def test_dispatch_transcript_argv_contains_store_flags(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "KEEPER_WORKER_PI_ARGV", json.dumps([sys.executable, "-c", "print('ok')"])
+    )
+    _store().set("pi", {"model": "some/model"})
+    record = dispatch_one(project(tmp_path), WorkerBrief("pi", "do"), "pi", Approver())
+    text = Path(record.transcript).read_text(encoding="utf-8")
+    assert '"--model", "some/model"' in text
