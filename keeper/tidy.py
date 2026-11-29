@@ -974,7 +974,7 @@ def postpass(
 
 
 class TidyLLM(Protocol):
-    def chat(
+    async def chat(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
@@ -1157,7 +1157,7 @@ def _cited_sessions(texts: Sequence[str], available: set[str]) -> list[str]:
     return cited
 
 
-def run_tidy_pass(
+async def run_tidy_pass(
     root: Path,
     llm: TidyLLM,
     *,
@@ -1258,7 +1258,7 @@ def run_tidy_pass(
             error = "tidy pass timed out"
             break
         try:
-            response = llm.chat(messages, tools=tools, temperature=0.0)
+            response = await llm.chat(messages, tools=tools, temperature=0.0)
         except Exception as exc:
             error = f"LLM call failed: {type(exc).__name__}: {exc}"
             break
@@ -1603,7 +1603,7 @@ def check_due(
     )
 
 
-def run_tidy(
+async def run_tidy(
     root: Path,
     llm: TidyLLM,
     *,
@@ -1645,7 +1645,7 @@ def run_tidy(
             ended_at=_now_iso(),
         )
     try:
-        report = run_tidy_pass(
+        report = await run_tidy_pass(
             root,
             llm,
             trigger=trigger,
@@ -1836,7 +1836,7 @@ class RecordMemoryTool:
             return error(str(exc))
 
 
-def run_record_round(
+async def run_record_round(
     root: Path,
     llm: TidyLLM,
     *,
@@ -1909,7 +1909,7 @@ def run_record_round(
     failure = ""
     try:
         for _ in range(max_calls):
-            response = llm.chat(messages, tools=[tool.schema() for tool in tools], temperature=0.0)
+            response = await llm.chat(messages, tools=[tool.schema() for tool in tools], temperature=0.0)
             calls += 1
             message = getattr(response, "message", None)
             if not isinstance(message, dict):

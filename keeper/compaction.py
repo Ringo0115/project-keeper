@@ -629,7 +629,7 @@ def _summary_failure(
     return None
 
 
-def summarize(
+async def summarize(
     llm: Any,
     messages: list[dict[str, Any]],
     *,
@@ -654,7 +654,7 @@ def summarize(
     for _ in (1, 2):
         prompt = build(prepared, retry_note=failure)
         try:
-            response = llm.chat(
+            response = await llm.chat(
                 [{"role": "user", "content": prompt}],
                 tools=None,
                 temperature=0.0,

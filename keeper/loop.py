@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
+import functools
 import json
+import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Any, Generator, Iterator, Protocol
+from typing import Any, AsyncGenerator, Iterator, Protocol
 
 from keeper.approval import Approver, Decision, review
 from keeper.compaction import (
@@ -40,6 +46,36 @@ from keeper.prompts import TaskContext, system_prompt
 from keeper.session import SUMMARY_PREFIX, Session
 from keeper.tools.base import ToolResult, error
 from keeper.tools.registry import Registry
+from keeper.message_queue import PendingMessageQueue
+
+_EMPTY_RESPONSE_NUDGE_LIMIT = 2
+
+# 照 Orbital agent_os/agent/loop.py:64-85：工具使用独立进程级线程池，
+# 避免卡住的 shell 调用占满 asyncio 默认 executor。
+TOOL_POOL_SIZE = 16
+_tool_pool: ThreadPoolExecutor | None = None
+_tool_pool_lock = threading.Lock()
+
+
+def _tool_executor() -> ThreadPoolExecutor:
+    """首次派发工具时创建进程级专用线程池。"""
+    global _tool_pool
+    with _tool_pool_lock:
+        if _tool_pool is None:
+            _tool_pool = ThreadPoolExecutor(
+                max_workers=TOOL_POOL_SIZE,
+                thread_name_prefix="orbital-tool",
+            )
+        return _tool_pool
+
+
+async def _run_sync_tool(func: Any, /, *args: Any) -> Any:
+    """在专用工具池执行同步函数，并保留当前 contextvars。"""
+    loop = asyncio.get_running_loop()
+    context = contextvars.copy_context()
+    return await loop.run_in_executor(
+        _tool_executor(), functools.partial(context.run, func, *args)
+    )
 
 
 def _is_summary_message(message: dict[str, Any]) -> bool:
@@ -62,7 +98,7 @@ def _summary_body(message: dict[str, Any]) -> str:
 
 
 class ChatLLM(Protocol):
-    def chat(
+    async def chat(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
@@ -85,6 +121,8 @@ class AgentLoop:
         reserve_tokens: int = DEFAULT_RESERVE_TOKENS,
         keep_tokens: int = DEFAULT_KEEP_TOKENS,
         system_override: str | None = None,
+        steering_queue: PendingMessageQueue | None = None,
+        follow_up_queue: PendingMessageQueue | None = None,
     ) -> None:
         self.llm = llm
         self.registry = registry
@@ -100,6 +138,9 @@ class AgentLoop:
         self.context_window = context_window
         self.reserve_tokens = reserve_tokens
         self.keep_tokens = keep_tokens
+        # 注入队列便于输入端与 loop 共享同一实例；默认独立创建，读写限于本事件循环。
+        self.steering_queue = steering_queue or PendingMessageQueue()
+        self.follow_up_queue = follow_up_queue or PendingMessageQueue()
         # 最近一次有效响应的整次调用 token 数（含输出），以及它对应的
         # assistant 消息下标；其后追加的消息用估算补齐。
         self._usage_tokens: int | None = None
@@ -149,7 +190,7 @@ class AgentLoop:
         self._usage_tokens = tokens
         self._usage_index = len(self.session.messages) - 1
 
-    def _compact(self) -> Iterator[Event]:
+    async def _compact(self) -> AsyncGenerator[Event, None]:
         """压缩一次；摘要不可用时降级为确定性摘要，不让任务中断。"""
         threshold = self.context_window - self.reserve_tokens
         messages = self.session.messages
@@ -188,12 +229,12 @@ class AgentLoop:
                     history_text = _summary_body(history[-1]) or "（没有更早的历史记录）"
                     history_degraded = False
                 else:
-                    history_result = summarize(
+                    history_result = await summarize(
                         self.llm, history, max_input_tokens=max(1, threshold)
                     )
                     history_text = history_result.text
                     history_degraded = history_result.degraded
-                turn_result = summarize(
+                turn_result = await summarize(
                     self.llm,
                     turn_prefix,
                     max_input_tokens=max(1, threshold),
@@ -202,7 +243,7 @@ class AgentLoop:
                 summary = merge_split_summary(history_text, turn_result.text)
                 degraded = history_degraded or turn_result.degraded
             else:
-                result = summarize(
+                result = await summarize(
                     self.llm, prefix, max_input_tokens=max(1, threshold)
                 )
                 summary = result.text
@@ -248,47 +289,217 @@ class AgentLoop:
             degraded=degraded,
         )
 
-    def run(self, user_text: str) -> Iterator[Event]:
+    def _append_steering_messages(self, messages: list[Any]) -> None:
+        for message in messages:
+            if isinstance(message, str):
+                message = {"role": "user", "content": message}
+            self.session.append(message)
+
+    def _fail_truncated_tool_call(self, call: dict[str, Any]) -> Iterator[Event]:
+        """截断响应中的工具参数一律不安全，按 pi 原文回灌错误结果。"""
+        call_id = call.get("id") or ""
+        function = call.get("function") or {}
+        name = function.get("name") or ""
+        raw_args = function.get("arguments") or "{}"
+        try:
+            parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+            if not isinstance(parsed, dict):
+                raise ValueError("arguments must be a JSON object")
+            args = parsed
+            valid_json = True
+        except (json.JSONDecodeError, ValueError, TypeError):
+            args = {}
+            valid_json = False
+
+        yield ToolCallEvent(
+            call_id=call_id,
+            name=name,
+            args=args,
+            valid_json=valid_json,
+        )
+        result = error(
+            f'Tool call "{name}" was not executed: the response hit the output token limit, '
+            "so its arguments may be truncated. Re-issue the tool call with complete arguments."
+        )
+        self.session.append(
+            {"role": "tool", "tool_call_id": call_id, "content": result.content}
+        )
+        yield ToolResultEvent(
+            call_id=call_id,
+            name=name,
+            ok=False,
+            output=result.content,
+            duration_ms=0,
+        )
+
+    async def run(self, user_text: str) -> AsyncGenerator[Event, None]:
         self.session.append({"role": "user", "content": user_text})
         yield UserMessage(text=user_text)
 
-        for step in range(1, self.max_steps + 1):
-            yield StepStart(step=step)
+        # pi agent-loop.ts:184-185：进入内层循环前先取一次 steering。
+        pending_steering = self.steering_queue.drain()
+        self._append_steering_messages(pending_steering)
+        last_steering_poll_was_empty = not pending_steering
 
-            if self._should_compact():
-                yield from self._compact()
+        steps = 0
+        final_text = ""
+        empty_response_nudges = 0
+        while True:
+            has_more_tool_calls = True
 
-            request_messages = self._messages()
-            try:
-                response = self.llm.chat(
-                    request_messages,
-                    tools=self.registry.schemas(),
-                )
-            except Exception as exc:
-                yield ErrorEvent(message=f"LLM call failed: {exc}")
-                yield Stop(reason="llm_error")
+            # pi agent-loop.ts:193：无工具调用但 steering 有货时仍续跑内层循环。
+            while has_more_tool_calls and steps < self.max_steps:
+                steps += 1
+                yield StepStart(step=steps)
+
+                if self._should_compact():
+                    async for event in self._compact():
+                        yield event
+                    # pi agent-loop.ts:211-216：压缩后仅在前一次取件为空时补取，
+                    # 防止 one-at-a-time 模式在同一轮投递两条 steering。
+                    if last_steering_poll_was_empty:
+                        pending_steering = self.steering_queue.drain()
+                        self._append_steering_messages(pending_steering)
+                        last_steering_poll_was_empty = not pending_steering
+
+                request_messages = self._messages()
+                overflow_recovery_attempted = False
+                while True:
+                    try:
+                        response = await self.llm.chat(
+                            request_messages,
+                            tools=self.registry.schemas(),
+                        )
+                        break
+                    except Exception as exc:
+                        # LLMClient 已加载 keeper.llm；从已加载模块取异常类型，避免
+                        # loop 的导入额外触发 provider SDK 初始化。
+                        llm_module = sys.modules.get("keeper.llm")
+                        overflow_type = getattr(
+                            llm_module, "ContextOverflowError", None
+                        )
+                        if not isinstance(overflow_type, type) or not isinstance(
+                            exc, overflow_type
+                        ):
+                            yield ErrorEvent(message=f"LLM call failed: {exc}")
+                            yield Stop(reason="llm_error")
+                            return
+                        # pi coding-agent agent-session.ts:3171-3214：overflow 时压缩并重试，
+                        # 失败响应不无限循环；pi 的恢复上限是一次 compact-and-retry。
+                        if overflow_recovery_attempted:
+                            yield ErrorEvent(message=f"LLM call failed: {exc}")
+                            yield Stop(reason="llm_error")
+                            return
+                        overflow_recovery_attempted = True
+                        compacted = False
+                        async for event in self._compact():
+                            yield event
+                            if isinstance(event, CompactionDone):
+                                compacted = True
+                        if not compacted:
+                            yield ErrorEvent(message=f"LLM call failed: {exc}")
+                            yield Stop(reason="llm_error")
+                            return
+                        request_messages = self._messages()
+
+                message = response.message
+                self.session.append(message)
+                self._record_usage(response)
+                text = message.get("content") or ""
+                tool_calls = message.get("tool_calls") or []
+
+                if (
+                    getattr(response, "finish_reason", None) == "length"
+                    and tool_calls
+                ):
+                    # pi agent-loop.ts:274-280：length 截断时整批工具调用都不能执行。
+                    for call in tool_calls:
+                        for event in self._fail_truncated_tool_call(call):
+                            yield event
+                    pending_steering = self.steering_queue.drain()
+                    self._append_steering_messages(pending_steering)
+                    last_steering_poll_was_empty = not pending_steering
+                    continue
+
+                if not tool_calls:
+                    if not text.strip():
+                        # Orbital agent_os/agent/loop.py:1659-1693：保留空 assistant 响应，
+                        # 注入续写提示并先重试；判空先于 S2.3 的停机/队列轮询。
+                        if empty_response_nudges < _EMPTY_RESPONSE_NUDGE_LIMIT:
+                            empty_response_nudges += 1
+                            self.session.append(
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        "Your previous reply contained no visible text "
+                                        "and no tool call — the response appears to have "
+                                        f"been cut off (finish_reason={getattr(response, 'finish_reason', None)}). "
+                                        "Continue from where you stopped: produce the user-facing "
+                                        "message or the next tool call."
+                                    ),
+                                }
+                            )
+                            has_more_tool_calls = True
+                            continue
+                        failure = (
+                            f"The model returned {empty_response_nudges + 1} consecutive "
+                            "empty responses (no text, no tool calls). Giving up on this "
+                            "turn — retry, or switch the project's model."
+                        )
+                        self.session.append({"role": "system", "content": failure})
+                        self.session.note(failure)
+                        yield ErrorEvent(message=failure)
+                        yield Stop(reason="empty_response")
+                        return
+
+                    final_text = text
+                    # pi agent-loop.ts:305：即便本轮没有工具调用，也先 poll
+                    # steering；有货就注入并继续内层，不提前发 FinalAnswer。
+                    pending_steering = self.steering_queue.drain()
+                    self._append_steering_messages(pending_steering)
+                    last_steering_poll_was_empty = not pending_steering
+                    has_more_tool_calls = bool(pending_steering)
+                    continue
+
+                if text.strip():
+                    yield AssistantText(text=text)
+
+                for call in tool_calls:
+                    async for event in self._run_tool_call(call):
+                        yield event
+
+                # pi agent-loop.ts:305 的工具回合取件：在下次模型调用前注入。
+                pending_steering = self.steering_queue.drain()
+                self._append_steering_messages(pending_steering)
+                last_steering_poll_was_empty = not pending_steering
+
+            # 全局步数预算用尽且内层仍需继续时，维持 keeper 原有 max_steps 停机。
+            if steps >= self.max_steps and has_more_tool_calls:
+                self.session.note(f"stopped: max_steps ({self.max_steps})")
+                yield Stop(reason="max_steps")
                 return
 
-            message = response.message
-            self.session.append(message)
-            self._record_usage(response)
-            text = message.get("content") or ""
-            tool_calls = message.get("tool_calls") or []
-
-            if not tool_calls:
-                yield FinalAnswer(text=text)
+            # pi agent-loop.ts:311-327：内层自然结束后才取 follow-up；有货则作为新
+            # 用户输入开始外层下一轮，两队列都空时才最终返回。
+            if steps >= self.max_steps and self.follow_up_queue.has_items():
+                self.session.note(f"stopped: max_steps ({self.max_steps})")
+                yield Stop(reason="max_steps")
                 return
+            pending_follow_up = self.follow_up_queue.drain()
+            if pending_follow_up:
+                for queued_message in pending_follow_up:
+                    if isinstance(queued_message, str):
+                        queued_message = {"role": "user", "content": queued_message}
+                    self.session.append(queued_message)
+                    yield UserMessage(text=queued_message.get("content") or "")
+                continue
 
-            if text.strip():
-                yield AssistantText(text=text)
+            yield FinalAnswer(text=final_text)
+            return
 
-            for call in tool_calls:
-                yield from self._run_tool_call(call)
-
-        self.session.note(f"stopped: max_steps ({self.max_steps})")
-        yield Stop(reason="max_steps")
-
-    def _run_tool_call(self, call: dict[str, Any]) -> Iterator[Event]:
+    async def _run_tool_call(
+        self, call: dict[str, Any]
+    ) -> AsyncGenerator[Event, None]:
         call_id = call.get("id") or ""
         function = call.get("function") or {}
         name = function.get("name") or ""
@@ -315,9 +526,12 @@ class AgentLoop:
                 args=args,
                 valid_json=True,
             )
-            result, duration_ms = yield from self._gate_and_execute(
-                call_id, name, args
-            )
+            outcome: list[tuple[ToolResult, int]] = []
+            async for event in self._gate_and_execute(
+                call_id, name, args, outcome
+            ):
+                yield event
+            result, duration_ms = outcome[0]
 
         self.session.append(
             {"role": "tool", "tool_call_id": call_id, "content": result.content}
@@ -330,10 +544,14 @@ class AgentLoop:
             duration_ms=duration_ms,
         )
 
-    def _gate_and_execute(
-        self, call_id: str, name: str, args: dict[str, Any]
-    ) -> Generator[Event, None, tuple[ToolResult, int]]:
-        """审批门 + 执行。返回 (结果, 执行耗时)；耗时不含等待审批的时间。"""
+    async def _gate_and_execute(
+        self,
+        call_id: str,
+        name: str,
+        args: dict[str, Any],
+        outcome: list[tuple[ToolResult, int]],
+    ) -> AsyncGenerator[Event, None]:
+        """审批门 + 执行，通过 outcome 回传结果；耗时不含审批等待。"""
         tool = self.registry.get(name)
         if tool is not None:
             verdict = review(
@@ -351,10 +569,11 @@ class AgentLoop:
                     approved=False,
                     reason=reason,
                 )
-                return (
+                outcome.append((
                     error(f"denied: {reason}. The operation was not executed."),
                     0,
-                )
+                ))
+                return
 
             if verdict.decision is Decision.ASK:
                 request = ApprovalRequest(
@@ -364,6 +583,8 @@ class AgentLoop:
                     detail=verdict.detail,
                 )
                 yield request
+                # S3.2 会把审批读取异步化；本段按范围要求保持同步，因此
+                # approver.confirm 仍会在事件循环线程等待用户输入。
                 approved, reason = self._confirm(request)
                 yield ApprovalResult(
                     call_id=call_id,
@@ -372,18 +593,19 @@ class AgentLoop:
                     reason=reason,
                 )
                 if not approved:
-                    return (
+                    outcome.append((
                         error(
                             f"denied: {reason}. The operation was not executed; "
                             "adjust your approach."
                         ),
                         0,
-                    )
+                    ))
+                    return
 
         started = time.perf_counter()
-        result = self.registry.dispatch(name, args)
+        result = await _run_sync_tool(self.registry.dispatch, name, args)
         duration_ms = int((time.perf_counter() - started) * 1000)
-        return result, duration_ms
+        outcome.append((result, duration_ms))
 
     def _confirm(self, request: ApprovalRequest) -> tuple[bool, str]:
         if self.approver is None:
