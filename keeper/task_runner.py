@@ -6,9 +6,10 @@ Registry、Approver，便于测试。session 的生命周期由调用方关闭�
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator
+from typing import AsyncGenerator, Iterator
 
 from keeper.approval import Approver
 from keeper.config import (
@@ -111,6 +112,40 @@ def prepare_task_run(
     )
 
 
+def _async_events(events: AsyncGenerator[Event, None]) -> Iterator[Event]:
+    """把异步事件流桥接给同步 CLI：逐条驱动，拿到事件立刻交给调用方。
+
+    非交互入口（``render`` 的消费者）仍是同步函数。每条事件用同一个临时
+    事件循环驱动 ``__anext__``，事件一到就 yield，所以打印与审批的时序和
+    改造前一致（审批 ``_confirm`` 仍在本线程读键盘）。结束时取消未完成的
+    task 并关闭循环——等价 ``asyncio.run`` 的生命周期，只是拆成逐步执行。
+    """
+    loop = asyncio.new_event_loop()
+    try:
+        while True:
+            try:
+                event = loop.run_until_complete(events.__anext__())
+            except StopAsyncIteration:
+                return
+            yield event
+    finally:
+        pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+        for task in pending:
+            task.cancel()
+        if pending:
+            try:
+                loop.run_until_complete(
+                    asyncio.gather(*pending, return_exceptions=True)
+                )
+            except Exception:
+                pass
+        try:
+            loop.run_until_complete(events.aclose())
+        except Exception:
+            pass
+        loop.close()
+
+
 def run_task_once(
     prepared: PreparedTaskRun,
     *,
@@ -172,7 +207,7 @@ def run_task_once(
     )
 
     final_answer = False
-    for event in loop.run(prepared.message):
+    for event in _async_events(loop.run(prepared.message)):
         yield event
         if isinstance(event, FinalAnswer):
             final_answer = True

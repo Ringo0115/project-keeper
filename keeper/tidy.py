@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import math
@@ -1669,6 +1670,32 @@ async def run_tidy(
     return report
 
 
+def run_tidy_sync(
+    root: Path,
+    llm: TidyLLM,
+    *,
+    force: bool = False,
+    trigger: str = "manual",
+    now: datetime | None = None,
+    today: str | None = None,
+    session_id: str | None = None,
+    context_window: int | None = None,
+) -> TidyReport:
+    """同步边界（S3.4）：非交互 CLI 入口用 asyncio.run 调 async 实现。"""
+    return asyncio.run(
+        run_tidy(
+            root,
+            llm,
+            force=force,
+            trigger=trigger,
+            now=now,
+            today=today,
+            session_id=session_id,
+            context_window=context_window,
+        )
+    )
+
+
 def format_check(
     root: Path,
     decision: DueDecision,
@@ -1983,3 +2010,23 @@ async def run_record_round(
     finally:
         lock.release()
     return report
+
+
+def run_record_round_sync(
+    root: Path,
+    llm: TidyLLM,
+    *,
+    trigger: str,
+    session_id: str | None = None,
+    max_calls: int = TIDY_MAX_TOOL_CALLS,
+) -> TidyReport:
+    """同步边界（S3.4）：非交互 CLI 入口用 asyncio.run 调 async 实现。"""
+    return asyncio.run(
+        run_record_round(
+            root,
+            llm,
+            trigger=trigger,
+            session_id=session_id,
+            max_calls=max_calls,
+        )
+    )

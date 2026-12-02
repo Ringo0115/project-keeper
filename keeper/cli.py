@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import sys
+import threading
 from itertools import chain
 from pathlib import Path
 from typing import Iterable
 
 from keeper import __version__
-from keeper.approval import StdioApprover
+from keeper.approval import StdioApprover, SyncApproverAdapter
 from keeper.config import Config, load_config
 from keeper.events import (
     ApprovalRequest,
@@ -56,8 +58,8 @@ from keeper.tidy import (
     check_due,
     format_check,
     read_run_record,
-    run_record_round,
-    run_tidy,
+    run_record_round_sync,
+    run_tidy_sync,
 )
 from keeper.tools.checkpoint import RequestCheckpointTool
 from keeper.tools.dispatch import manager_dispatch_tools
@@ -136,6 +138,16 @@ def render(events: Iterable[Event]) -> None:
             print(line, file=sys.stderr)
 
 
+async def render_async(events) -> None:
+    async for event in events:
+        render([event])
+
+
+def _close_llm(llm: ChatClient) -> None:
+    """Close an async client at a synchronous CLI boundary."""
+    asyncio.run(llm.close())
+
+
 def _resolve_root(explicit: Path | None) -> Path:
     """--root 优先；否则已选项目根目录；再否则当前目录。
 
@@ -211,10 +223,21 @@ def _manager_main(argv: list[str]) -> int:
         return 2
     session = Session.create(root, config.model)
     llm = _make_llm(config)
-    approver = StdioApprover(timeout=config.approval_timeout)
+    input_pause = threading.Event()
+    keyboard_lock = threading.Lock()
+    approver = StdioApprover(
+        timeout=config.approval_timeout,
+        input_pause=input_pause,
+        keyboard_lock=keyboard_lock,
+    )
     tools = [ReadFileTool(root), ListDirTool(root), WriteFileTool(root), SearchTool(root),
              UpdateMemoryTool(root), RequestCheckpointTool(root), ShellTool(root),
-             *manager_dispatch_tools(project, approver, llm=llm, max_steps=config.max_steps)]
+             *manager_dispatch_tools(
+                 project,
+                 SyncApproverAdapter(approver),
+                 llm=llm,
+                 max_steps=config.max_steps,
+             )]
     loop = AgentLoop(llm=llm, registry=Registry(tools), session=session, root=root,
                      max_steps=config.max_steps, approver=approver,
                      context_window=config.context_window, reserve_tokens=config.reserve_tokens,
@@ -222,12 +245,14 @@ def _manager_main(argv: list[str]) -> int:
                      system_override=manager_system_prompt(root, project, roster_for(project), config.context_window))
     try:
         if args.message:
-            render(loop.run(" ".join(args.message)))
+            asyncio.run(render_async(loop.run(" ".join(args.message))))
             _maybe_auto_tidy(root, config, llm, "manager", no_tidy=args.no_tidy,
                              session_id=session.session_id)
             return 0
         render([SessionStart(session_id=session.session_id, path=str(session.path), model=config.model)])
-        rc, clean_exit = _repl(loop, session)
+        rc, clean_exit = asyncio.run(
+            _repl(loop, session, input_pause, keyboard_lock)
+        )
         if clean_exit:
             _maybe_auto_tidy(root, config, llm, "manager", no_tidy=args.no_tidy,
                              session_id=session.session_id)
@@ -236,7 +261,7 @@ def _manager_main(argv: list[str]) -> int:
         print("\ninterrupted; session saved.", file=sys.stderr)
         return 130
     finally:
-        llm.close()
+        _close_llm(llm)
         session.close()
 
 
@@ -260,38 +285,135 @@ def _open_session(
     return Session.create(root, model), False
 
 
-def _repl(loop: AgentLoop, session: Session) -> tuple[int, bool]:
+async def _read_keys(
+    loop: AgentLoop,
+    idle_lines: asyncio.Queue,
+    state: dict,
+    input_pause: threading.Event,
+    keyboard_lock: threading.Lock,
+) -> None:
+    """Windows TTY reader; poll without blocking the loop or using input()."""
+    import msvcrt
+
+    chars: list[str] = []
+    skip_extended = False
+    while True:
+        if input_pause.is_set() or not keyboard_lock.acquire(blocking=False):
+            await asyncio.sleep(0.03)
+            continue
+        char = None
+        try:
+            if not input_pause.is_set() and msvcrt.kbhit():
+                char = msvcrt.getwch()
+                if char in ("\x00", "\xe0"):
+                    skip_extended = True
+                    char = None
+        finally:
+            keyboard_lock.release()
+        if char is None:
+            await asyncio.sleep(0.03)
+            continue
+        if skip_extended:
+            skip_extended = False
+            continue
+        if char in ("\r", "\n"):
+            print()
+            line = "".join(chars)
+            chars.clear()
+            # Windows msvcrt 对两个提交键返回不同字符：普通回车是 '\r'，
+            # Ctrl+Enter 是 '\n'。语义照 pi（interactive-mode.ts:3500-3512,
+            # 4679-4688）：运行中回车 = steering（插进本轮），Ctrl+Enter =
+            # follow-up（排队等本轮结束）。空闲时两者都只是提交任务行。
+            follow_up = char == "\n"
+            if state["running"]:
+                text = line.strip()
+                if text:
+                    queue = (
+                        loop.follow_up_queue if follow_up else loop.steering_queue
+                    )
+                    queue.enqueue(text)
+            else:
+                await idle_lines.put(line)
+            continue
+        if char == "\x08":
+            if chars:
+                chars.pop()
+                print("\b \b", end="", flush=True)
+            continue
+        if char == "\x03":
+            chars.clear()
+            run_task = state.get("run_task")
+            if run_task is not None and not run_task.done():
+                run_task.cancel()
+            else:
+                await idle_lines.put(KeyboardInterrupt)
+            continue
+        if char == "\x1a":
+            chars.clear()
+            await idle_lines.put(EOFError)
+            continue
+        chars.append(char)
+        print(char, end="", flush=True)
+
+
+async def _repl(
+    loop: AgentLoop,
+    session: Session,
+    input_pause: threading.Event,
+    keyboard_lock: threading.Lock,
+) -> tuple[int, bool]:
     """交互模式；返回 ``(exit_code, clean_exit)``。
 
     只有 ``/exit``、``/quit`` 或 EOF 算 clean_exit；输入提示处 Ctrl+C
     不算，调用方据此决定是否在会话结束后自动整理记忆。
     """
     print("输入任务，/exit 退出，/session 查看会话文件。\n")
-    while True:
-        try:
-            text = input("> ").strip()
-        except EOFError:
-            print()
-            return 0, True
-        except KeyboardInterrupt:
-            print()
-            return 0, False
+    idle_lines: asyncio.Queue = asyncio.Queue()
+    state = {"running": False, "run_task": None}
+    reader = asyncio.create_task(
+        _read_keys(loop, idle_lines, state, input_pause, keyboard_lock)
+    )
+    try:
+        while True:
+            print("> ", end="", flush=True)
+            value = await idle_lines.get()
+            if value is EOFError:
+                return 0, True
+            if value is KeyboardInterrupt:
+                print()
+                return 0, False
+            text = value.strip()
 
-        if not text:
-            continue
-        if text in ("/exit", "/quit"):
-            return 0, True
-        if text == "/session":
-            print(session.path)
-            continue
-        if text.startswith("/"):
-            print("未知命令。可用：/exit, /session")
-            continue
+            if not text:
+                continue
+            if text in ("/exit", "/quit"):
+                return 0, True
+            if text == "/session":
+                print(session.path)
+                continue
+            if text.startswith("/"):
+                print("未知命令。可用：/exit, /session")
+                continue
 
+            try:
+                state["running"] = True
+                run_task = asyncio.create_task(render_async(loop.run(text)))
+                state["run_task"] = run_task
+                await run_task
+            except asyncio.CancelledError:
+                print(
+                    "\ninterrupted; 可以继续输入下一个任务。",
+                    file=sys.stderr,
+                )
+            finally:
+                state["run_task"] = None
+                state["running"] = False
+    finally:
+        reader.cancel()
         try:
-            render(loop.run(text))
-        except KeyboardInterrupt:
-            print("\ninterrupted; 可以继续输入下一个任务。", file=sys.stderr)
+            await reader
+        except asyncio.CancelledError:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -424,7 +546,7 @@ def _execute_task(
         return 0
     finally:
         if llm is not None:
-            llm.close()
+            _close_llm(llm)
         prepared.session.close()
 
 
@@ -526,7 +648,7 @@ def _execute_task_worker(
                 _maybe_auto_tidy(root, config, record_llm, "task-worker",
                                  no_tidy=no_tidy, session_id=None)
                 if own_llm:
-                    record_llm.close()
+                    _close_llm(record_llm)
             else:
                 print("[memory] record warning: no API key for memory record round", file=sys.stderr)
         return 0
@@ -535,7 +657,7 @@ def _execute_task_worker(
         return 2
     finally:
         if llm is not None:
-            llm.close()
+            _close_llm(llm)
 
 
 def _task_main(argv: list[str]) -> int:
@@ -941,7 +1063,7 @@ def _memory_main(argv: list[str]) -> int:
 
     llm = _make_llm(config)
     try:
-        report = run_tidy(
+        report = run_tidy_sync(
             root, llm, force=True, trigger="manual", context_window=context_window
         )
     except Exception as exc:
@@ -951,7 +1073,7 @@ def _memory_main(argv: list[str]) -> int:
         )
         return 2
     finally:
-        llm.close()
+        _close_llm(llm)
 
     print(report.text())
     if report.error:
@@ -1004,7 +1126,7 @@ def _maybe_auto_tidy(
     if not _tidy_enabled(config, no_tidy):
         return
     try:
-        record = run_record_round(
+        record = run_record_round_sync(
             root, llm, trigger=trigger, session_id=session_id
         )
         if record.outcome == "locked":
@@ -1013,7 +1135,7 @@ def _maybe_auto_tidy(
             print(f"[memory] record warning: {record.error or 'failed'}", file=sys.stderr)
         else:
             print(f"[memory] record {record.outcome}", file=sys.stderr)
-        report = run_tidy(
+        report = run_tidy_sync(
             root,
             llm,
             force=False,
@@ -1102,7 +1224,13 @@ def _chat_main(argv: list[str]) -> int:
 
     llm = _make_llm(config)
     registry = _build_registry(root)
-    approver = StdioApprover(timeout=config.approval_timeout)
+    input_pause = threading.Event()
+    keyboard_lock = threading.Lock()
+    approver = StdioApprover(
+        timeout=config.approval_timeout,
+        input_pause=input_pause,
+        keyboard_lock=keyboard_lock,
+    )
     loop = AgentLoop(
         llm=llm,
         registry=registry,
@@ -1123,7 +1251,10 @@ def _chat_main(argv: list[str]) -> int:
 
     try:
         if args.task:
-            render(chain([start], loop.run(" ".join(args.task))))
+            async def run_once():
+                render([start])
+                await render_async(loop.run(" ".join(args.task)))
+            asyncio.run(run_once())
             _maybe_auto_tidy(
                 root,
                 config,
@@ -1134,7 +1265,9 @@ def _chat_main(argv: list[str]) -> int:
             )
             return 0
         render([start])
-        rc, clean_exit = _repl(loop, session)
+        rc, clean_exit = asyncio.run(
+            _repl(loop, session, input_pause, keyboard_lock)
+        )
         if clean_exit:
             _maybe_auto_tidy(
                 root,
@@ -1149,7 +1282,7 @@ def _chat_main(argv: list[str]) -> int:
         print("\ninterrupted; session saved.", file=sys.stderr)
         return 130
     finally:
-        llm.close()
+        _close_llm(llm)
         session.close()
 
 

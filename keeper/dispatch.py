@@ -608,9 +608,24 @@ def _run_cli(argv: list[str], context: str, root: Path, timeout: float,
                 pass
 
 
+async def _consume_builtin(
+    loop: Any, context: str, submitted: list[str], state: dict[str, Any]
+) -> None:
+    """在内置 worker 的 asyncio.run 里消费 AgentLoop 的异步事件流。"""
+    async for event in loop.run(context):
+        if hasattr(event, "text") and event.__class__.__name__ == "FinalAnswer":
+            state["reply"] = event.text
+            state["result"] = "done" if submitted else "failed"
+        if event.__class__.__name__ == "Stop":
+            state["result"] = "failed"
+
+
 def _builtin_dispatch(project: Project, worker: WorkerSpec, brief: WorkerBrief, context: str,
                       *, llm: Any, max_steps: int, timeout: float) -> tuple[str, str, str | None, str]:
-    """Run an isolated AgentLoop. Shell and all mutating project tools are absent."""
+    """Run an isolated AgentLoop. Shell and all mutating project tools are absent.
+
+    内置 loop 现在是异步事件流；本函数是同步边界，用 ``asyncio.run`` 消费。
+    """
     from keeper.loop import AgentLoop
     from keeper.session import Session
     root = Path(project.root).resolve()
@@ -624,13 +639,9 @@ def _builtin_dispatch(project: Project, worker: WorkerSpec, brief: WorkerBrief, 
                          max_steps=max_steps, approver=_DispatchAuthorizedApprover(), system_override=(
                              "Restricted worker: MUST call submit_result with a non-empty summary before "
                              "finishing; a final answer alone is not delivery.\n" + context))
-        result = "failed"; reply = ""
-        for event in loop.run(context):
-            if hasattr(event, "text") and event.__class__.__name__ == "FinalAnswer":
-                reply = event.text
-                result = "done" if submitted else "failed"
-            if event.__class__.__name__ == "Stop":
-                result = "failed"
+        state: dict[str, Any] = {"result": "failed", "reply": ""}
+        asyncio.run(_consume_builtin(loop, context, submitted, state))
+        result, reply = state["result"], state["reply"]
         summary = submitted[-1] if submitted else "未交付结果：worker 结束时没有调用 submit_result"
         if not reply.strip(): reply = summary if not submitted else "内置 worker 未产生非空最终回复"
         return result, reply, transcript, summary

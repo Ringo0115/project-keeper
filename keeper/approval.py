@@ -6,10 +6,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import difflib
 import os
 import shlex
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -52,10 +54,25 @@ class Review:
     detail: str = ""
 
 
+@dataclass(frozen=True)
+class ApprovalDecision:
+    """审批回复的分类结果。
+
+    ``interruption`` 非空表示审批等待期间用户输入了一整行非审批文本；
+    按 Orbital ``agent_manager.py:3784-3882`` Case 1b 的语义，这行是用户
+    插话：当前审批按拒绝处理，整行交回 loop 作为 steering 消息送达。
+    """
+
+    approved: bool
+    interruption: str | None = None
+
+
 class Approver(Protocol):
     """审批器只负责回答「用户是否同意」，策略判断在 review() 里。"""
 
-    def confirm(self, request: ApprovalRequest) -> bool: ...
+    async def confirm(
+        self, request: ApprovalRequest
+    ) -> ApprovalDecision | bool: ...
 
 
 def review(
@@ -271,60 +288,135 @@ class StdioApprover:
         self,
         timeout: float = DEFAULT_TIMEOUT,
         stream: TextIO | None = None,
+        *,
+        input_pause: threading.Event | None = None,
+        keyboard_lock: threading.Lock | None = None,
     ) -> None:
         self.timeout = timeout
         self.stream = stream or sys.stderr
+        self.input_pause = input_pause
+        self.keyboard_lock = keyboard_lock
+
+    async def confirm(self, request: ApprovalRequest) -> ApprovalDecision:
+        self._set_input_pause(True)
+        try:
+            print(
+                f"approve {request.summary}? [y/N] ",
+                end="",
+                file=self.stream,
+                flush=True,
+            )
+            if request.detail:
+                print(request.detail, file=self.stream, flush=True)
+            try:
+                answer = await _read_line_async(
+                    self.timeout,
+                    self.stream,
+                    keyboard_lock=self.keyboard_lock,
+                )
+            except (EOFError, KeyboardInterrupt, OSError):
+                print(file=self.stream)
+                return ApprovalDecision(False)
+            print(file=self.stream)
+            if answer is None:
+                print(
+                    f"[approval] timeout after {self.timeout:g}s, denied",
+                    file=self.stream,
+                )
+                return ApprovalDecision(False)
+            text = answer.strip()
+            lowered = text.lower()
+            if lowered in {"y", "yes"}:
+                return ApprovalDecision(True)
+            if lowered in {"n", "no", ""}:
+                return ApprovalDecision(False)
+            # Orbital agent_manager.py:3784-3882 Case 1b：审批等待期间收到
+            # 非审批文本 = 用户插话，驳回当前审批并把整行交回 loop。
+            return ApprovalDecision(False, interruption=text)
+        finally:
+            self._set_input_pause(False)
+
+    def _set_input_pause(self, paused: bool) -> None:
+        if self.input_pause is None:
+            return
+        if self.keyboard_lock is not None:
+            self.keyboard_lock.acquire()
+        try:
+            self.input_pause.set() if paused else self.input_pause.clear()
+        finally:
+            if self.keyboard_lock is not None:
+                self.keyboard_lock.release()
+
+
+class SyncApproverAdapter:
+    """在既有同步派发边界中消费 async 审批器。"""
+
+    def __init__(self, approver: Approver) -> None:
+        self.approver = approver
 
     def confirm(self, request: ApprovalRequest) -> bool:
-        print(
-            f"approve {request.summary}? [y/N] ",
-            end="",
-            file=self.stream,
-            flush=True,
-        )
-        if request.detail:
-            print(request.detail, file=self.stream, flush=True)
-        try:
-            answer = _read_line(self.timeout)
-        except (EOFError, KeyboardInterrupt, OSError):
-            print(file=self.stream)
-            return False
-        print(file=self.stream)
-        if answer is None:
-            print(
-                f"[approval] timeout after {self.timeout:g}s, denied",
-                file=self.stream,
-            )
-            return False
-        return answer.strip().lower() in {"y", "yes"}
+        result = asyncio.run(self.approver.confirm(request))
+        if isinstance(result, ApprovalDecision):
+            # 同步派发边界没有对应的 steering 队列，插话只按拒绝处理。
+            return result.approved
+        return bool(result)
 
 
-def _read_line(timeout: float) -> str | None:
-    """读一行；TTY 下支持超时，非 TTY 依赖 EOF。超时返回 None。"""
+async def _read_line_async(
+    timeout: float,
+    stream: TextIO,
+    *,
+    keyboard_lock: threading.Lock | None = None,
+) -> str | None:
+    """异步读行；TTY 超时返回 None，非 TTY 保留 readline/EOF 语义。"""
     if timeout > 0 and sys.stdin.isatty():
         if os.name == "nt":
-            return _read_line_windows(timeout, sys.stderr)
-        return _read_line_posix(timeout)
+            return await _read_line_windows_async(
+                timeout, stream, keyboard_lock=keyboard_lock
+            )
+        return await asyncio.to_thread(_read_line_posix, timeout)
 
+    return await asyncio.to_thread(_read_line_non_tty)
+
+
+def _read_line_non_tty() -> str:
     line = sys.stdin.readline()
     if line == "":
         raise EOFError
     return line.rstrip("\r\n")
 
 
-def _read_line_windows(timeout: float, stream: TextIO) -> str | None:
+async def _read_line_windows_async(
+    timeout: float,
+    stream: TextIO,
+    *,
+    keyboard_lock: threading.Lock | None = None,
+) -> str | None:
     import msvcrt
 
     chars: list[str] = []
+    skip_extended = False
     deadline = time.monotonic() + timeout
     while True:
         if time.monotonic() >= deadline:
             return None
-        if not msvcrt.kbhit():
-            time.sleep(0.03)
+        acquired = keyboard_lock is None or keyboard_lock.acquire(blocking=False)
+        if not acquired:
+            await asyncio.sleep(0.03)
             continue
-
-        char = msvcrt.getwch()
+        char = None
+        try:
+            if msvcrt.kbhit():
+                char = msvcrt.getwch()
+        finally:
+            if keyboard_lock is not None:
+                keyboard_lock.release()
+        if char is None:
+            await asyncio.sleep(0.03)
+            continue
+        if skip_extended:
+            skip_extended = False
+            continue
         if char in ("\r", "\n"):
             return "".join(chars)
         if char == "\x08":
@@ -338,7 +430,7 @@ def _read_line_windows(timeout: float, stream: TextIO) -> str | None:
         if char == "\x1a":
             raise EOFError
         if char in ("\x00", "\xe0"):
-            msvcrt.getwch()
+            skip_extended = True
             continue
         chars.append(char)
         stream.write(char)

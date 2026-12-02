@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import inspect
 import json
 import sys
 import threading
@@ -13,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, AsyncGenerator, Iterator, Protocol
 
-from keeper.approval import Approver, Decision, review
+from keeper.approval import ApprovalDecision, Approver, Decision, review
 from keeper.compaction import (
     estimate_request_tokens,
     estimate_tokens,
@@ -612,9 +613,7 @@ class AgentLoop:
                     detail=verdict.detail,
                 )
                 yield request
-                # S3.2 会把审批读取异步化；本段按范围要求保持同步，因此
-                # approver.confirm 仍会在事件循环线程等待用户输入。
-                approved, reason = self._confirm(request)
+                approved, reason = await self._confirm(request)
                 yield ApprovalResult(
                     call_id=call_id,
                     tool=name,
@@ -636,11 +635,43 @@ class AgentLoop:
         duration_ms = int((time.perf_counter() - started) * 1000)
         outcome.append((result, duration_ms))
 
-    def _confirm(self, request: ApprovalRequest) -> tuple[bool, str]:
+    async def _confirm(self, request: ApprovalRequest) -> tuple[bool, str]:
         if self.approver is None:
             return False, "no approver configured (fail-closed)"
         try:
-            approved = bool(self.approver.confirm(request))
+            result = self.approver.confirm(request)
+            if inspect.isawaitable(result):
+                result = await result
         except Exception as exc:  # 审批器出问题也必须拒绝
             return False, f"approval failed: {type(exc).__name__}: {exc}"
+        interruption: str | None = None
+        if isinstance(result, ApprovalDecision):
+            approved = result.approved
+            interruption = result.interruption
+        else:
+            # 兼容仍返回 bool 的注入型 approver；StdioApprover 返回分类结果。
+            approved = bool(result)
+        if interruption:
+            # Orbital agent_manager.py:3784-3882 Case 1b：审批期间的插话
+            # 驳回当前审批，先把可见 system 提示行和插话按序排进 steering，
+            # 等当前工具结果的 denial 写回会话后，在下一个取件点作为用户
+            # 消息送达并继续回合。system 行入队而不是当场 append，避免插进
+            # assistant(tool_calls) 与 tool 结果之间破坏会话结构。
+            self.steering_queue.enqueue(
+                {
+                    "role": "system",
+                    "content": (
+                        f"[Pending approval for {request.tool or 'tool'} was "
+                        "dismissed because you sent a new message. The agent "
+                        "will continue without it.]"
+                    ),
+                }
+            )
+            self.steering_queue.enqueue(interruption)
+            print(
+                f"[approval] denied: user sent a new message while approval "
+                f"for {request.tool or 'tool'} was pending",
+                file=sys.stderr,
+            )
+            return False, "User sent a new message while approval was pending"
         return approved, "approved by user" if approved else "denied by user"
