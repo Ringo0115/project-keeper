@@ -97,6 +97,20 @@ def _summary_body(message: dict[str, Any]) -> str:
     return content
 
 
+def _split_previous_summary(
+    messages: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], str | None]:
+    """剥离旧摘要消息，返回（其余消息，最后一条旧摘要正文）。"""
+    rest: list[dict[str, Any]] = []
+    body: str | None = None
+    for message in messages:
+        if _is_summary_message(message):
+            body = _summary_body(message)
+        else:
+            rest.append(message)
+    return rest, body
+
+
 class ChatLLM(Protocol):
     async def chat(
         self,
@@ -229,8 +243,14 @@ class AgentLoop:
                     history_text = _summary_body(history[-1]) or "（没有更早的历史记录）"
                     history_degraded = False
                 else:
+                    fresh_history, previous_summary = _split_previous_summary(
+                        history
+                    )
                     history_result = await summarize(
-                        self.llm, history, max_input_tokens=max(1, threshold)
+                        self.llm,
+                        fresh_history,
+                        max_input_tokens=max(1, threshold),
+                        previous_summary=previous_summary,
                     )
                     history_text = history_result.text
                     history_degraded = history_result.degraded
@@ -243,11 +263,20 @@ class AgentLoop:
                 summary = merge_split_summary(history_text, turn_result.text)
                 degraded = history_degraded or turn_result.degraded
             else:
-                result = await summarize(
-                    self.llm, prefix, max_input_tokens=max(1, threshold)
-                )
-                summary = result.text
-                degraded = result.degraded
+                fresh, previous_summary = _split_previous_summary(prefix)
+                if not fresh:
+                    # 前缀只有旧摘要：直接沿用，不用再付一次摘要调用。
+                    summary = previous_summary or "（没有更早的历史记录）"
+                    degraded = False
+                else:
+                    result = await summarize(
+                        self.llm,
+                        fresh,
+                        max_input_tokens=max(1, threshold),
+                        previous_summary=previous_summary,
+                    )
+                    summary = result.text
+                    degraded = result.degraded
 
             projected = [
                 {"role": "system", "content": self.system},

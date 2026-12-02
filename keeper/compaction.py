@@ -68,6 +68,41 @@ _SUMMARY_INSTRUCTIONS = """你是 keeper 的上下文压缩器。下面是即将
 - [继续工作所需的关键路径、原文错误、数据、示例]
 """
 
+# 增量更新规则逐条译自 pi-agent ``compaction.ts:540-575`` 的
+# ``UPDATE_SUMMARIZATION_INSTRUCTIONS``；输出契约与 ``_SUMMARY_INSTRUCTIONS``
+# 相同（六段、标题一字不差、每段非空），只是从重写改为在旧摘要上更新。
+_UPDATE_SUMMARY_INSTRUCTIONS = """你是 keeper 的上下文压缩器。<conversation> 里是新消息，<previous-summary> 里是已有摘要。请在已有摘要上更新。
+
+要求：
+- 保留旧摘要中的全部既有信息。
+- 只新增新消息里的进度、决定和上下文。
+- Progress 段：已完成的项从「进行中」移到「已完成」。
+- 根据已完成的工作更新 Next Steps。
+- 文件路径、函数名、错误原文逐字保留。
+- 确实不再相关的条目才可以删。
+- 只输出下面六段，标题逐字照抄，不要添加其他标题或前后说明；每段必须有内容。
+
+## Goal
+[保留已有目标；任务扩大了就补充新目标]
+
+## Constraints & Preferences
+- [保留已有约束与偏好；补充新发现的]
+
+## Progress
+- [已完成 / 进行中 / 阻塞：保留原有已完成项，新完成的从进行中移到这里；已解决的阻塞移除]
+
+## Key Decisions
+- [保留全部已有决定；补充新决定和简短理由]
+
+## Next Steps
+1. [根据当前状态更新接下来应该做什么，按顺序]
+
+## Critical Context
+- [保留重要上下文；需要时补充新的关键路径、原文错误、数据、示例]
+
+保持每段简洁；文件路径、函数名、错误原文逐字保留。
+"""
+
 # pi-agent 的 turn prefix prompt 改写为中文；规则一致：只总结给出的内容，
 # 不推断或复述后面保留的消息。
 _TURN_PREFIX_INSTRUCTIONS = """下面是当前这一轮对话中较早、即将被丢弃的部分。后面的消息会另行保留，
@@ -345,17 +380,34 @@ def _retry_note(note: str | None) -> str:
 
 
 def build_summary_prompt(
-    messages: list[dict[str, Any]], retry_note: str | None = None
+    messages: list[dict[str, Any]],
+    retry_note: str | None = None,
+    *,
+    previous_summary: str | None = None,
 ) -> str:
-    """把被丢弃的前缀序列化进一次独立的摘要请求。"""
+    """把被丢弃的前缀序列化进一次独立的摘要请求。
+
+    有 ``previous_summary`` 时改用增量更新指令，并在 ``</conversation>``
+    之后追加 ``<previous-summary>`` 块（对应 pi-agent 的 update prompt）。
+    """
     conversation = json.dumps(messages, ensure_ascii=False, indent=2)
-    return (
-        _SUMMARY_INSTRUCTIONS
+    instructions = (
+        _UPDATE_SUMMARY_INSTRUCTIONS if previous_summary else _SUMMARY_INSTRUCTIONS
+    )
+    prompt = (
+        instructions
         + _retry_note(retry_note)
         + "\n<conversation>\n"
         + conversation
         + "\n</conversation>\n"
     )
+    if previous_summary:
+        prompt += (
+            "\n<previous-summary>\n"
+            + previous_summary
+            + "\n</previous-summary>\n"
+        )
+    return prompt
 
 
 def build_turn_prefix_prompt(
@@ -635,24 +687,31 @@ async def summarize(
     *,
     max_input_tokens: int | None = None,
     kind: str = "history",
+    previous_summary: str | None = None,
 ) -> SummaryResult:
     """生成摘要；不传 tools，低温。
 
     流程：可用性 + 段落检查 → 一次定向重试 → 确定性 ``_digest`` 兜底。
     传输错误不在这里二次重试（``LLMClient`` 已重试）；直接降级。
-    ``kind="turn_prefix"`` 时使用三段 prompt。
+    ``kind="turn_prefix"`` 时使用三段 prompt；``previous_summary`` 只在
+    ``kind="history"`` 时透传，用于增量更新。
     """
     prepared = prepare_summary_input(messages, max_input_tokens)
-    sections = SUMMARY_SECTIONS if kind == "history" else TURN_PREFIX_SECTIONS
-    build = (
-        build_summary_prompt if kind == "history" else build_turn_prefix_prompt
-    )
+    is_history = kind == "history"
+    sections = SUMMARY_SECTIONS if is_history else TURN_PREFIX_SECTIONS
 
     # 新设计：keeper 要求六段，Orbital 的 plain-prose 重试会违反这个契约，
     # 所以第二次尝试是「指出失败原因 + 重申六段」，而不是换一种摘要格式。
     failure: str | None = None
     for _ in (1, 2):
-        prompt = build(prepared, retry_note=failure)
+        if is_history:
+            prompt = build_summary_prompt(
+                prepared,
+                retry_note=failure,
+                previous_summary=previous_summary,
+            )
+        else:
+            prompt = build_turn_prefix_prompt(prepared, retry_note=failure)
         try:
             response = await llm.chat(
                 [{"role": "user", "content": prompt}],
