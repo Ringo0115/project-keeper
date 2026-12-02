@@ -118,6 +118,9 @@ class ChatLLM(Protocol):
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]] | None = None,
         temperature: float | None = None,
+        *,
+        cache: bool = False,
+        session_id: str | None = None,
     ) -> Any: ...
 
 
@@ -399,6 +402,8 @@ class AgentLoop:
                         response = await self.llm.chat(
                             request_messages,
                             tools=self.registry.schemas(),
+                            cache=True,
+                            session_id=self.session.session_id,
                         )
                         break
                     except Exception as exc:

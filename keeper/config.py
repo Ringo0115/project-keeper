@@ -32,6 +32,10 @@ class Config:
     reserve_tokens: int = DEFAULT_RESERVE_TOKENS
     keep_tokens: int = DEFAULT_KEEP_TOKENS
     memory_auto: bool = True
+    cache_retention: str = "short"
+    prompt_cache_key_mode: str = "auto"
+    supports_long_cache_retention: bool = True
+    cache_control_format: str = ""
 
 
 def _int_env(name: str, default: int) -> int:
@@ -66,6 +70,14 @@ def _bool_env(name: str, default: bool) -> bool:
     return default
 
 
+def _choice_env(name: str, allowed: set[str], default: str) -> str:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    value = raw.strip().lower()
+    return value if value in allowed else default
+
+
 def load_config(*, model: str | None = None, max_steps: int | None = None) -> Config:
     """优先级：显式参数 > 环境变量 > 默认值。"""
     load_dotenv()
@@ -82,6 +94,18 @@ def load_config(*, model: str | None = None, max_steps: int | None = None) -> Co
     reserve_tokens = _int_env("KEEPER_RESERVE_TOKENS", DEFAULT_RESERVE_TOKENS)
     keep_tokens = _int_env("KEEPER_KEEP_TOKENS", DEFAULT_KEEP_TOKENS)
     memory_auto = _bool_env("KEEPER_MEMORY_AUTO", True)
+    cache_retention = _choice_env(
+        "KEEPER_CACHE_RETENTION", {"none", "short", "long"}, "short"
+    )
+    prompt_cache_key_mode = _choice_env(
+        "KEEPER_PROMPT_CACHE_KEY_MODE", {"auto", "enabled", "disabled"}, "auto"
+    )
+    supports_long_cache_retention = _bool_env(
+        "KEEPER_SUPPORTS_LONG_CACHE_RETENTION", True
+    )
+    cache_control_format = _choice_env(
+        "KEEPER_CACHE_CONTROL_FORMAT", {"anthropic"}, ""
+    )
     return Config(
         base_url=base_url,
         api_key=api_key,
@@ -94,4 +118,8 @@ def load_config(*, model: str | None = None, max_steps: int | None = None) -> Co
         reserve_tokens=max(reserve_tokens, 0),
         keep_tokens=max(keep_tokens, 1),
         memory_auto=memory_auto,
+        cache_retention=cache_retention,
+        prompt_cache_key_mode=prompt_cache_key_mode,
+        supports_long_cache_retention=supports_long_cache_retention,
+        cache_control_format=cache_control_format,
     )

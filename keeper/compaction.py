@@ -717,6 +717,7 @@ async def summarize(
                 [{"role": "user", "content": prompt}],
                 tools=None,
                 temperature=0.0,
+                cache=False,
             )
         except Exception:
             # 传输层已经由 LLMClient 重试过；重复调用只会让失败更慢。

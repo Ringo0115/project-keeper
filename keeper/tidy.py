@@ -1259,7 +1259,7 @@ async def run_tidy_pass(
             error = "tidy pass timed out"
             break
         try:
-            response = await llm.chat(messages, tools=tools, temperature=0.0)
+            response = await llm.chat(messages, tools=tools, temperature=0.0, cache=False)
         except Exception as exc:
             error = f"LLM call failed: {type(exc).__name__}: {exc}"
             break
@@ -1936,7 +1936,7 @@ async def run_record_round(
     failure = ""
     try:
         for _ in range(max_calls):
-            response = await llm.chat(messages, tools=[tool.schema() for tool in tools], temperature=0.0)
+            response = await llm.chat(messages, tools=[tool.schema() for tool in tools], temperature=0.0, cache=False)
             calls += 1
             message = getattr(response, "message", None)
             if not isinstance(message, dict):

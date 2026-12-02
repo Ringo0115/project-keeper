@@ -95,10 +95,16 @@ _EPHEMERAL = {"type": "ephemeral"}
 _UNCACHEABLE_BLOCKS = ("thinking", "redacted_thinking")
 
 
-def _mark_last_block_before_runtime(messages: list[dict]) -> None:
+def _mark_last_block_before_runtime(
+    messages: list[dict],
+    marker: dict = _EPHEMERAL,
+) -> None:
     """Put the rolling breakpoint on the last block before the per-call runtime
     tail, in place. The tail changes on every call, so a marker after it would
-    write the whole conversation each call and never read it."""
+    write the whole conversation each call and never read it.
+
+    ``marker`` is the cache_control dict to attach (plain ephemeral for short
+    retention, or one carrying ``ttl: "1h"`` for long)."""
     from keeper.provider_context import _RUNTIME_MARKER, _RUNTIME_SEP
 
     folded_tail = _RUNTIME_SEP + _RUNTIME_MARKER
@@ -112,12 +118,12 @@ def _mark_last_block_before_runtime(messages: list[dict]) -> None:
                 # Next call this row has no tail, so the head's bytes are what
                 # the cached prefix must hold.
                 msg["content"] = [
-                    {"type": "text", "text": head, "cache_control": _EPHEMERAL},
+                    {"type": "text", "text": head, "cache_control": marker},
                     {"type": "text", "text": sep + tail},
                 ]
             else:
                 msg["content"] = [
-                    {"type": "text", "text": content, "cache_control": _EPHEMERAL},
+                    {"type": "text", "text": content, "cache_control": marker},
                 ]
             return
         if not isinstance(content, list):
@@ -129,7 +135,7 @@ def _mark_last_block_before_runtime(messages: list[dict]) -> None:
             if block.get("type") == "text" and (
                     not block.get("text") or block["text"].startswith(_RUNTIME_MARKER)):
                 continue
-            content[i] = {**block, "cache_control": _EPHEMERAL}
+            content[i] = {**block, "cache_control": marker}
             return
 
 
@@ -138,12 +144,17 @@ def translate_messages_to_anthropic(
     tools: list[dict] | None = None,
     *,
     cache: bool = False,
+    cache_retention: str = "short",
 ) -> dict:
     """Convert OpenAI-format messages and tool schemas to Anthropic API format.
 
     ``cache`` adds prompt-cache breakpoints: the static prompt, the end of the
     leading system rows (they change per run), and the conversation's last
     block before the runtime tail. ``system`` is then a list of text blocks.
+
+    ``cache_retention`` selects the breakpoint lifetime (only read when
+    ``cache`` is true): ``"long"`` sends ``{"ttl": "1h"}``, matching pi's long
+    retention; anything else sends plain ephemeral markers.
 
     Returns a dict with keys:
         system   -- str or None (extracted from system-role messages)
@@ -234,11 +245,16 @@ def translate_messages_to_anthropic(
             })
 
     if cache:
+        marker = (
+            {"type": "ephemeral", "ttl": "1h"}
+            if cache_retention == "long"
+            else _EPHEMERAL
+        )
         system: str | list | None = [{"type": "text", "text": p} for p in system_parts] or None
         if leading_system:
-            system[0]["cache_control"] = _EPHEMERAL
-            system[leading_system - 1]["cache_control"] = _EPHEMERAL
-        _mark_last_block_before_runtime(anthropic_messages)
+            system[0]["cache_control"] = marker
+            system[leading_system - 1]["cache_control"] = marker
+        _mark_last_block_before_runtime(anthropic_messages, marker=marker)
     else:
         system = "\n".join(system_parts) if system_parts else None
 
