@@ -145,6 +145,7 @@ def translate_messages_to_anthropic(
     *,
     cache: bool = False,
     cache_retention: str = "short",
+    supports_long_cache_retention: bool = True,
 ) -> dict:
     """Convert OpenAI-format messages and tool schemas to Anthropic API format.
 
@@ -153,8 +154,11 @@ def translate_messages_to_anthropic(
     block before the runtime tail. ``system`` is then a list of text blocks.
 
     ``cache_retention`` selects the breakpoint lifetime (only read when
-    ``cache`` is true): ``"long"`` sends ``{"ttl": "1h"}``, matching pi's long
-    retention; anything else sends plain ephemeral markers.
+    ``cache`` is true): ``"none"`` disables breakpoints entirely; ``"long"``
+    sends ``{"ttl": "1h"}`` when ``supports_long_cache_retention`` is true,
+    matching pi's getCacheControl
+    (packages/ai/src/api/anthropic-messages.ts:92-106); anything else sends
+    plain ephemeral markers.
 
     Returns a dict with keys:
         system   -- str or None (extracted from system-role messages)
@@ -244,10 +248,10 @@ def translate_messages_to_anthropic(
                 "input_schema": func.get("parameters", {}),
             })
 
-    if cache:
+    if cache and cache_retention != "none":
         marker = (
             {"type": "ephemeral", "ttl": "1h"}
-            if cache_retention == "long"
+            if cache_retention == "long" and supports_long_cache_retention
             else _EPHEMERAL
         )
         system: str | list | None = [{"type": "text", "text": p} for p in system_parts] or None

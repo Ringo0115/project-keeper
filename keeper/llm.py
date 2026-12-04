@@ -67,8 +67,27 @@ def _usage_dict(usage: Any) -> dict[str, Any]:
     # Keep the OpenAI usage vocabulary consumed by the existing loop.
     if "input_tokens" in result or "output_tokens" in result:
         mapped: dict[str, Any] = {}
-        if isinstance(result.get("input_tokens"), int):
-            mapped["prompt_tokens"] = result["input_tokens"]
+        input_tokens = result.get("input_tokens")
+        # Raw Anthropic usage uses *_input_tokens; keeper's TokenUsage keeps
+        # the same values as cache_read_tokens / cache_write_tokens.
+        cache_read = result.get(
+            "cache_read_input_tokens", result.get("cache_read_tokens")
+        )
+        cache_creation = result.get(
+            "cache_creation_input_tokens", result.get("cache_write_tokens")
+        )
+        if isinstance(input_tokens, int):
+            # Anthropic reports uncached input separately from cache reads and
+            # writes; pi sizes the prompt with all three
+            # (coding-agent/src/core/compaction/compaction.ts:141).
+            prompt_tokens = input_tokens
+            if isinstance(cache_read, int):
+                prompt_tokens += cache_read
+                mapped["cache_read_tokens"] = cache_read
+            if isinstance(cache_creation, int):
+                prompt_tokens += cache_creation
+                mapped["cache_write_tokens"] = cache_creation
+            mapped["prompt_tokens"] = prompt_tokens
         if isinstance(result.get("output_tokens"), int):
             mapped["completion_tokens"] = result["output_tokens"]
         mapped["total_tokens"] = mapped.get("prompt_tokens", 0) + mapped.get(
@@ -122,10 +141,14 @@ def _apply_anthropic_cache_control(
                 new_messages[index] = updated
             break
 
-    new_tools = None
-    if tools:
+    # pi's addCacheControlToLastTool returns early on an empty list and leaves
+    # it as-is (openai-completions.ts:1116-1126); keep the empty list instead
+    # of collapsing it to None.
+    new_tools: list[dict[str, Any]] | None = None
+    if tools is not None:
         new_tools = [dict(tool) for tool in tools]
-        new_tools[-1]["cache_control"] = cache_control
+        if new_tools:
+            new_tools[-1]["cache_control"] = cache_control
 
     for index in range(len(new_messages) - 1, -1, -1):
         message = new_messages[index]
@@ -181,6 +204,8 @@ class LLMClient:
         *,
         cache: bool = False,
         session_id: str | None = None,
+        max_tokens: int | None = None,
+        max_retries: int | None = None,
     ) -> LLMResponse:
         prompt_cache_key: str | None = None
         supports_key = self._prompt_cache_key_mode == "enabled" or (
@@ -221,13 +246,19 @@ class LLMClient:
             messages, tools = _apply_anthropic_cache_control(
                 messages, tools, cache_control
             )
+        client = (
+            self._client.with_options(max_retries=max_retries)
+            if max_retries is not None
+            else self._client
+        )
         try:
-            response = await self._client.chat.completions.create(
+            response = await client.chat.completions.create(
                 model=self._model,
                 messages=messages,
                 tools=tools or openai.NOT_GIVEN,
                 tool_choice="auto" if tools else openai.NOT_GIVEN,
                 temperature=self._temperature if temperature is None else temperature,
+                max_tokens=max_tokens or openai.NOT_GIVEN,
                 prompt_cache_key=prompt_cache_key or openai.NOT_GIVEN,
                 prompt_cache_retention=prompt_cache_retention or openai.NOT_GIVEN,
             )
@@ -259,11 +290,13 @@ class AnthropicClient:
         timeout: float = 600.0,
         max_tokens: int = 8192,
         cache_retention: str = "short",
+        supports_long_cache_retention: bool = True,
     ) -> None:
         self._model = model
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._cache_retention = cache_retention
+        self._supports_long_cache_retention = supports_long_cache_retention
         self._client = anthropic.AsyncAnthropic(
             base_url=base_url,
             api_key=api_key,
@@ -282,24 +315,35 @@ class AnthropicClient:
         *,
         cache: bool = False,
         session_id: str | None = None,
+        max_tokens: int | None = None,
+        max_retries: int | None = None,
     ) -> LLMResponse:
         # session_id 仅为与 LLMClient.chat 签名对齐（主循环统一传参）；
         # Anthropic 协议没有对应字段，收下不用。
         translated = translate_messages_to_anthropic(
-            messages, tools, cache=cache, cache_retention=self._cache_retention
+            messages,
+            tools,
+            cache=cache,
+            cache_retention=self._cache_retention,
+            supports_long_cache_retention=self._supports_long_cache_retention,
         )
         kwargs: dict[str, Any] = {
             "model": self._model,
             "messages": translated["messages"],
-            "max_tokens": self._max_tokens,
+            "max_tokens": max_tokens or self._max_tokens,
         }
         if translated["system"]:
             kwargs["system"] = translated["system"]
         if translated["tools"]:
             kwargs["tools"] = translated["tools"]
 
+        client = (
+            self._client.with_options(max_retries=max_retries)
+            if max_retries is not None
+            else self._client
+        )
         try:
-            response = await self._client.messages.create(**kwargs)
+            response = await client.messages.create(**kwargs)
         except (asyncio.TimeoutError, TimeoutError) as exc:
             raise LLMError("Request timed out") from exc
         except anthropic.APIStatusError as exc:
@@ -362,6 +406,7 @@ def create_client(
             timeout=timeout,
             max_tokens=max_tokens,
             cache_retention=cache_retention,
+            supports_long_cache_retention=supports_long_cache_retention,
         )
     raise ValueError(
         f"unknown KEEPER_PROVIDER: {provider!r}（可选：{', '.join(sorted(SUPPORTED_PROVIDERS))}）"
