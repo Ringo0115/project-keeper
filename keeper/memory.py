@@ -1,8 +1,14 @@
-"""项目运行时记忆：目标项目的 .agent/memory/ 下的 Markdown 文件。
+"""项目运行时记忆：目标项目的 keeper/ 下的 Markdown 文件。
 
 一条 entry = 一个顶层 ``- `` bullet；缩进行是它的细节；``## `` 是主题分组。
 替换旧条目时，旧条目整块原样移入 ``*_ARCHIVE.md``，新条目下写
 ``supersedes: <文件里匹配到的旧 bullet 原行>``，不删除。
+
+Layer-1 文件放在项目根的 ``keeper/``（对齐 Orbital 的 ``orbital/``，只是换成
+keeper 自己的名字），tidy 备份在 ``keeper/backups/``。锁、run record、
+checkpoint 标记等 keeper 内部状态仍放在 ``.agent/memory/``，不混进记忆正文。
+旧位置 ``.agent/memory/`` 在读取时兼容：新位置没有文件时回退到旧位置，写入
+一律走新位置。
 """
 
 from __future__ import annotations
@@ -16,7 +22,12 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
 
-MEMORY_DIR = Path(".agent") / "memory"
+LAYER1_DIR = Path("keeper")
+INTERNAL_DIR = Path(".agent") / "memory"
+# Kept as the Layer-1 directory name: tidy / record / tools import it for the
+# four memory files. Internal state uses INTERNAL_DIR explicitly.
+MEMORY_DIR = LAYER1_DIR
+LEGACY_MEMORY_DIR = Path(".agent") / "memory"
 MAX_MEMORY_BYTES = 1_000_000
 PREVIEW_DIFF_LINES = 80
 ARCHIVE_SECTION = "Superseded"
@@ -71,6 +82,124 @@ FILE_LABEL = {
     "lessons": "durable lessons",
     "project_state": "currently true project state",
 }
+
+# ---------------------------------------------------------------------------
+# In-file format contracts.
+#
+# One-line HTML comments on line 1: invisible in rendered Markdown, visible to
+# an agent that opens the raw file, and excluded from the file's budget. They
+# are code-owned scaffolding — every write re-asserts the current contract, so
+# a stale or missing header heals itself. The text is keeper's own wording
+# (Orbital's is GPL; only the mechanism is borrowed).
+# ---------------------------------------------------------------------------
+
+_ONE_ENTRY_SHAPE = (
+    "One entry is one top-level `- ` bullet that stands alone; optional detail "
+    "goes on indented lines under it. `## ` headings group entries by topic and "
+    "are not entries. Machine attributes (id, created, touched) ride in a "
+    "daemon-managed `<!--mem ...-->` comment under the bullet; never write or "
+    "edit those comments."
+)
+
+_SUPERSEDES_RULE = (
+    " When a {noun} changes, leave the old bullet in place and add the new one "
+    "with an indented line `supersedes: <the old bullet, word for word>`. The "
+    "old entry then moves to its archive."
+)
+
+FORMAT_HEADERS: dict[str, str] = {
+    "index": (
+        "<!--format INDEX is a navigation map only: one `- path — sentence` "
+        "bullet per folder or topic under `## ` headings. Do not record dates, "
+        "status, decisions or lessons here; those belong in PROJECT_STATE.md / "
+        "DECISIONS.md / LESSONS.md. Keep each `*_ARCHIVE.md` pointer line: it "
+        "says what that archive holds.-->"
+    ),
+    "project_state": (
+        "<!--format PROJECT_STATE records what is true NOW: current focus, "
+        "in-progress work, blockers, next steps. Overwrite stale lines; do not "
+        "append dated history. " + _ONE_ENTRY_SHAPE + " One fact per entry, "
+        "never duplicated into another section. Write concrete names, not "
+        "shorthand that needs this session's context. Things waiting on the "
+        "user belong in ASKS.md, not here.-->"
+    ),
+    "decisions": (
+        "<!--format DECISIONS records durable decisions: the bullet states what "
+        "was chosen and why in one sentence; alternatives and longer reasoning "
+        "go on indented lines. " + _ONE_ENTRY_SHAPE
+        + _SUPERSEDES_RULE.format(noun="decision") + "-->"
+    ),
+    "lessons": (
+        "<!--format LESSONS records durable heuristics and playbooks: the "
+        "bullet states the rule itself; the incident and the steps go on "
+        "indented lines. " + _ONE_ENTRY_SHAPE
+        + _SUPERSEDES_RULE.format(noun="lesson") + "-->"
+    ),
+}
+
+_FORMAT_KEY_BY_FILENAME = {FILE_NAMES[key]: key for key in FORMAT_HEADERS}
+
+
+def _format_comment_end(text: str, start: int) -> int:
+    """Index of the ``-->`` that closes the format comment at ``start``.
+
+    The contract text itself mentions ``<!--mem ...-->``, so the first ``-->``
+    on the line is not necessarily the closing one; take the last one before
+    the line break.
+    """
+    newline = text.find("\n", start)
+    line_end = len(text) if newline == -1 else newline
+    return text.rfind("-->", start, line_end)
+
+
+def ensure_format_header(content: str | None, key: str) -> str:
+    """Prepend the file's contract, or replace a stale one. Idempotent."""
+    header = FORMAT_HEADERS.get(key)
+    text = content or ""
+    if header is None:
+        return text
+    if text.lstrip().startswith("<!--format"):
+        return force_format_header(text, key)
+    nl = _detect_newline(text)
+    return header.replace("\n", nl) + nl + text
+
+
+def force_format_header(content: str | None, key: str) -> str:
+    """Replace a leading ``<!--format ...-->`` line with the current contract."""
+    header = FORMAT_HEADERS.get(key)
+    text = content or ""
+    if header is None:
+        return text
+    nl = _detect_newline(text)
+    stripped = text.lstrip()
+    if stripped.startswith("<!--format"):
+        start = text.find("<!--format")
+        end = _format_comment_end(text, start)
+        if end != -1:
+            prefix = text[:start]
+            after = text[end + 3:]
+            if after.startswith("\r\n"):
+                after = after[2:]
+            elif after.startswith("\n"):
+                after = after[1:]
+            return prefix + header.replace("\n", nl) + nl + after
+    return header.replace("\n", nl) + nl + text
+
+
+def strip_format_header(content: str | None) -> str:
+    """Drop a leading format contract; it is scaffolding, not memory."""
+    text = content or ""
+    stripped = text.lstrip()
+    if not stripped.startswith("<!--format"):
+        return text
+    start = text.find("<!--format")
+    end = _format_comment_end(text, start)
+    if end == -1:
+        return text
+    rest = text[end + 3:]
+    if rest.startswith("\r\n"):
+        return rest[2:]
+    return rest[1:] if rest.startswith("\n") else rest
 
 
 class MemoryOpError(ValueError):
@@ -137,13 +266,30 @@ class ApplyResult:
 # ---------------------------------------------------------------------------
 
 
+_LAYER1_NAMES = frozenset({*FILE_NAMES.values(), *ARCHIVE_NAMES.values()})
+
+
 def memory_path(root: Path, name: str) -> Path:
-    return Path(root).resolve() / MEMORY_DIR / name
+    """The path a memory file is written to.
+
+    The four Layer-1 files (and their archives) live in ``keeper/``; tidy
+    backups sit in ``keeper/backups/``; keeper's own locks / run records /
+    checkpoint markers stay in ``.agent/memory/``.
+    """
+    base = LAYER1_DIR if name in _LAYER1_NAMES else INTERNAL_DIR
+    return Path(root).resolve() / base / name
+
+
+def legacy_memory_path(root: Path, name: str) -> Path:
+    return Path(root).resolve() / LEGACY_MEMORY_DIR / name
 
 
 def read_memory_text(root: Path, name: str) -> str | None:
-    """读取 .agent/memory/ 下的一个文件；不存在返回 None。"""
-    return _read_optional(memory_path(root, name))
+    """Read a memory file, falling back to the pre-keeper/ location."""
+    text = _read_optional(memory_path(root, name))
+    if text is None and name in _LAYER1_NAMES:
+        text = _read_optional(legacy_memory_path(root, name))
+    return text
 
 
 def _read_optional(path: Path) -> str | None:
@@ -587,8 +733,8 @@ def _tokens(text: str) -> int:
 
 
 def memory_tokens(text: str | None) -> int:
-    """预算口径：剥离 mem 注释后的 UTF-8 字节数 // 3。"""
-    return _tokens(strip_mem_comments(text))
+    """预算口径：剥离 format 头与 mem 注释后的 UTF-8 字节数 // 3。"""
+    return _tokens(strip_mem_comments(strip_format_header(text)))
 
 
 def budget_scale(context_window: int | None) -> float:
@@ -641,10 +787,11 @@ def over_hard_budget(
     return bool(budgets) and memory_tokens(text) > budgets["hard"]
 
 
-def _counter_note(key: str, count: int) -> str:
+def _counter_note(key: str, count: int, *, in_section: bool = True) -> str:
     name = FILE_NAMES.get(key, "the memory file")
+    where = " in this section" if in_section else ""
     return (
-        f"- [... {count} more entries omitted — read .agent/memory/{name} "
+        f"- [... {count} more entries omitted{where} — read keeper/{name} "
         "for the full text ...]"
     )
 
@@ -667,10 +814,26 @@ def _head_within(text: str, hard_budget: int) -> str:
     return "\n".join(kept) + note
 
 
-def _compact_view(text: str) -> str:
-    """只保留 bullet 行，去掉缩进细节。"""
+def _recency_key(entry: Entry) -> tuple[str, str, int]:
+    """最新在前：先比 touched，再比 created，最后按文件位置。
+
+    没有 mem 注释的手写条目按最新处理，同 Orbital 的 ``_recency_key``。
+    """
+    mem = entry.mem or {}
+    return (
+        mem.get("touched") or "9999-99-99",
+        mem.get("created") or "9999-99-99",
+        entry.start,
+    )
+
+
+def _render_entries(
+    text: str,
+    entries: list[Entry],
+    hot: set[int],
+) -> str:
+    """所有 bullet 都渲染；只有 ``hot`` 里的条目保留缩进细节。"""
     lines = text.splitlines()
-    entries = parse_entries(text)
     by_start = {entry.start: entry for entry in entries}
     in_block: set[int] = set()
     for entry in entries:
@@ -680,6 +843,8 @@ def _compact_view(text: str) -> str:
         entry = by_start.get(index)
         if entry is not None:
             out.append(strip_mem_comments(entry.bullet))
+            if entry.start in hot:
+                out.extend(strip_mem_comments(detail) for detail in entry.details)
             continue
         if index in in_block or MEM_COMMENT_LINE_RE.match(line):
             continue
@@ -687,10 +852,46 @@ def _compact_view(text: str) -> str:
     return "\n".join(out)
 
 
-def _fold_view(text: str, key: str, hard_budget: int) -> str:
-    """按 ``## `` 分组折叠：每段保留最新一条，其余只留计数提示。"""
+def _detail_view(
+    text: str, entries: list[Entry], hard_budget: int
+) -> str | None:
+    """先保所有 bullet，再按 touched 从新到旧尽量保留细节；pinned 必留。
+
+    连 pinned 细节都放不下时返回 None，交给 ``_fold_view`` 按段折叠。
+    规则同 Orbital ``memory_entries._inject`` 的第 1、2 级。
+    """
+    full = _render_entries(text, entries, {entry.start for entry in entries})
+    if _tokens(full) <= hard_budget:
+        return full
+
+    pinned = {entry.start for entry in entries if is_pinned(entry)}
+    view = _render_entries(text, entries, pinned)
+    if _tokens(view) > hard_budget:
+        return None
+
+    ranked = sorted(
+        (entry for entry in entries if entry.start not in pinned and entry.details),
+        key=_recency_key,
+        reverse=True,
+    )
+    for entry in ranked:
+        trial = pinned | {entry.start}
+        rendered = _render_entries(text, entries, trial)
+        if _tokens(rendered) <= hard_budget:
+            pinned = trial
+            view = rendered
+    return view
+
+
+def _fold_view(
+    text: str, key: str, entries: list[Entry], hard_budget: int
+) -> str:
+    """按 ``## `` 分组折叠：每段优先留最新条目，只给 pinned 留细节。
+
+    规则同 Orbital ``memory_entries._fold_view``：每段至少留一条未 pinned
+    的最新条目；bullet 本身塞不下时才折叠，折叠后仍尽量把剩余 bullet 加回。
+    """
     lines = text.splitlines()
-    entries = parse_entries(text)
     by_start = {entry.start: entry for entry in entries}
     in_block: set[int] = set()
     for entry in entries:
@@ -699,43 +900,73 @@ def _fold_view(text: str, key: str, hard_budget: int) -> str:
     sections: dict[str | None, list[Entry]] = {}
     for entry in entries:
         sections.setdefault(entry.section, []).append(entry)
-    kept: set[int] = set()
+
+    shown: set[int] = {entry.start for entry in entries if is_pinned(entry)}
     for members in sections.values():
-        kept.add(
-            max(
-                members,
-                key=lambda entry: ((entry.mem or {}).get("touched", ""), entry.start),
-            ).start
-        )
+        unpinned = [entry for entry in members if not is_pinned(entry)]
+        if unpinned:
+            shown.add(max(unpinned, key=_recency_key).start)
 
-    out: list[str] = []
-    omitted = 0
-    for index, line in enumerate(lines):
-        entry = by_start.get(index)
-        if line.startswith("## "):
-            if omitted:
-                out.append(_counter_note(key, omitted))
-                omitted = 0
+    def render(shown: set[int]) -> str:
+        hidden: dict[str | None, int] = {}
+        for entry in entries:
+            if entry.start not in shown:
+                hidden[entry.section] = hidden.get(entry.section, 0) + 1
+        out: list[str] = []
+        current: str | None = None
+        noted: set[str | None] = set()
+
+        def note(section: str | None) -> None:
+            count = hidden.get(section, 0)
+            if count and section not in noted:
+                noted.add(section)
+                out.append(_counter_note(key, count, in_section=section is not None))
+
+        for index, line in enumerate(lines):
+            entry = by_start.get(index)
+            if line.startswith("## "):
+                note(current)
+                current = line[3:].strip()
+                out.append(strip_mem_comments(line))
+                continue
+            if line.startswith("# "):
+                note(current)
+                current = None
+                out.append(strip_mem_comments(line))
+                continue
+            if entry is not None:
+                if entry.start in shown:
+                    out.append(strip_mem_comments(entry.bullet))
+                    if is_pinned(entry):
+                        out.extend(
+                            strip_mem_comments(detail) for detail in entry.details
+                        )
+                continue
+            if index in in_block or MEM_COMMENT_LINE_RE.match(line):
+                continue
             out.append(strip_mem_comments(line))
-            continue
-        if entry is not None:
-            if entry.start in kept:
-                out.append(strip_mem_comments(entry.bullet))
-            else:
-                omitted += 1
-            continue
-        if index in in_block or MEM_COMMENT_LINE_RE.match(line):
-            continue
-        out.append(strip_mem_comments(line))
-    if omitted:
-        out.append(_counter_note(key, omitted))
+        note(current)
 
-    collapsed: list[str] = []
-    for line in out:
-        if not line.strip() and collapsed and not collapsed[-1].strip():
-            continue
-        collapsed.append(line)
-    return _head_within("\n".join(collapsed), hard_budget)
+        collapsed: list[str] = []
+        for line in out:
+            if not line.strip() and collapsed and not collapsed[-1].strip():
+                continue
+            collapsed.append(line)
+        return "\n".join(collapsed)
+
+    view = render(shown)
+    ranked = sorted(
+        (entry for entry in entries if entry.start not in shown),
+        key=_recency_key,
+        reverse=True,
+    )
+    for entry in ranked:
+        trial = shown | {entry.start}
+        rendered = render(trial)
+        if _tokens(rendered) <= hard_budget:
+            shown = trial
+            view = rendered
+    return _head_within(view, hard_budget)
 
 
 def inject_view(text: str | None, key: str, hard_budget: int) -> str:
@@ -745,15 +976,17 @@ def inject_view(text: str | None, key: str, hard_budget: int) -> str:
     """
     if not text:
         return text or ""
+    text = strip_format_header(text)
     visible = strip_mem_comments(text)
     if _tokens(visible) <= hard_budget:
         return text if visible == text else visible
     if key not in ENTRY_FILES:
         return _head_within(visible, hard_budget)
-    compact = _compact_view(text)
-    if _tokens(compact) <= hard_budget:
-        return compact
-    return _fold_view(text, key, hard_budget)
+    entries = parse_entries(text)
+    detail = _detail_view(text, entries, hard_budget)
+    if detail is not None:
+        return detail
+    return _fold_view(text, key, entries, hard_budget)
 
 
 def build_index(
@@ -765,7 +998,7 @@ def build_index(
     for key in ENTRY_FILES:
         count = len(parse_entries(live.get(key)))
         lines.append(
-            f"- .agent/memory/{FILE_NAMES[key]} — "
+            f"- keeper/{FILE_NAMES[key]} — "
             f"{FILE_LABEL[key]} ({_entries_phrase(count)})"
         )
     lines.extend(["", "## Archives", ""])
@@ -773,7 +1006,7 @@ def build_index(
         count = len(parse_entries(archives.get(key)))
         noun = FILE_NOUN[key]
         label = f"{count} archived {noun}" if count == 1 else f"{count} archived {noun}s"
-        lines.append(f"- .agent/memory/{ARCHIVE_NAMES[key]} — {label}")
+        lines.append(f"- keeper/{ARCHIVE_NAMES[key]} — {label}")
     return "\n".join(lines) + "\n"
 
 
@@ -934,11 +1167,11 @@ def plan_update(root: Path, args: dict[str, Any]) -> MemoryPlan:
         supersedes = None
 
     live: dict[str, str | None] = {
-        name: _read_optional(memory_path(root, FILE_NAMES[name]))
+        name: read_memory_text(root, FILE_NAMES[name])
         for name in INJECTION_ORDER
     }
     archives: dict[str, str | None] = {
-        name: _read_optional(memory_path(root, ARCHIVE_NAMES[name]))
+        name: read_memory_text(root, ARCHIVE_NAMES[name])
         for name in ENTRY_FILES
     }
 
@@ -1029,6 +1262,9 @@ def _add_change(
     before: str | None,
     after: str,
 ) -> None:
+    key = _FORMAT_KEY_BY_FILENAME.get(path.name)
+    if key is not None:
+        after = ensure_format_header(after, key)
     if before != after:
         changes.append(FileChange(path=path, before=before, after=after))
 
@@ -1039,7 +1275,7 @@ def _add_change(
 
 
 def _label(path: Path) -> str:
-    return f".agent/memory/{path.name}"
+    return f"keeper/{path.name}"
 
 
 def format_plan(plan: MemoryPlan) -> str:
@@ -1079,7 +1315,14 @@ def format_plan(plan: MemoryPlan) -> str:
 
 
 def atomic_write(path: Path, text: str) -> None:
-    """同目录临时文件 + flush + os.replace；newline="" 保留 CRLF。"""
+    """同目录临时文件 + flush + os.replace；newline="" 保留 CRLF。
+
+    这是记忆文件唯一的写盘汇合点：Layer-1 文件在落盘前重新断言 format 头，
+    tidy / record / tool 的写入因此都不会把契约写丢。
+    """
+    key = _FORMAT_KEY_BY_FILENAME.get(path.name)
+    if key is not None:
+        text = ensure_format_header(text, key)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".keeper-tmp")
     try:
@@ -1126,7 +1369,7 @@ def _render_memory(root: Path, context_window: int | None = None) -> str:
     for key in INJECTION_ORDER:
         name = FILE_NAMES[key]
         try:
-            text = _read_optional(memory_path(root, name))
+            text = read_memory_text(root, name)
         except Exception as exc:  # 单个文件坏了也不能让 CLI 起不来
             parts.append(
                 f"{MEMORY_SECTION_PREFIX}{name}\n\n"

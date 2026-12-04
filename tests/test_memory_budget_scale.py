@@ -92,9 +92,12 @@ def test_inject_view_uses_scaled_hard_budget() -> None:
     )
 
     assert "x" * 150 in default_view
-    # 小窗口超 hard 后先丢 detail，条目仍在；预算口径不变。
-    assert "x" * 150 not in small_view
+    # 小窗口超 hard 后先瘦身：所有 bullet 保留，detail 只留最近的、塞得下的。
+    assert "x" * 150 in small_view
+    assert small_view.count("x" * 150) < 50
     assert "- Entry 49" in small_view
+    assert "- Entry 0" in small_view
+    assert memory_tokens(small_view) <= small_budgets["decisions"]["hard"]
 
 
 def test_system_prompt_and_render_memory_scale_with_window(tmp_path) -> None:
@@ -106,12 +109,16 @@ def test_system_prompt_and_render_memory_scale_with_window(tmp_path) -> None:
     full = render_memory(tmp_path)
     small = render_memory(tmp_path, context_window=32768)
     assert "x" * 150 in full
-    assert "x" * 150 not in small
+    # 所有 bullet 都在；老条目的 detail 先丢，最近的 detail 保留。
+    assert "x" * 150 in small
+    assert small.count("x" * 150) < 50
+    assert "- Entry 0" in small
 
     prompt_full = system_prompt(tmp_path)
     prompt_small = system_prompt(tmp_path, context_window=32768)
     assert "x" * 150 in prompt_full
-    assert "x" * 150 not in prompt_small
+    assert "x" * 150 in prompt_small
+    assert prompt_small.count("x" * 150) < 50
     assert "<!--mem" not in strip_mem_comments(small)
 
 
