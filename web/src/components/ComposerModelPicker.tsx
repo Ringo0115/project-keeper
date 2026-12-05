@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -10,12 +10,12 @@
  * it was a second line on each row) onto its own control for whoever the
  * composer talks to:
  *
- *  - Orbital: the project's credential card — the same project PUT Project
+ *  - keeper: the project's credential card — the same project PUT Project
  *    Settings makes; Default follows the global default card.
  *  - A worker: that worker's model and thinking for this conversation (the
  *    project's pick before the first session exists, 1125), from the
  *    existing `/settings/sub-agents` + `sub-agent-params` data.
- *  - A worker with no model choice in Orbital (DSH) gets no picker at all.
+ *  - A worker with no model choice in keeper (DSH) gets no picker at all.
  *
  * A model or card pick applies and closes; a thinking pick applies and stays
  * open (the two are often chosen together). A failed save keeps the menu open
@@ -38,7 +38,7 @@ import { COMPOSER_DD_SHRINK } from './composerControls';
 
 type T = ReturnType<typeof useT>;
 
-/** The thinking levels Orbital has words for (zh: 低 / 中 / 高 / 极高 / 最高;
+/** The thinking levels keeper has words for (zh: 低 / 中 / 高 / 极高 / 最高;
  *  en keeps the agents' own words). Any other level shows as the agent
  *  names it. */
 const THINKING_KEY: Record<string, StringKey> = {
@@ -61,7 +61,7 @@ export interface ComposerModels {
    *  failure. Before the project has a session the pick is the project's,
    *  which the first send's session starts on (1125). */
   onWorkerChange: (slug: string, patch: ParamsPatch) => Promise<boolean>;
-  /** Orbital: the project's credential card. Absent = no picker for Orbital. */
+  /** keeper: the project's credential card. Absent = no picker for keeper. */
   manager?: {
     cards: Array<{ id: string; name: string; provider?: string }>;
     /** The project's `card_id`; null follows the global default card. */
@@ -272,7 +272,7 @@ function ManagerPanel({ manager, onChange, error, t }: {
   const mark = (provider?: string | null, name?: string) =>
     provider ? <ProviderLogo id={provider} name={name} size={16} /> : undefined;
   return (
-    <div className="flex flex-col gap-1" data-testid="pin-model-panel-orbital">
+    <div className="flex flex-col gap-1" data-testid="pin-model-panel-keeper">
       <div role="radiogroup" aria-label={t('pinAgent.model.section.provider')}>
         <Option
           checked={manager.cardId === null}
@@ -309,7 +309,7 @@ function ManagerPanel({ manager, onChange, error, t }: {
 // ---------------------------------------------------------------------------
 
 interface ComposerModelPickerProps {
-  /** Who the composer talks to: a worker slug, or null for Orbital. */
+  /** Who the composer talks to: a worker slug, or null for keeper. */
   target: string | null;
   /** The target's display name, for the accessible label. */
   targetName?: string | null;
@@ -357,7 +357,7 @@ export default function ComposerModelPicker({ target, targetName, models }: Comp
     text = modelLineText(info!, t('pinAgent.model.default'), (l) => thinkingLabel(l, t));
     provider = WORKER_PROVIDER[info!.slug];
   }
-  const agentName = target === null ? t('pinAgent.orbital') : (targetName ?? target);
+  const agentName = target === null ? t('pinAgent.keeper') : (targetName ?? target);
 
   const toggle = () => {
     setError(false);

@@ -1,9 +1,9 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Spec 090 — PDF engine: pdf.js with a thin Orbital viewer.
+ * Spec 090 — PDF engine: pdf.js with a thin keeper viewer.
  *
  * The LEGACY build, deliberately: the modern 6.x build calls
  * `Map.prototype.getOrInsertComputed` and `Math.sumPrecise` unguarded, and the

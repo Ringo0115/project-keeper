@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -60,7 +60,7 @@ function makeConnector(overrides: Partial<Connector> = {}): Connector {
 }
 
 const AGENTS: ConnectorAgent[] = [
-  { id: 'orbital', name: 'Orbital', kind: 'manager', installed: true, supported: true, reason: null },
+  { id: 'keeper', name: 'keeper', kind: 'manager', installed: true, supported: true, reason: null },
   { id: 'claude-code', name: 'Claude Code', kind: 'worker', installed: true, supported: true, reason: null },
   { id: 'codex', name: 'Codex', kind: 'worker', installed: true, supported: true, reason: null },
   { id: 'aider', name: 'Aider', kind: 'worker', installed: false, supported: false, reason: 'no_mcp_mount' },
@@ -111,8 +111,8 @@ describe('connector access — display', () => {
     expect(trigger.textContent).toBe('All agents');
     await openMenu();
     expect(screen.getByTestId('connector-access-mode-all-gmail').getAttribute('aria-checked')).toBe('true');
-    await waitFor(() => expect(check('orbital').checked).toBe(true));
-    expect(check('orbital').disabled).toBe(true);
+    await waitFor(() => expect(check('keeper').checked).toBe(true));
+    expect(check('keeper').disabled).toBe(true);
     expect(check('claude-code').checked).toBe(true);
   });
 
@@ -124,12 +124,12 @@ describe('connector access — display', () => {
   });
 
   it('shows the chosen agents by logo when the mode is selected', async () => {
-    mockApi([makeConnector({ access: { mode: 'selected', agents: ['codex', 'orbital'] } })]);
+    mockApi([makeConnector({ access: { mode: 'selected', agents: ['codex', 'keeper'] } })]);
     render(<ConnectorSettings />);
     const trigger = await screen.findByTestId('connector-access-gmail');
     await waitFor(() =>
       expect(Array.from(trigger.querySelectorAll('[data-agent]')).map((e) => e.getAttribute('data-agent'))).toEqual([
-        'orbital',
+        'keeper',
         'codex',
       ]),
     );
@@ -157,7 +157,7 @@ describe('connector access — order', () => {
     const order = Array.from(menu.querySelectorAll('[data-testid^="connector-access-agent-gmail-"]')).map((e) =>
       e.getAttribute('data-testid')!.replace('connector-access-agent-gmail-', ''),
     );
-    expect(order).toEqual(['orbital', 'claude-code', 'codex', 'aider']);
+    expect(order).toEqual(['keeper', 'claude-code', 'codex', 'aider']);
   });
 });
 
@@ -166,21 +166,21 @@ describe('connector access — saving', () => {
     mockApi([makeConnector()]);
     render(<ConnectorSettings />);
     await openMenu();
-    await waitFor(() => expect(check('orbital')).toBeInTheDocument());
+    await waitFor(() => expect(check('keeper')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('connector-access-mode-selected-gmail'));
     await waitFor(() =>
       expect(puts()).toEqual([
-        ['/api/v2/connectors/gmail/access', { mode: 'selected', agents: ['orbital', 'claude-code', 'codex'] }],
+        ['/api/v2/connectors/gmail/access', { mode: 'selected', agents: ['keeper', 'claude-code', 'codex'] }],
       ]),
     );
-    expect(check('orbital').disabled).toBe(false);
+    expect(check('keeper').disabled).toBe(false);
   });
 
   it('switching to selected restores the last selection the daemon kept', async () => {
     mockApi([makeConnector({ access: { mode: 'all', agents: ['codex'] } })]);
     render(<ConnectorSettings />);
     await openMenu();
-    await waitFor(() => expect(check('orbital')).toBeInTheDocument());
+    await waitFor(() => expect(check('keeper')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('connector-access-mode-selected-gmail'));
     await waitFor(() =>
       expect(puts()).toEqual([['/api/v2/connectors/gmail/access', { mode: 'selected', agents: ['codex'] }]]),
@@ -188,23 +188,23 @@ describe('connector access — saving', () => {
   });
 
   it('unticking an agent sends the full next selection; back to all keeps it', async () => {
-    mockApi([makeConnector({ access: { mode: 'selected', agents: ['orbital', 'codex'] } })]);
+    mockApi([makeConnector({ access: { mode: 'selected', agents: ['keeper', 'codex'] } })]);
     render(<ConnectorSettings />);
     await openMenu();
     await waitFor(() => expect(check('codex').checked).toBe(true));
     fireEvent.click(check('codex'));
     await waitFor(() =>
-      expect(puts()).toEqual([['/api/v2/connectors/gmail/access', { mode: 'selected', agents: ['orbital'] }]]),
+      expect(puts()).toEqual([['/api/v2/connectors/gmail/access', { mode: 'selected', agents: ['keeper'] }]]),
     );
     expect(check('codex').checked).toBe(false);
     fireEvent.click(screen.getByTestId('connector-access-mode-all-gmail'));
     await waitFor(() =>
-      expect(puts()[1]).toEqual(['/api/v2/connectors/gmail/access', { mode: 'all', agents: ['orbital'] }]),
+      expect(puts()[1]).toEqual(['/api/v2/connectors/gmail/access', { mode: 'all', agents: ['keeper'] }]),
     );
   });
 
   it('an unsupported agent is listed but cannot be ticked; why is behind a hover sign', async () => {
-    mockApi([makeConnector({ access: { mode: 'selected', agents: ['orbital'] } })]);
+    mockApi([makeConnector({ access: { mode: 'selected', agents: ['keeper'] } })]);
     render(<ConnectorSettings />);
     const menu = await openMenu();
     await waitFor(() => expect(check('aider')).toBeInTheDocument());
@@ -219,7 +219,7 @@ describe('connector access — saving', () => {
   });
 
   it('a failed save puts the saved value back and shows the API error on the card', async () => {
-    mockApi([makeConnector({ access: { mode: 'selected', agents: ['orbital', 'codex'] } })], async () => {
+    mockApi([makeConnector({ access: { mode: 'selected', agents: ['keeper', 'codex'] } })], async () => {
       throw new MockApiError(400, 'unknown agent: codex');
     });
     render(<ConnectorSettings />);
@@ -238,7 +238,7 @@ describe('connector access — saving', () => {
     });
     render(<ConnectorSettings />);
     await openMenu();
-    await waitFor(() => expect(check('orbital')).toBeInTheDocument());
+    await waitFor(() => expect(check('keeper')).toBeInTheDocument());
     fireEvent.click(screen.getByTestId('connector-access-mode-selected-gmail'));
     await waitFor(() => expect(screen.getByTestId('connector-error-gmail')).toBeInTheDocument());
     expect(screen.getByTestId('connector-access-mode-all-gmail').getAttribute('aria-checked')).toBe('true');
@@ -248,8 +248,8 @@ describe('connector access — saving', () => {
 
 describe('connector access — pure helpers', () => {
   it('tickedAgents keeps list order and drops unsupported and unknown ids', () => {
-    expect(tickedAgents({ mode: 'selected', agents: ['aider', 'codex', 'ghost', 'orbital'] }, AGENTS)).toEqual([
-      'orbital',
+    expect(tickedAgents({ mode: 'selected', agents: ['aider', 'codex', 'ghost', 'keeper'] }, AGENTS)).toEqual([
+      'keeper',
       'codex',
     ]);
   });
@@ -257,15 +257,15 @@ describe('connector access — pure helpers', () => {
   it('accessForMode(selected) with only unsupported ids starts from every supported agent', () => {
     expect(accessForMode('selected', { mode: 'all', agents: ['aider'] }, AGENTS)).toEqual({
       mode: 'selected',
-      agents: ['orbital', 'claude-code', 'codex'],
+      agents: ['keeper', 'claude-code', 'codex'],
     });
   });
 
   it('accessWithAgent adds once and removes', () => {
-    const a = accessWithAgent({ mode: 'selected', agents: ['orbital'] }, 'codex', true);
-    expect(a).toEqual({ mode: 'selected', agents: ['orbital', 'codex'] });
-    expect(accessWithAgent(a, 'codex', true).agents).toEqual(['orbital', 'codex']);
-    expect(accessWithAgent(a, 'orbital', false).agents).toEqual(['codex']);
+    const a = accessWithAgent({ mode: 'selected', agents: ['keeper'] }, 'codex', true);
+    expect(a).toEqual({ mode: 'selected', agents: ['keeper', 'codex'] });
+    expect(accessWithAgent(a, 'codex', true).agents).toEqual(['keeper', 'codex']);
+    expect(accessWithAgent(a, 'keeper', false).agents).toEqual(['codex']);
   });
 });
 

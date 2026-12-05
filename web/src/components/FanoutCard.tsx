@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -88,7 +88,7 @@ const STATUS_LABEL_KEY: Record<FanoutTaskStatus, StringKey> = {
 
 // Spec 134 Part B: background job rows reuse the fanout status vocabulary
 // (completed = exit 0, error = failed, interrupted = cancelled / stopped
-// because Orbital closed) but read as job states.
+// because keeper closed) but read as job states.
 const JOB_STATUS_LABEL_KEY: Record<FanoutTaskStatus, StringKey> = {
   running: 'fanout.job.state.running',
   completed: 'fanout.job.state.done',

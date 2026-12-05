@@ -1,4 +1,4 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -38,6 +38,10 @@ from keeper.web.queue import queue_item, queue_snapshot
 from keeper.web.provider_routes import register_provider_routes
 from keeper.web.queue_runner import QueueRunnerRegistry
 from keeper.web.runtime import RuntimeRegistry
+from keeper.web.scratch import (
+    configured_scratch_workspace,
+    ensure_scratch_project,
+)
 from keeper.web.settings_store import SettingsError, apply_settings_patch, load_ui_settings
 from keeper.web.spa import attach_spa
 from keeper.web.stats import read_session_stats
@@ -64,16 +68,24 @@ def _project_payload(project) -> dict:
         "card_id": project.card_id,
         "autonomy": "hands_off",
         "agent_name": project.name,
-        "is_scratch": False,
+        "is_scratch": project.is_scratch,
     }
 
 
 def _projects_payload() -> list[dict]:
     try:
+        # Quick Tasks is a real registry entry so every project-scoped route
+        # works for it; creating it here keeps the SPA's single project fetch
+        # the one place the entry is guaranteed to exist.
+        ensure_scratch_project()
         registry = load_registry()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-    return [_project_payload(project) for project in registry.projects.values()]
+    # Registry insertion order is the project order; only Quick Tasks is
+    # hoisted to the front (it is the UI's 快速工作区 entry).
+    projects = list(registry.projects.values())
+    projects.sort(key=lambda project: not project.is_scratch)
+    return [_project_payload(project) for project in projects]
 
 
 def create_app() -> FastAPI:
@@ -124,7 +136,7 @@ def create_app() -> FastAPI:
 
     # New project. The SPA's workspace picker only ever produces an existing
     # absolute directory (browse or "New folder"), so a relative or missing
-    # path is a caller bug. Orbital-only fields (agent_name, card_id,
+    # path is a caller bug. keeper-only fields (agent_name, card_id,
     # autonomy…) are accepted and ignored, matching PUT /projects/{id}.
     @app.post("/api/v2/projects", status_code=201)
     async def create_project(request: Request):
@@ -158,7 +170,7 @@ def create_app() -> FastAPI:
         return _project_payload(_project(project_id))
 
     # Project settings save. keeper owns instructions / workers / default
-    # worker and the project's credential card; other Orbital-only fields
+    # worker and the project's credential card; other keeper-only fields
     # (safe_mode, pins, budgets…) are accepted and ignored so the panel's save
     # does not error. Route order matters: this must stay below /projects and
     # /projects/reorder.
@@ -210,8 +222,8 @@ def create_app() -> FastAPI:
         return _project_payload(_project(project_id))
 
     # Settings + the global credential-card list. The ``app`` marker is
-    # keeper's identity: the desktop shell shares Orbital's default port and
-    # health route, so it must not mistake an Orbital daemon for its own.
+    # keeper's identity: the desktop shell shares keeper's default port and
+    # health route, so it must not mistake a keeper daemon for its own.
     @app.get("/api/v2/settings")
     async def get_settings():
         try:
@@ -249,13 +261,19 @@ def create_app() -> FastAPI:
             "default_card_id": default_card_id,
             "setup": {"api_key_skipped": True},
             "user_preferences_content": ui["user_preferences_content"],
+            # The stored value stays empty when the user never chose a folder;
+            # the SPA shows the effective default path instead of keeper's
+            # stale placeholder.
             "scratch_workspace": ui["scratch_workspace"],
+            "scratch_workspace_default": str(
+                await asyncio.to_thread(configured_scratch_workspace)
+            ),
             "performance_usage": ui["performance_usage"],
             "permission_mode": ui["permission_mode"],
         }
 
     # The settings page saves each field as its own partial patch, so a PUT
-    # only touches the keys it carries. Unknown keys are ignored (Orbital
+    # only touches the keys it carries. Unknown keys are ignored (keeper
     # fields keeper does not implement), invalid values answer 400.
     @app.put("/api/v2/settings")
     async def put_settings(request: Request):
@@ -271,6 +289,14 @@ def create_app() -> FastAPI:
         # every open project runtime so the next tool call honours it.
         if "permission_mode" in body:
             runtimes.apply_permission_mode(result["permission_mode"])
+        # The Quick Tasks project's workspace follows the setting: move its
+        # registry root (and create the folder) on the next project fetch so
+        # new sessions land in the folder the user just chose.
+        if "scratch_workspace" in body:
+            try:
+                await asyncio.to_thread(ensure_scratch_project)
+            except RegistryError as exc:
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
         return result
 
     # The SPA gates its first render on this route: without it the catch-all
@@ -310,7 +336,7 @@ def create_app() -> FastAPI:
     async def sources_list():
         return {"sources": [], "waiting": 0}
 
-    # Onboarding stays outside keeper's scope (D-025): return the Orbital
+    # Onboarding stays outside keeper's scope (D-025): return the keeper
     # shapes as empty state instead of letting the SPA catch-all answer with
     # HTML, which the frontend reports as a JSON parse failure.
     @app.get("/api/v2/onboarding/history")
@@ -390,7 +416,7 @@ def create_app() -> FastAPI:
         if "agent" in body:
             # Presence is meaningful: an explicit null hands the item back
             # to the project's default worker, while omitting it leaves the
-            # current choice alone (Orbital reads model_fields_set the same way).
+            # current choice alone (keeper reads model_fields_set the same way).
             if body.get("agent") is None:
                 kwargs["clear_worker"] = True
             else:

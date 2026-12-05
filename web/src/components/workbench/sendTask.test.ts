@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -86,7 +86,7 @@ describe('sendWorkbenchTask — commands skip routing', () => {
     const d = deps();
     const skill: SkillCatalogEntry = {
       key: 'task planning', name: 'Task Planning', description: '', source: 'project',
-      path: '/qt/orbital/skills/task-planning/SKILL.md', dir_name: 'task-planning',
+      path: '/qt/keeper/skills/task-planning/SKILL.md', dir_name: 'task-planning',
     };
     await sendWorkbenchTask(
       { text: 'plan my week', projectId: null, agent: null, fallbackProjectId: 'qt', skill }, d);
@@ -101,7 +101,7 @@ describe('sendWorkbenchTask — commands skip routing', () => {
     const d = deps('claude-code');
     const automate: SkillCatalogEntry = {
       key: 'builtin:automate', name: 'automate', description: '', source: 'builtin',
-      path: 'orbital:builtin/automate', dir_name: 'automate',
+      path: 'keeper:builtin/automate', dir_name: 'automate',
       builtin: { body: 'Create an automation…', prefill: 'every weekday at 9am', managerOnly: true },
     };
     await sendWorkbenchTask(

@@ -1,9 +1,9 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Agents' own connectors — below Orbital's connectors in Global Settings.
+ * Agents' own connectors — below keeper's connectors in Global Settings.
  *
  * The MCP servers an agent holds itself (Claude Code's claude.ai account
  * connectors, its Figma or Playwright servers, Codex's local ones), as the

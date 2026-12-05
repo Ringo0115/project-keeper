@@ -67,7 +67,7 @@ _EMPTY_RESPONSE_NUDGE_LIMIT = 2
 # 压缩在模型窗口的这个比例触发。用户要求 90%（不再用窗口减 reserve）。
 COMPACT_AT_WINDOW_RATIO = 0.9
 
-# 照 Orbital agent_os/agent/loop.py:64-85：工具使用独立进程级线程池，
+# 照 upstream agent_os/agent/loop.py:64-85：工具使用独立进程级线程池，
 # 避免卡住的 shell 调用占满 asyncio 默认 executor。
 TOOL_POOL_SIZE = 16
 _tool_pool: ThreadPoolExecutor | None = None
@@ -81,7 +81,7 @@ def _tool_executor() -> ThreadPoolExecutor:
         if _tool_pool is None:
             _tool_pool = ThreadPoolExecutor(
                 max_workers=TOOL_POOL_SIZE,
-                thread_name_prefix="orbital-tool",
+                thread_name_prefix="keeper-tool",
             )
         return _tool_pool
 
@@ -160,8 +160,11 @@ class AgentLoop:
         system_override: str | None = None,
         steering_queue: PendingMessageQueue | None = None,
         follow_up_queue: PendingMessageQueue | None = None,
+        include_project_memory: bool = True,
     ) -> None:
         self.llm = llm
+        # Quick Tasks sessions: keep global preferences, skip project memory.
+        self.include_project_memory = include_project_memory
         self.registry = registry
         self.session = session
         self.max_steps = max_steps
@@ -183,7 +186,10 @@ class AgentLoop:
             self.system = system_override
         else:
             self._prompt_plan = system_prompt_plan(
-                self.root, task, context_window=context_window
+                self.root,
+                task,
+                context_window=context_window,
+                include_project_memory=include_project_memory,
             )
             self.system = self._prompt_plan.static
             self._context_sections = dict(self._prompt_plan.sections)
@@ -212,7 +218,10 @@ class AgentLoop:
         self._context_updates.clear()
         if self._prompt_plan is not None:
             sections = context_sections(
-                self.root, self._task, context_window=self.context_window
+                self.root,
+                self._task,
+                context_window=self.context_window,
+                include_project_memory=self.include_project_memory,
             )
             self._context_sections = dict(sections)
             self._initial_context = render_context_message(sections)
@@ -241,7 +250,10 @@ class AgentLoop:
         if self._prompt_plan is None:
             return
         sections = context_sections(
-            self.root, self._task, context_window=self.context_window
+            self.root,
+            self._task,
+            context_window=self.context_window,
+            include_project_memory=self.include_project_memory,
         )
         changed = {
             key: value
@@ -272,7 +284,10 @@ class AgentLoop:
         before = estimate_tokens(self._context_update_messages())
         self._context_updates.clear()
         sections = context_sections(
-            self.root, self._task, context_window=self.context_window
+            self.root,
+            self._task,
+            context_window=self.context_window,
+            include_project_memory=self.include_project_memory,
         )
         self._context_sections = dict(sections)
         if not sections:
@@ -750,7 +765,7 @@ class AgentLoop:
 
                         if not tool_calls:
                             if not text.strip():
-                                # Orbital agent_os/agent/loop.py:1659-1693：保留空 assistant 响应，
+                                # upstream agent_os/agent/loop.py:1659-1693：保留空 assistant 响应，
                                 # 注入续写提示并先重试；判空先于 S2.3 的停机/队列轮询。
                                 if empty_response_nudges < _EMPTY_RESPONSE_NUDGE_LIMIT:
                                     empty_response_nudges += 1
@@ -997,7 +1012,7 @@ class AgentLoop:
             # 兼容仍返回 bool 的注入型 approver；StdioApprover 返回分类结果。
             approved = bool(result)
         if interruption:
-            # Orbital agent_manager.py:3784-3882 Case 1b：审批期间的插话
+            # upstream agent_manager.py:3784-3882 Case 1b：审批期间的插话
             # 驳回当前审批，先把可见 system 提示行和插话按序排进 steering，
             # 等当前工具结果的 denial 写回会话后，在下一个取件点作为用户
             # 消息送达并继续回合。system 行入队而不是当场 append，避免插进

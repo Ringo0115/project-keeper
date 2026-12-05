@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,7 +13,7 @@
  * daemon neither re-validates nor re-inlines them: the blocks already are the
  * text the agent saw.
  *
- *   [turn note]        <orbital_turn_note>…  daemon-folded, one turn only: dropped
+ *   [turn note]        <keeper_turn_note>…  daemon-folded, one turn only: dropped
  *   trigger header     [Triggered by …]      kept (edit is never offered there)
  *   attachments block  <attached_files>…     kept
  *   skill block        <use_skill …>…        kept
@@ -118,7 +118,7 @@ export function forkSessionName(parentName: string, editedAt: string, t: Transla
 export interface ForkSend {
   /** The rebuilt wire content (`rebuildEditedContent`). */
   content: string;
-  /** The fork's pin (the edited row's target); null = Orbital. */
+  /** The fork's pin (the edited row's target); null = keeper. */
   target: string | null;
   /** The edited body, put back in the composer when the send fails. */
   body: string;

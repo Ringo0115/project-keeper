@@ -1,4 +1,4 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -281,7 +281,7 @@ def acquire_pid_file(pid_path: Path | None = None) -> None:
     """Write PID file, refusing to start if another instance is alive.
 
     Args:
-        pid_path: Path for the PID file. Defaults to ~/orbital/daemon.pid.
+        pid_path: Path for the PID file. Defaults to ~/.keeper/daemon.pid.
 
     Raises:
         DaemonAlreadyRunning: If an existing daemon process is alive.

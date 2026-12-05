@@ -1,10 +1,10 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """File browsing / editing inside a keeper project workspace.
 
-Ported from Orbital's ``agent_os/api/routes/files_v2.py`` with keeper's own
+Ported from upstream's ``agent_os/api/routes/files_v2.py`` with keeper's own
 project registry as the workspace source and no file-history, upload,
 reveal or download routes (those remain stubs). Path containment — including
 symlink-out and sibling-prefix escapes — is the reference implementation.
@@ -132,7 +132,7 @@ def _list_files_sync(project_id: str, path: str):
 def _recent_files_sync(project_id: str):
     """The workspace's most recently modified files, newest first.
 
-    Orbital uses ripgrep with gitignore semantics; keeper has no rg, so this
+    keeper uses ripgrep with gitignore semantics; keeper has no rg, so this
     is a bounded walk that skips dot-paths, dependency/build directories and
     the memory tidy backups. Membership differs from a gitignore-aware scan,
     but the response shape and the "newest first" contract are the same.
@@ -297,7 +297,7 @@ def _get_file_content_sync(
         }
 
     # Try reading as text. ``document_preview`` is accepted for wire parity
-    # with Orbital, but keeper does not serve the document envelope yet: PDF /
+    # with keeper, but keeper does not serve the document envelope yet: PDF /
     # Office files fall through to the binary branch below.
     try:
         content = _read_text_capped(target)

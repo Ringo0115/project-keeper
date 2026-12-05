@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,11 +11,11 @@
  * read through `useSyncExternalStore` (the same pattern `useAnnotations` uses),
  * so switching sessions swaps state without a remount dance and a tab
  * round-trip does not reset the panel. `view` — and only `view` — is mirrored
- * to `localStorage['orbital:panel:<projectId>:<sessionId>']`; expansion is
+ * to `localStorage['keeper:panel:<projectId>:<sessionId>']`; expansion is
  * runtime state and deliberately does NOT survive a reload (D8: at rest the
  * panel is collapsed). Spec 137's `maximized` and `overlayOpen` are runtime
  * state too: reopening a project lands in chat with the panel docked
- * (decision 7), its width kept by `orbital:workspacePanelWidth` as before.
+ * (decision 7), its width kept by `keeper:workspacePanelWidth` as before.
  */
 import { useCallback, useSyncExternalStore } from 'react';
 import type { PanelView } from '../utils/panelSelectors';
@@ -75,7 +75,7 @@ const store = new Map<string, PanelState>();
 const listeners = new Set<() => void>();
 
 function storageKey(projectId: string, sessionId: string | undefined) {
-  return `orbital:panel:${projectId}:${sessionId ?? '__none__'}`;
+  return `keeper:panel:${projectId}:${sessionId ?? '__none__'}`;
 }
 
 function readSavedView(projectId: string, sessionId: string | undefined): PanelView {

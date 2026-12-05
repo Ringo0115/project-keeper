@@ -1,9 +1,9 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * In-memory route model for Orbital V1 UI.
+ * In-memory route model for keeper V1 UI.
  *
  * No URL-based router — navigation is driven entirely by React state.
  * The single `route: Route` object replaces the old `view`/`tab`/`selectedProjectId` triad.
@@ -124,7 +124,7 @@ export function routeUp(route: ProjectRoute): ProjectRoute {
 
 /**
  * A stable string for "which screen is this" (ErrorBoundary's reset key):
- * project, page and session. Not a URL — Orbital has no URL router.
+ * project, page and session. Not a URL — keeper has no URL router.
  */
 export function routeKey(route: Route): string {
   if (route.name !== 'project') return route.name;

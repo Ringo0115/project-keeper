@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -217,7 +217,7 @@ export interface Project {
    *  Absent means "never dragged" — the list route parks those after every
    *  placed project, in creation order. Never default it to 0 client-side. */
   sort_key?: number;
-  /** True when the workspace has no user content (ignoring orbital/ + dotfiles).
+  /** True when the workspace has no user content (ignoring keeper/ + dotfiles).
    *  Gates the first-session cold-start scan consent card. */
   is_empty_workspace?: boolean;
   project_goals_content?: string;
@@ -265,11 +265,11 @@ export interface Project {
   granted_folders?: GrantedFolder[];
   /**
    * Keyless onboarding: the project's resolved credential card (project card
-   * → global default → AGENT_OS_API_KEY) carries a key, so Orbital's own
+   * → global default → AGENT_OS_API_KEY) carries a key, so keeper's own
    * management agent can run. Absent on an older daemon — read as `true`.
    */
   manager_ready?: boolean;
-  /** The project's sticky composer pin (last choice wins), or null = Orbital.
+  /** The project's sticky composer pin (last choice wins), or null = keeper.
    *  Absent on an older daemon. */
   default_pinned_target?: string | null;
   /**
@@ -381,7 +381,7 @@ export interface ProjectUpdateRequest {
   /** Spec 117 — see Project.unsandboxed_executables (replace-list). */
   unsandboxed_executables?: string[];
   /** Keyless onboarding — see Project.default_pinned_target. Omitted =
-   *  untouched; null = clear (Orbital). */
+   *  untouched; null = clear (keeper). */
   default_pinned_target?: string | null;
 }
 
@@ -513,7 +513,7 @@ export interface GlobalSkill {
   /** Absolute path of the skill's SKILL.md. */
   path: string;
   dir_name: string;
-  /** Only Orbital's own (source 'global') skills can be deleted. */
+  /** Only keeper's own (source 'global') skills can be deleted. */
   editable: boolean;
   /** `<source>:<lowercased name>`; what the on/off switch takes (contract v3). */
   id?: string;
@@ -664,7 +664,7 @@ export interface SessionListEntry {
   session_id: string;
   status: AgentRunStatus;
   session_uuid: string | null;
-  /** Spec 180: Orbital chose the project (Workbench 自动); see WorkbenchFeedRow. */
+  /** Spec 180: keeper chose the project (Workbench 自动); see WorkbenchFeedRow. */
   routed_by?: 'model' | 'fallback' | null;
   /**
    * The `last_reply_at` the user has checked in this session, from the
@@ -734,7 +734,7 @@ export interface SessionListEntry {
   /**
    * Session import: a native Claude Code / Codex conversation found for this
    * workspace. `materialized: false` = a virtual entry the daemon converts to
-   * an Orbital session on the first GET /chat (or inject) for its id. Absent
+   * a keeper session on the first GET /chat (or inject) for its id. Absent
    * on ordinary sessions and on an older daemon.
    */
   imported?: SessionImportInfo;
@@ -878,7 +878,7 @@ export interface ApprovalRequestEvent {
    *  `""` when it cannot be allowlisted. Absent from older daemons. */
   executable?: string;
   reason?: string;
-  /** The asking agent's handle on a worker's approval (absent: Orbital's). */
+  /** The asking agent's handle on a worker's approval (absent: keeper's). */
   source?: string;
 }
 
@@ -977,7 +977,7 @@ export interface AgentAvailability {
   ready?: boolean;
   missing_credentials?: string[];
   quota?: QuotaSnapshot;
-  /** Spec 116 D4: the installed CLI is older than the version Orbital can
+  /** Spec 116 D4: the installed CLI is older than the version keeper can
    *  drive (`min_version`). Checked BEFORE the generic not-ready branch so
    *  the row says "update", never "login". `version` is the detected one. */
   version?: string | null;
@@ -1169,7 +1169,7 @@ export interface DeviceStatusEvent {
   status: 'online' | 'offline';
 }
 
-// Direct installer links for the daemon's platform (null where Orbital ships
+// Direct installer links for the daemon's platform (null where keeper ships
 // no installer, or from an older daemon). The UI language picks one.
 export interface UpdateInstallerLinks {
   global: string;
@@ -1605,7 +1605,7 @@ export interface QueueItem {
   created_at: string;
   /**
    * Spec 079 — the sub-agent handle chosen to RUN this item, e.g. 'codex'.
-   * Absent or null means Orbital (the management agent) runs it, which is the
+   * Absent or null means keeper (the management agent) runs it, which is the
    * default and what every item created before 079 carries.
    */
   agent?: string | null;
@@ -1714,7 +1714,7 @@ export interface Trigger {
   created_at: string;
   /**
    * Spec 079 — the sub-agent handle chosen to RUN this automation. Absent or
-   * null means Orbital (the management agent) runs it, which is the default
+   * null means keeper (the management agent) runs it, which is the default
    * and what every automation created before 079 carries.
    */
   agent?: string | null;
@@ -1724,7 +1724,7 @@ export interface Trigger {
 
 /** Who wrote a version, as the daemon recorded it (spec 065 §5.4). */
 export interface HistoryAttrib {
-  kind: 'baseline' | 'tool' | 'user' | 'orbital' | 'restore' | 'running' | 'outside' | 'closed';
+  kind: 'baseline' | 'tool' | 'user' | 'keeper' | 'restore' | 'running' | 'outside' | 'closed';
   sessions?: Array<{ session_id: string; agents: string[]; name?: string | null }>;
   ambiguous?: boolean;
   worker?: string;
@@ -1892,7 +1892,7 @@ export interface WorkbenchFeedRow {
   session_id: string | null;
   session_uuid?: string | null;
   name: string | null;
-  /** The session's pinned worker; null = Orbital. */
+  /** The session's pinned worker; null = keeper. */
   agent: string | null;
   status: AgentRunStatus;
   worker_running: boolean;
@@ -1905,7 +1905,7 @@ export interface WorkbenchFeedRow {
   /** First line of the last reply (finished rows only). */
   result_line: string | null;
   stop: WorkbenchFeedStop | null;
-  /** Spec 180: Orbital chose this project when the task was sent (the card's
+  /** Spec 180: keeper chose this project when the task was sent (the card's
    *  ✦); cleared when the user opens the card or moves the session. */
   routed_by?: 'model' | 'agent' | 'fallback' | null;
   /** Task sources: the source this session came from (its mark on the card
@@ -1922,10 +1922,10 @@ export interface WorkbenchRecentRow {
   session_uuid?: string | null;
   /** The session-list name; null = untitled. */
   title: string | null;
-  /** Logo slug; null = Orbital. */
+  /** Logo slug; null = keeper. */
   agent: string | null;
   updated_at: string;
-  /** An imported native session not yet opened in Orbital. */
+  /** An imported native session not yet opened in keeper. */
   imported?: boolean;
 }
 

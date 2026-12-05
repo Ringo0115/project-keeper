@@ -1,4 +1,4 @@
-# keeper desktop build — mirrors Orbital's scripts/build-desktop.sh
+# keeper desktop build — mirrors keeper's scripts/build-desktop.sh
 # (SPA copy step from line 26: the frozen app resolves web/ next to the exe).
 # Run from anywhere: powershell -File scripts/build-desktop.ps1
 

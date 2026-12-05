@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,7 +6,7 @@
  * Spec 078 §6 / §10 — the panel's pure selectors.
  *
  * Fixtures mirror the shape of a real session JSONL (verified against
- * `orbital-data/p5-cred/orbital/sessions/p5-cred_7c20adc6.jsonl`): the tool
+ * `keeper-data/p5-cred/keeper/sessions/p5-cred_7c20adc6.jsonl`): the tool
  * names are the bare `read` / `write` / `edit` / `browser`, arguments are a
  * JSON *string*, and the browser's screenshot arrives on the tool RESULT row's
  * `_meta` as an absolute path.

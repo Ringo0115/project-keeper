@@ -144,7 +144,7 @@ def backup_memory(root: Path, *, now: datetime | None = None) -> BackupResult:
         return BackupResult()
 
     stamp = (now or datetime.now()).strftime("%Y%m%dT%H%M%S%f")
-    # Backups sit beside the memory they protect, like Orbital's backups/.
+    # Backups sit beside the memory they protect, like keeper's backups/.
     root_dir = memory_dir / BACKUP_DIRNAME
     dest = root_dir / f"{BACKUP_PREFIX}{stamp}"
     try:

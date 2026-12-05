@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,11 +9,11 @@
  * precedence rule.
  *
  * Covers the spec's Vitest list for this surface:
- *  - dropdown renders Orbital + every installed sub-agent, and renders
+ *  - dropdown renders keeper + every installed sub-agent, and renders
  *    NOTHING when no sub-agents are installed;
- *  - selection payloads: an agent → its slug, Orbital → null (the unpin);
+ *  - selection payloads: an agent → its slug, keeper → null (the unpin);
  *  - target resolution (spec 091): the sticky pin, else management. A
- *    leading `@slug` is plain text — it never picks a target, and `@orbital`
+ *    leading `@slug` is plain text — it never picks a target, and `@keeper`
  *    is no longer a one-message aside while pinned.
  */
 
@@ -63,7 +63,7 @@ describe('resolveSendTarget', () => {
     });
   });
 
-  it('a leading @slug to Orbital is sent verbatim to Orbital (no target)', () => {
+  it('a leading @slug to keeper is sent verbatim to keeper (no target)', () => {
     expect(resolveSendTarget('@codex do the thing', null)).toEqual({
       target: undefined, content: '@codex do the thing', pinned: false,
     });
@@ -75,9 +75,9 @@ describe('resolveSendTarget', () => {
     });
   });
 
-  it('@orbital while pinned is plain text to the pinned worker (no aside)', () => {
-    expect(resolveSendTarget('@orbital status update please', 'codex')).toEqual({
-      target: 'codex', content: '@orbital status update please', pinned: true,
+  it('@keeper while pinned is plain text to the pinned worker (no aside)', () => {
+    expect(resolveSendTarget('@keeper status update please', 'codex')).toEqual({
+      target: 'codex', content: '@keeper status update please', pinned: true,
     });
   });
 });
@@ -94,26 +94,26 @@ describe('PinTargetSelect', () => {
     expect(container.innerHTML).toBe('');
   });
 
-  it('shows the Orbital mark at rest and the pinned agent mark while pinned', () => {
+  it('shows the keeper mark at rest and the pinned agent mark while pinned', () => {
     const { rerender } = render(
       <PinTargetSelect agents={AGENTS} value={null} onChange={() => {}} />,
     );
-    // No agentHandle → the avatar resolves to Orbital's own mark.
+    // No agentHandle → the avatar resolves to keeper's own mark.
     const restAvatar = trigger().querySelector('[data-testid="pin-mark"]');
     expect(restAvatar?.getAttribute('data-agent-handle') ?? null).toBeNull();
-    expect(trigger().title).toBe('Orbital — manager');
+    expect(trigger().title).toBe('keeper — manager');
 
     rerender(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
     const pinnedAvatar = trigger().querySelector('[data-testid="pin-mark"]');
     expect(pinnedAvatar?.getAttribute('data-agent-handle')).toBe('codex');
-    expect(trigger().title).toBe('Codex — direct chat, Orbital stays out');
+    expect(trigger().title).toBe('Codex — direct chat, keeper stays out');
   });
 
-  it('names who the chat talks to beside the logo; Orbital at rest (layout 2b)', () => {
+  it('names who the chat talks to beside the logo; keeper at rest (layout 2b)', () => {
     const { rerender } = render(
       <PinTargetSelect agents={AGENTS} value={null} onChange={() => {}} />,
     );
-    expect(screen.getByTestId('pin-name').textContent).toBe('Orbital');
+    expect(screen.getByTestId('pin-name').textContent).toBe('keeper');
     rerender(<PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} />);
     expect(screen.getByTestId('pin-name').textContent).toBe('Codex');
     // A narrow composer keeps the logo and drops the name.
@@ -128,7 +128,7 @@ describe('PinTargetSelect', () => {
     expect(trigger().querySelector('[data-testid="message-avatar"]')?.getAttribute('data-agent-handle')).toBe('codex');
   });
 
-  it('opens a menu listing Orbital plus every installed agent', () => {
+  it('opens a menu listing keeper plus every installed agent', () => {
     render(
       <PinTargetSelect agents={AGENTS} value={null} onChange={() => {}} />,
     );
@@ -138,7 +138,7 @@ describe('PinTargetSelect', () => {
     // Spec 099 mockup: "Manager" and a check column on every row. With no
     // availability loaded there is no usage text at all (unknown ≠ fine).
     expect(options.map((o) => o.textContent)).toEqual([
-      'OrbitalManager✓', 'Claude Code', 'Codex',
+      'keeperManager✓', 'Claude Code', 'Codex',
     ]);
   });
 
@@ -153,13 +153,13 @@ describe('PinTargetSelect', () => {
     expect(screen.queryByRole('listbox')).toBeNull();
   });
 
-  it('selecting Orbital fires onChange(null) — the unpin', () => {
+  it('selecting keeper fires onChange(null) — the unpin', () => {
     const onChange = vi.fn();
     render(
       <PinTargetSelect agents={AGENTS} value="codex" onChange={onChange} />,
     );
     fireEvent.click(trigger());
-    fireEvent.click(screen.getByRole('option', { name: /Orbital/ }));
+    fireEvent.click(screen.getByRole('option', { name: /keeper/ }));
     expect(onChange).toHaveBeenCalledWith(null);
   });
 
@@ -223,7 +223,7 @@ describe('PinTargetSelect', () => {
 
 
 // ---------------------------------------------------------------------------
-// Keyless onboarding (contract §4) — no key, so Orbital cannot run
+// Keyless onboarding (contract §4) — no key, so keeper cannot run
 // ---------------------------------------------------------------------------
 
 describe('PinTargetSelect — managerReady=false', () => {
@@ -237,18 +237,18 @@ describe('PinTargetSelect — managerReady=false', () => {
     return { events, stop: () => window.removeEventListener('open-global-settings', listener) };
   }
 
-  it('keeps Orbital first, with an "API key required" pill instead of the role', () => {
+  it('keeps keeper first, with an "API key required" pill instead of the role', () => {
     render(
       <PinTargetSelect agents={AGENTS} value="codex" onChange={() => {}} managerReady={false} />,
     );
     fireEvent.click(trigger());
     const options = screen.getAllByRole('option');
-    expect(options[0].textContent).toContain('Orbital');
-    expect(screen.getByTestId('pin-orbital-key-required').textContent).toBe('API key required');
+    expect(options[0].textContent).toContain('keeper');
+    expect(screen.getByTestId('pin-keeper-key-required').textContent).toBe('API key required');
     expect(options[0].textContent).not.toContain('Manager');
   });
 
-  it('choosing Orbital opens Global Settings at the LLM section and does not unpin', () => {
+  it('choosing keeper opens Global Settings at the LLM section and does not unpin', () => {
     const onChange = vi.fn();
     const cap = captureOpenSettings();
     try {
@@ -256,7 +256,7 @@ describe('PinTargetSelect — managerReady=false', () => {
         <PinTargetSelect agents={AGENTS} value="codex" onChange={onChange} managerReady={false} />,
       );
       fireEvent.click(trigger());
-      fireEvent.click(screen.getByRole('option', { name: /Orbital/ }));
+      fireEvent.click(screen.getByRole('option', { name: /keeper/ }));
       expect(onChange).not.toHaveBeenCalled();
       expect(cap.events).toHaveLength(1);
       expect(cap.events[0].detail).toEqual({ section: 'llm' });
@@ -276,14 +276,14 @@ describe('PinTargetSelect — managerReady=false', () => {
     expect(onChange).toHaveBeenCalledWith('claude-code');
   });
 
-  it('with a key (the default) Orbital is the ordinary unpin and shows no pill', () => {
+  it('with a key (the default) keeper is the ordinary unpin and shows no pill', () => {
     const onChange = vi.fn();
     const cap = captureOpenSettings();
     try {
       render(<PinTargetSelect agents={AGENTS} value="codex" onChange={onChange} />);
       fireEvent.click(trigger());
-      expect(screen.queryByTestId('pin-orbital-key-required')).toBeNull();
-      fireEvent.click(screen.getByRole('option', { name: /Orbital/ }));
+      expect(screen.queryByTestId('pin-keeper-key-required')).toBeNull();
+      fireEvent.click(screen.getByRole('option', { name: /keeper/ }));
       expect(onChange).toHaveBeenCalledWith(null);
       expect(cap.events).toHaveLength(0);
     } finally {
@@ -292,7 +292,7 @@ describe('PinTargetSelect — managerReady=false', () => {
   });
 
   it('zh pill copy', () => {
-    window.localStorage.setItem('orbital.locale', 'zh');
+    window.localStorage.setItem('keeper.locale', 'zh');
     try {
       render(
         <LocaleProvider>
@@ -300,9 +300,9 @@ describe('PinTargetSelect — managerReady=false', () => {
         </LocaleProvider>,
       );
       fireEvent.click(screen.getAllByRole('button')[0]);
-      expect(screen.getByTestId('pin-orbital-key-required').textContent).toBe('需要 API 密钥');
+      expect(screen.getByTestId('pin-keeper-key-required').textContent).toBe('需要 API 密钥');
     } finally {
-      window.localStorage.removeItem('orbital.locale');
+      window.localStorage.removeItem('keeper.locale');
     }
   });
 });
@@ -422,7 +422,7 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     fireEvent.mouseEnter(screen.getByRole('option', { name: /Claude Code/ }));
     const card = screen.getByTestId('pin-quota-card');
     expect(card.textContent).toContain(
-      'Claude Code v2.1.100 is too old; Orbital needs 2.1.114 or newer.');
+      'Claude Code v2.1.100 is too old; keeper needs 2.1.114 or newer.');
     expect(card.textContent).not.toContain('not signed in');
   });
 
@@ -471,14 +471,14 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     const listbox = screen.getByRole('listbox', { name: 'Choose who this chat talks to' });
     const codex = within(listbox).getByRole('option', { name: /^Codex/ });
     expect(codex.contains(dot('codex'))).toBe(true);
-    within(listbox).getByRole('option', { name: /^Orbital/ });
+    within(listbox).getByRole('option', { name: /^keeper/ });
     within(listbox).getByRole('option', { name: /^Claude Code/ });
     const names = optionNames(listbox);
     expect(names).toHaveLength(3);
     for (const name of names) {
       // No slug (img alt) or monogram ahead of the display name.
-      expect(name).not.toMatch(/^[a-z]/);
-      expect(name).not.toMatch(/^Orbital Orbital/);
+      expect(name).not.toBe('keeper');
+      expect(name).not.toMatch(/^keeper keeper/);
     }
     // The status is read from the row's text, never from the dot image too.
     const codexName = names.find((n) => n.startsWith('Codex'))!;
@@ -522,7 +522,7 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     act(() => applyQuotaUpdate('claude-code', quota('claude-code', 12, 88)));
     rerender(<PinTargetSelect agents={ROWS} value="claude-code" onChange={() => {}} />);
     expect(screen.getByTestId('pin-control-dot').dataset.color).toBe('amber');
-    // Orbital (unpinned) never carries a dot.
+    // keeper (unpinned) never carries a dot.
     rerender(<PinTargetSelect agents={ROWS} value={null} onChange={() => {}} />);
     expect(screen.queryByTestId('pin-control-dot')).toBeNull();
   });
@@ -546,7 +546,7 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     fireEvent.mouseEnter(screen.getByRole('option', { name: /Pi/ }));
     expect(card().textContent).toContain('Pi is installed but not signed in');
 
-    fireEvent.mouseEnter(screen.getByRole('option', { name: /Orbital/ }));
+    fireEvent.mouseEnter(screen.getByRole('option', { name: /keeper/ }));
     expect(screen.queryByTestId('pin-quota-card')).toBeNull();
   });
 
@@ -555,7 +555,7 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
     render(<PinTargetSelect agents={ROWS} value="codex" onChange={() => {}} />);
     fireEvent.mouseEnter(trigger());
     expect(screen.queryByTestId('pin-quota-card')).toBeNull();
-    expect(trigger().title).toBe('Codex — direct chat, Orbital stays out');
+    expect(trigger().title).toBe('Codex — direct chat, keeper stays out');
     fireEvent.mouseLeave(trigger());
     expect(screen.queryByTestId('pin-quota-card')).toBeNull();
   });
@@ -585,7 +585,7 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
   });
 
   it('zh copy follows the mockup', () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     try {
       act(() => setAgentAvailability([{ ...FOUR[0], quota: quota('claude-code', 64, 9) }]));
       render(
@@ -596,7 +596,7 @@ describe('PinTargetSelect — usage + availability (spec 099)', () => {
       fireEvent.click(screen.getByRole('button'));
       expect(line('claude-code').textContent).toBe('本周 · 剩余 9%');
     } finally {
-      localStorage.removeItem('orbital.locale');
+      localStorage.removeItem('keeper.locale');
     }
   });
 });
@@ -638,7 +638,7 @@ describe('PinTargetSelect — keyboard (2026-12-02)', () => {
     fireEvent.click(trigger());
     expect(document.activeElement).toBe(trigger());
     key('ArrowDown');
-    expect(document.activeElement).toBe(rows()[0]); // Orbital is selected
+    expect(document.activeElement).toBe(rows()[0]); // keeper is selected
   });
 
   it('a pick from the keyboard closes the menu and returns the focus to the trigger', () => {

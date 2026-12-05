@@ -50,6 +50,10 @@ class Project:
     # A credential card chosen for this project; None follows the global
     # default (D-030).
     card_id: str | None = None
+    # The auto-created Quick Tasks project: one project-like home for sessions
+    # with no project. It keeps its own workspace but no project memory is
+    # injected (see keeper/web/scratch.py).
+    is_scratch: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +64,7 @@ class Project:
             "default_worker": self.default_worker,
             "instructions": self.instructions,
             "card_id": self.card_id,
+            "is_scratch": self.is_scratch,
         }
 
     @classmethod
@@ -92,6 +97,9 @@ class Project:
         card_id = data.get("card_id")
         if card_id is not None and not isinstance(card_id, str):
             raise RegistryError(f"{where} 的 card_id 类型错误")
+        is_scratch = data.get("is_scratch", False)
+        if not isinstance(is_scratch, bool):
+            raise RegistryError(f"{where} 的 is_scratch 类型错误")
         return cls(
             id=project_id,
             name=data["name"],
@@ -100,6 +108,7 @@ class Project:
             default_worker=default_worker,
             instructions=instructions,
             card_id=card_id or None,
+            is_scratch=is_scratch,
         )
 
 
@@ -261,7 +270,7 @@ def set_project(
     """修改已注册项目的部署指令或名册；``None`` 表示该字段保持原值。
 
     校验复用 register_project 的同一条名册规则（``_normalize_workers``）；
-    instructions 按 Orbital 项目设置的做法 strip 后存
+    instructions 按 keeper 项目设置的做法 strip 后存
     （api/routes/agents_v2.py:864-866、1065-1067）。
 
     ``card_id`` 用 ``UNSET`` 表示保持原值：项目设置页显式传 ``null`` 时
@@ -288,6 +297,7 @@ def set_project(
         default_worker=default,
         instructions=updated_instructions,
         card_id=updated_card_id,
+        is_scratch=project.is_scratch,
     )
     registry.projects[project_id] = updated
     save_registry(registry)

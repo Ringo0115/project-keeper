@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -160,10 +160,10 @@ describe('usePanelState — per session (D14)', () => {
 });
 
 describe('usePanelState — localStorage mirror', () => {
-  it('writes only the view, under orbital:panel:<projectId>:<sessionId>', () => {
+  it('writes only the view, under keeper:panel:<projectId>:<sessionId>', () => {
     const { result } = mount('proj-9', 'sess-9');
     act(() => result.current.setView('browser'));
-    expect(localStorage.getItem('orbital:panel:proj-9:sess-9')).toBe('browser');
+    expect(localStorage.getItem('keeper:panel:proj-9:sess-9')).toBe('browser');
   });
 
   it('does not persist expansion — at rest the panel is always collapsed after a reload', () => {
@@ -175,7 +175,7 @@ describe('usePanelState — localStorage mirror', () => {
   });
 
   it('ignores a corrupt stored value', () => {
-    localStorage.setItem('orbital:panel:proj-1:sess-1', 'terminal');
+    localStorage.setItem('keeper:panel:proj-1:sess-1', 'terminal');
     expect(mount().result.current.view).toBe('files');
   });
 

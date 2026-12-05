@@ -201,7 +201,7 @@ class LLMResponse:
 
 
 def _classify_error(exc: Exception) -> None:
-    """按 Orbital provider 层的分类将 SDK 异常转为 LLMError。"""
+    """按 keeper provider 层的分类将 SDK 异常转为 LLMError。"""
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         raise LLMError("Request timed out") from exc
 
@@ -372,7 +372,7 @@ class LLMClient:
         self._supports_long_cache_retention = supports_long_cache_retention
         self._cache_control_format = cache_control_format
         self._session_affinity_format = session_affinity_format
-        # Official SDK retry policy (two automatic retries) follows Orbital.
+        # Official SDK retry policy (two automatic retries) follows keeper.
         self._client = openai.AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,

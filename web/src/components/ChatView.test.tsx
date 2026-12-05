@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,7 +9,7 @@
 // now lives in App-level state and is delivered to ChatView via the
 // `agents` prop. These tests assert:
 //   1. ChatView mount issues NO `/agents/available` request.
-//   2. Typing `@` opens no mention menu, and `@slug …` goes to Orbital
+//   2. Typing `@` opens no mention menu, and `@slug …` goes to keeper
 //      verbatim with no target (spec 091 deleted the @mention path).
 //
 // Approach: mock `../config` to count calls per URL, mock the WebSocket and
@@ -62,7 +62,7 @@ let pendingApprovalResponder: (path: string) => unknown = () => ({ pending: fals
 // Spec 138: GET /projects/{pid}/left-off.
 let leftOffResponse: unknown = { last_time: null, unfinished: [] };
 // Spec 153: GET /projects/{pid}/imported-notes.
-let importedNotesResponse: unknown = { agent: 'claude-code', count: 0, folded: false, index_path: 'orbital/imported/claude-code/INDEX.md' };
+let importedNotesResponse: unknown = { agent: 'claude-code', count: 0, folded: false, index_path: 'keeper/imported/claude-code/INDEX.md' };
 
 // Keyless onboarding: GET /projects/{pid}/sessions (useSessions) answers this
 // list, and PUT /projects/{pid} (the no-session sticky pin) is logged.
@@ -427,7 +427,7 @@ beforeEach(() => {
   runStatusTerminalEvent = null;
   pendingApprovalResponder = () => ({ pending: false });
   leftOffResponse = { last_time: null, unfinished: [] };
-  importedNotesResponse = { agent: 'claude-code', count: 0, folded: false, index_path: 'orbital/imported/claude-code/INDEX.md' };
+  importedNotesResponse = { agent: 'claude-code', count: 0, folded: false, index_path: 'keeper/imported/claude-code/INDEX.md' };
   sessionsListResponse = [];
   chatLatestResponse = [];
   projectPutCalls.length = 0;
@@ -536,7 +536,7 @@ describe('ChatView composer has no @-mention path (spec 091)', () => {
     expect(container.querySelector('[role="listbox"]')).toBeNull();
   });
 
-  it('sends "@slug …" to Orbital verbatim, with no target', async () => {
+  it('sends "@slug …" to keeper verbatim, with no target', async () => {
     await renderChat({
       agentStatus: 'idle',
       sessionId: 's1',
@@ -1437,7 +1437,7 @@ describe('Spec 074: pinned worker response survives the next send (terminal catc
     source: 'daemon',
     content:
       '[Sub-agent] Message sent to codex: "check the announcements". ' +
-      'Transcript: /ws/orbital/sub_agents/codex/abc.jsonl',
+      'Transcript: /ws/keeper/sub_agents/codex/abc.jsonl',
     timestamp: '2026-08-31T09:02:35Z',
   };
   const syntheticRow = {
@@ -1455,7 +1455,7 @@ describe('Spec 074: pinned worker response survives the next send (terminal catc
     source: 'daemon',
     content:
       '[Sub-agent] codex completed. Summary: codex full answer about the ' +
-      'memory announcement. Transcript: /ws/orbital/sub_agents/codex/abc.jsonl.',
+      'memory announcement. Transcript: /ws/keeper/sub_agents/codex/abc.jsonl.',
     timestamp: '2026-08-31T09:04:45Z',
   };
 
@@ -1564,7 +1564,7 @@ describe('Spec 153: imported project first screen', () => {
   const imported = { ...project, is_empty_workspace: false, imported: true, available_workers: ['claude-code', 'codex'] };
 
   it('shows the notes card above the left-off cards', async () => {
-    importedNotesResponse = { agent: 'claude-code', count: 145, folded: true, index_path: 'orbital/imported/claude-code/INDEX.md' };
+    importedNotesResponse = { agent: 'claude-code', count: 145, folded: true, index_path: 'keeper/imported/claude-code/INDEX.md' };
     leftOffResponse = { last_time: { session_id: 'imp_codex_1', agent: 'codex', user_text: 'add a hide list', at: new Date().toISOString(), git: null }, unfinished: [] };
     await act(async () => {
       root.render(<ChatView projectId="p1" project={imported} agentStatus={'idle' as never} agents={[]} />);
@@ -1580,7 +1580,7 @@ describe('Spec 153: imported project first screen', () => {
   });
 
   it('a new project on a folder with files opens on the empty chat: no Scan / Skip card', async () => {
-    importedNotesResponse = { agent: 'claude-code', count: 145, folded: true, index_path: 'orbital/imported/claude-code/INDEX.md' };
+    importedNotesResponse = { agent: 'claude-code', count: 145, folded: true, index_path: 'keeper/imported/claude-code/INDEX.md' };
     await act(async () => {
       root.render(<ChatView projectId="p1" project={{ ...project, is_empty_workspace: false }} agentStatus={'idle' as never} agents={[]} />);
     });
@@ -1768,7 +1768,7 @@ describe('Spec 096: live indicators stay on the session doing the work', () => {
   });
 
   // 2026-12-02: the dots are the worker's row, so they carry its mark and its
-  // display name (they showed Orbital's mark over the slug).
+  // display name (they showed keeper's mark over the slug).
   it('the pinned-send dots carry the worker\u2019s mark and display name', async () => {
     let releaseInject!: () => void;
     injectMessageMock = () =>
@@ -2374,7 +2374,7 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     const onOpenPath = vi.fn();
     sessionAsksResponse = { asks: [{
       ...ASK, text: '这样理解对吗？', options: ['对', '需要改'],
-      detail: '[project_goals.md](orbital/instructions/project_goals.md)\n\n1. Ship the deck',
+      detail: '[project_goals.md](keeper/instructions/project_goals.md)\n\n1. Ship the deck',
     }] };
     await act(async () => {
       root.render(
@@ -2388,7 +2388,7 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     const card = [...detail.querySelectorAll('button')].find((b) => (b.textContent ?? '').includes('project_goals.md'));
     expect(card).toBeTruthy();
     await act(async () => { card!.click(); });
-    expect(onOpenPath).toHaveBeenCalledWith('orbital/instructions/project_goals.md');
+    expect(onOpenPath).toHaveBeenCalledWith('keeper/instructions/project_goals.md');
   });
 
   it('clicking an option answers the ask with it, in one gesture', async () => {
@@ -2427,7 +2427,7 @@ describe('item 160: an open ask takes the composer, Claude Code style', () => {
     await act(async () => { later.click(); });
     expect(container.querySelector('[data-testid="ask-card"]')).toBeNull();
     sessionAsksResponse = { asks: [ASK, CHOICE] };
-    await act(async () => { window.dispatchEvent(new Event('orbital:workbench-changed')); });
+    await act(async () => { window.dispatchEvent(new Event('keeper:workbench-changed')); });
     await flushEffects();
     expect(container.querySelector('[data-testid="ask-card-text"]')?.textContent).toContain('Which venue?');
   });
@@ -5050,10 +5050,10 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
     expect(injectCalls[0][6]).toBe(true);
   });
 
-  it('with a key and no session, picking Orbital again sends to Orbital', async () => {
+  it('with a key and no session, picking keeper again sends to keeper', async () => {
     await renderChat({ sessionId: undefined, agents: CODEX, project: keyed });
     await flushEffects();
-    for (const name of ['Codex', 'Orbital']) {
+    for (const name of ['Codex', 'keeper']) {
       await act(async () => { pinTrigger().click(); });
       const option = Array.from(container.querySelectorAll('[role="option"]'))
         .find((el) => el.textContent?.includes(name)) as HTMLButtonElement;
@@ -5117,7 +5117,7 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
     expect(onRefreshProject).toHaveBeenCalledWith('p1');
   });
 
-  it('keyless: the Orbital row says an API key is required and opens settings instead of unpinning', async () => {
+  it('keyless: the keeper row says an API key is required and opens settings instead of unpinning', async () => {
     const opened: CustomEvent[] = [];
     const listener = (e: Event) => opened.push(e as CustomEvent);
     window.addEventListener('open-global-settings', listener);
@@ -5125,11 +5125,11 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
       await renderChat({ sessionId: 's_new', agents: CODEX, project: keyless });
       await flushEffects();
       await act(async () => { pinTrigger().click(); });
-      expect(container.querySelector('[data-testid="pin-orbital-key-required"]')?.textContent)
+      expect(container.querySelector('[data-testid="pin-keeper-key-required"]')?.textContent)
         .toBe('API key required');
-      const orbital = Array.from(container.querySelectorAll('[role="option"]'))
-        .find((el) => el.textContent?.includes('Orbital')) as HTMLButtonElement;
-      await act(async () => { orbital.click(); });
+      const keeper = Array.from(container.querySelectorAll('[role="option"]'))
+        .find((el) => el.textContent?.includes('keeper')) as HTMLButtonElement;
+      await act(async () => { keeper.click(); });
       await flushEffects();
       expect(opened.map((e) => e.detail)).toEqual([{ section: 'llm' }]);
       expect(pinnedHandle()).toBe('codex');
@@ -5153,7 +5153,7 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
     await flushEffects();
     const hint = container.querySelector('[data-testid="chat-keyless-hint"]');
     expect(hint?.textContent).toBe(
-      'Talking to Codex. Add an API key and Orbital will help manage this project.',
+      'Talking to Codex. Add an API key and keeper will help manage this project.',
     );
   });
 
@@ -5173,7 +5173,7 @@ describe('Keyless: the composer pin falls back to the project pin', () => {
     expect(pinnedHandle()).toBeNull();
     expect(container.querySelector('[data-testid="chat-keyless-hint"]')).toBeNull();
     await act(async () => { pinTrigger().click(); });
-    expect(container.querySelector('[data-testid="pin-orbital-key-required"]')).toBeNull();
+    expect(container.querySelector('[data-testid="pin-keeper-key-required"]')).toBeNull();
     await renderChat({ sessionId: undefined, agents: CODEX, project });
     await flushEffects();
     // No session yet: the local pin steers the first send whatever the
@@ -5231,7 +5231,7 @@ describe('Spec 180: a moved session', () => {
     const row = container.querySelector('[data-testid="chat-session-moved"]');
     expect(row).not.toBeNull();
     // This project's live name, not the stored one.
-    expect(row?.textContent).toBe(`Moved from No project to ${project.name}`);
+    expect(row?.textContent).toBe(`Moved from Quick workspace to ${project.name}`);
     expect(row?.querySelectorAll('b')).toHaveLength(2);
     expect(container.textContent).not.toContain('The user moved this conversation');
   });
@@ -5379,7 +5379,7 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     name: 'Task Planning',
     description: 'Match planning effort to task complexity.',
     source: 'project',
-    path: '/ws/orbital/skills/task-planning/SKILL.md',
+    path: '/ws/keeper/skills/task-planning/SKILL.md',
     dir_name: 'task-planning',
   };
   const MSG = {
@@ -5717,7 +5717,7 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     expect(injectCalls).toHaveLength(1);
     // injectMessage(projectId, content, target, nonce, attachments, sessionId, pinned, skill)
     const content = injectCalls[0][1] as string;
-    expect(content.startsWith('<use_skill name="automate" path="orbital:builtin/automate" inline="true">\n')).toBe(true);
+    expect(content.startsWith('<use_skill name="automate" path="keeper:builtin/automate" inline="true">\n')).toBe(true);
     expect(content).toContain('create_trigger');
     expect(content.endsWith('Every Monday at 8am, write the weekly plan')).toBe(true);
     expect(injectCalls[0][2]).toBeUndefined(); // the manager
@@ -5791,7 +5791,7 @@ describe('ChatView: changed-files line (spec 065)', () => {
     before_sha: `b-${path}`, turn_sha: `t-${path}`, current_sha: `t-${path}`,
     before_size: 10, turn_size: 12, clean: true, later_editor: null, ambiguous: false,
     whole_file_only: false, first_v: 2, last_v: 3,
-    editor: { v: 3, ts: TS3, kind: 'tool', agents: ['orbital'], ambiguous: false, session_id: 's1', session_name: 'x', neutral: false },
+    editor: { v: 3, ts: TS3, kind: 'tool', agents: ['keeper'], ambiguous: false, session_id: 's1', session_name: 'x', neutral: false },
     ...over,
   });
 
@@ -5865,12 +5865,12 @@ describe('ChatView: changed-files line (spec 065)', () => {
     expect(line.querySelector('[data-testid="turn-changed-more"]')?.textContent).toBe('+7 more');
   });
 
-  it('memory files are Orbital bookkeeping: not counted, no chip; a memory-only turn shows no line', async () => {
+  it('memory files are keeper bookkeeping: not counted, no chip; a memory-only turn shows no line', async () => {
     seedTurn();
     historyStatusResponse = { status: 'watching', has_changes: true };
     historyTurnResponse = {
       status: 'watching', session_id: 's1',
-      files: [turnFile('notes.md'), turnFile('orbital/PROJECT_STATE.md'), turnFile('orbital/INDEX.md', { kind: 'create', before_sha: null })],
+      files: [turnFile('notes.md'), turnFile('keeper/PROJECT_STATE.md'), turnFile('keeper/INDEX.md', { kind: 'create', before_sha: null })],
       no_history: 0,
     };
     await renderChat({ agentStatus: 'idle', sessionId: 's1' });
@@ -5885,7 +5885,7 @@ describe('ChatView: changed-files line (spec 065)', () => {
   it('a turn that only touched memory keeps the capsule as it was', async () => {
     seedTurn();
     historyStatusResponse = { status: 'watching', has_changes: true };
-    historyTurnResponse = { status: 'watching', session_id: 's1', files: [turnFile('orbital/PROJECT_STATE.md')], no_history: 0 };
+    historyTurnResponse = { status: 'watching', session_id: 's1', files: [turnFile('keeper/PROJECT_STATE.md')], no_history: 0 };
     await renderChat({ agentStatus: 'idle', sessionId: 's1' });
     await flushEffects();
     await flushEffects();
@@ -6381,7 +6381,7 @@ describe('ChatView: message actions (spec 156 §5.1/§5.6/§5.7, 164)', () => {
 describe("Spec 166: the / picker offers the pinned worker's own commands", () => {
   const TASK = {
     key: 'task planning', name: 'Task Planning', description: 'Plan.',
-    source: 'project', path: '/ws/orbital/skills/task-planning/SKILL.md', dir_name: 'task-planning',
+    source: 'project', path: '/ws/keeper/skills/task-planning/SKILL.md', dir_name: 'task-planning',
   };
   const REVIEW = {
     key: 'review', name: 'review', description: 'Review a PR (project)', source: 'worker',
@@ -6423,7 +6423,7 @@ describe("Spec 166: the / picker offers the pinned worker's own commands", () =>
     };
   });
 
-  it("a worker's /schedule carries the outside-Orbital warning (batch 1110 item 12)", async () => {
+  it("a worker's /schedule carries the outside-keeper warning (batch 1110 item 12)", async () => {
     const SCHEDULE = {
       key: 'schedule', name: 'schedule', description: 'Create, update, list, or run scheduled cloud agents',
       source: 'worker', path: '', dir_name: '', invoke: '/schedule ', hint: '',
@@ -6437,7 +6437,7 @@ describe("Spec 166: the / picker offers the pinned worker's own commands", () =>
     await type('/');
     const warnings = Array.from(container.querySelectorAll('[data-testid="skill-option-warning"]'));
     expect(warnings).toHaveLength(1);
-    expect(warnings[0].textContent).toMatch(/outside Orbital/);
+    expect(warnings[0].textContent).toMatch(/outside keeper/);
     const row = warnings[0].closest('[data-testid="skill-option"]');
     expect(row?.getAttribute('data-skill-name')).toBe('schedule');
   });
@@ -6451,7 +6451,7 @@ describe("Spec 166: the / picker offers the pinned worker's own commands", () =>
     expect(optionNames()).toContain('Task Planning');
   });
 
-  it('unpinned (Orbital): no prefetch, the plain catalog on /', async () => {
+  it('unpinned (keeper): no prefetch, the plain catalog on /', async () => {
     await renderChat({ sessionId: 's1', agents: WORKERS, project: pinnedTo(null) });
     await flushEffects();
     expect(catalogCalls()).toEqual([]);
@@ -7271,7 +7271,7 @@ describe('Spec 195: dispatch cards (live)', () => {
 });
 
 // Batch 1124 (specs 195 × 197): while the session is pinned to a limited
-// agent, a later limit row of ANOTHER agent (an Orbital dispatch that was
+// agent, a later limit row of ANOTHER agent (a keeper dispatch that was
 // already running when the user pinned) must not take the switch button off
 // the pinned agent's own row.
 describe('Batch 1124: the usage-limit switch button with dispatch cards', () => {
@@ -7518,7 +7518,7 @@ describe('Layout 2b composer', () => {
           effort: { allowed: ['low', 'high'] },
         },
       },
-      // DSH has no model choice in Orbital.
+      // DSH has no model choice in keeper.
       { slug: 'dsh', config: {}, param_schema: {} },
     ];
   }
@@ -7529,7 +7529,7 @@ describe('Layout 2b composer', () => {
     await flushEffects();
   }
 
-  it('Orbital is the target at rest: + / Orbital / access … model / send, all inside the box', async () => {
+  it('keeper is the target at rest: + / keeper / access … model / send, all inside the box', async () => {
     seedModels();
     await renderChat({ sessionId: 's1', agents: WORKERS });
     await flushEffects();
@@ -7538,7 +7538,7 @@ describe('Layout 2b composer', () => {
     expect(box().contains(textarea())).toBe(true);
     // Text on top, the control row under it.
     expect(textarea().compareDocumentPosition(bar()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(container.querySelector('[data-testid="pin-name"]')?.textContent).toBe('Orbital');
+    expect(container.querySelector('[data-testid="pin-name"]')?.textContent).toBe('keeper');
     expect(container.querySelector('[data-testid="composer-model"]')?.textContent).toContain('DeepSeek v4.1 · OpenCode Go');
     expect(textarea().placeholder).toBe('What can I do for you today? / for skills and commands');
     // Two lines tall at rest, by min-height (the auto-fit measures the text).
@@ -7566,7 +7566,7 @@ describe('Layout 2b composer', () => {
     expect(textarea().placeholder).toBe('Message Claude Code, / for skills and commands');
   });
 
-  it('a worker with no model choice in Orbital (DSH) shows no model picker', async () => {
+  it('a worker with no model choice in keeper (DSH) shows no model picker', async () => {
     seedModels();
     await renderChat({ sessionId: 's1', agents: WORKERS });
     await flushEffects();
@@ -7661,7 +7661,7 @@ describe('Layout 2b composer', () => {
   });
 
   it('zh placeholders', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     try {
       await act(async () => {
         root.render(
@@ -7673,7 +7673,7 @@ describe('Layout 2b composer', () => {
       await flushEffects();
       expect(textarea().placeholder).toBe('今天帮你做些什么？/ 调用技能与指令');
     } finally {
-      localStorage.removeItem('orbital.locale');
+      localStorage.removeItem('keeper.locale');
     }
   });
 });
@@ -7737,7 +7737,7 @@ describe('composer weekly usage ring', () => {
 
   afterEach(() => { setAgentAvailability([]); });
 
-  it('shows the pinned worker\'s week and goes the moment Orbital is picked', async () => {
+  it('shows the pinned worker\'s week and goes the moment keeper is picked', async () => {
     // Opening the menu re-fetches the feed, which this harness answers with
     // nothing; the feed is seeded again before each pick.
     const seed = () => setAgentAvailability([
@@ -7765,7 +7765,7 @@ describe('composer weekly usage ring', () => {
     };
     await pick('Codex');
     expect(fill()?.getAttribute('data-pct')).toBe('25');
-    await pick('Orbital');
+    await pick('keeper');
     expect(container.querySelector('[data-testid="usage-ring"]')).toBeNull();
   }, 20000);  // opens the pin menu twice over the full ChatView: past the 5 s default on a slow CI runner
 });

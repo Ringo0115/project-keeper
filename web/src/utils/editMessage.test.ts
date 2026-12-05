@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -21,7 +21,7 @@ const ATT = buildAttachmentsBlock([
   { path: 'uploads/2026-11-10T080000-合同.pdf', mime: 'application/pdf', size: 20480 },
   { path: '/Users/me/notes.md', mime: 'text/markdown', size: 12, local: true },
 ]);
-const SKILL = buildSkillBlock({ name: 'contract-review', path: '/w/orbital/skills/c/SKILL.md' });
+const SKILL = buildSkillBlock({ name: 'contract-review', path: '/w/keeper/skills/c/SKILL.md' });
 const INLINE_SKILL = buildInlineSkillBlock('automate', '(built-in)', '# Automate\nUse create_trigger.');
 const QUOTES = QUOTES_HEADING + '\n[1] notes.md lines 3–4\n    > first\n    >\n[2] Browser · "Docs" · box 1,2 3x4 (page pixels) — see attached annotation-2.png';
 
@@ -77,7 +77,7 @@ describe('rebuildEditedContent (spec 156 §5.2)', () => {
   it('keeps a trigger header, drops a daemon turn note', () => {
     const header = "[Triggered by schedule 'Daily' (every day at 9)]\n\n";
     expect(rebuildEditedContent(`${header}do it`, 'do it twice')).toBe(`${header}do it twice`);
-    expect(rebuildEditedContent('yes\n<orbital_turn_note>scan said X</orbital_turn_note>', 'no')).toBe('no');
+    expect(rebuildEditedContent('yes\n<keeper_turn_note>scan said X</keeper_turn_note>', 'no')).toBe('no');
   });
 });
 

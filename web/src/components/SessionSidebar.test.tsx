@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -964,7 +964,7 @@ describe('SessionSidebar — filter and automation groups', () => {
 // ---------------------------------------------------------------------------
 
 describe('SessionSidebar — unread badge (spec 108 on the daemon checked state)', () => {
-  const SEEN_KEY = 'orbital:seenReplies:proj-1';
+  const SEEN_KEY = 'keeper:seenReplies:proj-1';
   // Recent times (inside the 14-day window): an hour ago plus `secs`.
   const BASE = Date.now() - 60 * 60 * 1000;
   const at = (secs: number) => new Date(BASE + secs * 1000).toISOString();
@@ -1266,21 +1266,21 @@ describe('SessionSidebar — imported rows and the 50-row cap', () => {
   it('zh copy', async () => {
     resetMocks();
     mockSessions = manySessions(52);
-    window.localStorage.setItem('orbital.locale', 'zh');
+    window.localStorage.setItem('keeper.locale', 'zh');
     try {
       const { LocaleProvider } = await import('../i18n/LocaleContext');
       render(<LocaleProvider><SessionSidebar projectId="p1" /></LocaleProvider>);
       expect(screen.getByTestId('session-show-older').textContent).toBe('显示更早的 2 条');
     } finally {
-      window.localStorage.removeItem('orbital.locale');
+      window.localStorage.removeItem('keeper.locale');
     }
   });
 
   it('zh header, New session row and filter tooltip (item 157)', async () => {
     resetMocks();
     mockSessions = manySessions(3);
-    window.localStorage.setItem('orbital.locale', 'zh');
-    window.localStorage.setItem('orbital:sessionSidebar.filter', 'chats');
+    window.localStorage.setItem('keeper.locale', 'zh');
+    window.localStorage.setItem('keeper:sessionSidebar.filter', 'chats');
     try {
       const { LocaleProvider } = await import('../i18n/LocaleContext');
       render(<LocaleProvider><SessionSidebar projectId="p1" onNewSession={vi.fn()} /></LocaleProvider>);
@@ -1288,7 +1288,7 @@ describe('SessionSidebar — imported rows and the 50-row cap', () => {
       expect(screen.getByTestId('session-filter-toggle')).toHaveAttribute('title', '筛选');
       expect(screen.getByTestId('session-new-button').textContent).toBe('新建会话');
     } finally {
-      window.localStorage.removeItem('orbital.locale');
+      window.localStorage.removeItem('keeper.locale');
     }
   });
 });
@@ -1537,14 +1537,14 @@ describe('SessionColumnEdge — the line on the session column\'s left edge', ()
 });
 
 describe('session column collapsed state — storage', () => {
-  it('reads and writes orbital:sessionSidebar.collapsed', () => {
-    localStorage.removeItem('orbital:sessionSidebar.collapsed');
+  it('reads and writes keeper:sessionSidebar.collapsed', () => {
+    localStorage.removeItem('keeper:sessionSidebar.collapsed');
     expect(readSessionColumnCollapsed()).toBe(false);
     writeSessionColumnCollapsed(true);
-    expect(localStorage.getItem('orbital:sessionSidebar.collapsed')).toBe('1');
+    expect(localStorage.getItem('keeper:sessionSidebar.collapsed')).toBe('1');
     expect(readSessionColumnCollapsed()).toBe(true);
     writeSessionColumnCollapsed(false);
-    expect(localStorage.getItem('orbital:sessionSidebar.collapsed')).toBe('0');
+    expect(localStorage.getItem('keeper:sessionSidebar.collapsed')).toBe('0');
     expect(readSessionColumnCollapsed()).toBe(false);
   });
 

@@ -1,10 +1,10 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Message-repair helpers shared by the provider layer.
 
-Copied verbatim from Orbital agent_os/agent/providers/openai_compat.py: only
+Copied verbatim from upstream agent_os/agent/providers/openai_compat.py: only
 ``_ensure_tool_result_contiguity`` is carried over (the one helper that
 anthropic_adapter imports).
 """

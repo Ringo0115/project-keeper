@@ -393,7 +393,7 @@ class TaskStore:
         worker: str | None = None,
         clear_worker: bool = False,
     ) -> Task:
-        """编辑 queued 任务；照 Orbital ``queue/store.py:256 edit_item`` 的语义。
+        """编辑 queued 任务；照 upstream ``queue/store.py:256 edit_item`` 的语义。
 
         只有 queued 可以编辑：running / blocked / done 已经在执行或留下
         了历史，改标题或 worker 会让执行日志与任务说明对不上。锁内重载后
@@ -425,7 +425,7 @@ class TaskStore:
     def remove_queued(self, task_id: str) -> None:
         """删除 queued / blocked 任务。
 
-        与 Orbital ``queue/store.py:292 remove_item`` 的差异：keeper 保留
+        与 upstream ``queue/store.py:292 remove_item`` 的差异：keeper 保留
         done 作为历史（attempt、总结都在 done 里），不提供删除；running
         也不能删，否则会留下没有任务归属的执行。只允许清掉还没开始跑或
         被阻塞的任务，由调用方决定是否重加。

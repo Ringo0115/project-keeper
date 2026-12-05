@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -128,25 +128,25 @@ describe('BrowserView — empty / connecting / fallback states', () => {
 
   it('shows the connecting message while connecting with no frame yet', () => {
     liveMock.mockReturnValue(live({ status: 'connecting', frame: null, title: '', send: vi.fn() }));
-    renderView({ fallback: { path: 'orbital/output/screenshots/x.png', title: 'Last page' } });
+    renderView({ fallback: { path: 'keeper/output/screenshots/x.png', title: 'Last page' } });
     expect(screen.getByText('Connecting to the browser…')).toBeInTheDocument();
   });
 
   it('renders the fallback screenshot via the files content route when no live frame exists', async () => {
     liveMock.mockReturnValue(live({ status: 'closed', frame: null, title: '', send: vi.fn() }));
     getFileContentMock.mockResolvedValue({
-      path: 'orbital/output/screenshots/x.png',
+      path: 'keeper/output/screenshots/x.png',
       content: 'ZmFrZQ==',
       type: 'image',
       mime: 'image/png',
       size: 4,
     });
 
-    renderView({ fallback: { path: 'orbital/output/screenshots/x.png', title: 'Last page' } });
+    renderView({ fallback: { path: 'keeper/output/screenshots/x.png', title: 'Last page' } });
 
     const img = await screen.findByAltText('Last page');
     expect(img).toHaveAttribute('src', 'data:image/png;base64,ZmFrZQ==');
-    expect(getFileContentMock).toHaveBeenCalledWith('p1', 'orbital/output/screenshots/x.png');
+    expect(getFileContentMock).toHaveBeenCalledWith('p1', 'keeper/output/screenshots/x.png');
     expect(screen.getByText('Last screenshot · Last page')).toBeInTheDocument();
   });
 
@@ -369,7 +369,7 @@ describe('BrowserView — reopening after the idle close (2026-11-18)', () => {
   it('shows the last screenshot, not the connecting line, while the route reopens the page', async () => {
     getFileContentMock.mockResolvedValue(shot);
     liveMock.mockReturnValue(live({ status: 'connecting' }));
-    renderView({ fallback: { path: 'orbital/shot.png', title: 'Shot' } });
+    renderView({ fallback: { path: 'keeper/shot.png', title: 'Shot' } });
     const img = await screen.findByAltText('Shot');
     expect(img).toHaveAttribute('src', 'data:image/png;base64,U0hPVA==');
     expect(screen.queryByText('Connecting to the browser…')).toBeNull();
@@ -380,7 +380,7 @@ describe('BrowserView — reopening after the idle close (2026-11-18)', () => {
   it('keeps the screenshot when the page is attached but its first frame has not landed', async () => {
     getFileContentMock.mockResolvedValue(shot);
     liveMock.mockReturnValue(live({ status: 'open', url: 'https://example.com/', frame: null }));
-    renderView({ fallback: { path: 'orbital/shot.png', title: 'Shot' } });
+    renderView({ fallback: { path: 'keeper/shot.png', title: 'Shot' } });
     expect(await screen.findByAltText('Shot')).toBeInTheDocument();
   });
 
@@ -388,7 +388,7 @@ describe('BrowserView — reopening after the idle close (2026-11-18)', () => {
     getFileContentMock.mockResolvedValue(shot);
     const nav = vi.fn();
     liveMock.mockReturnValue(live({ status: 'no_browser', nav }));
-    renderView({ fallback: { path: 'orbital/shot.png', title: 'Shot' } });
+    renderView({ fallback: { path: 'keeper/shot.png', title: 'Shot' } });
     const img = await screen.findByAltText('Shot');
     fireEvent.pointerDown(img, { button: 0 });
     expect(nav.mock.calls).toEqual([['reopen']]);
@@ -397,11 +397,11 @@ describe('BrowserView — reopening after the idle close (2026-11-18)', () => {
   it('opened again (Files and back), the picture is there on the first render', async () => {
     getFileContentMock.mockResolvedValue(shot);
     liveMock.mockReturnValue(live({ status: 'connecting' }));
-    renderView({ fallback: { path: 'orbital/shot.png', title: 'Shot' } });
+    renderView({ fallback: { path: 'keeper/shot.png', title: 'Shot' } });
     await screen.findByAltText('Shot');
     cleanup();
     getFileContentMock.mockReturnValue(new Promise(() => {})); // the refetch never lands
-    renderView({ fallback: { path: 'orbital/shot.png', title: 'Shot' } });
+    renderView({ fallback: { path: 'keeper/shot.png', title: 'Shot' } });
     expect(screen.getByAltText('Shot')).toHaveAttribute('src', 'data:image/png;base64,U0hPVA==');
     expect(screen.queryByText('Connecting to the browser…')).toBeNull();
   });
@@ -409,7 +409,7 @@ describe('BrowserView — reopening after the idle close (2026-11-18)', () => {
   it('the screenshot is replaced by the live frame when it arrives', async () => {
     getFileContentMock.mockResolvedValue(shot);
     liveMock.mockReturnValue(live({ status: 'connecting' }));
-    const { rerender, container } = renderView({ fallback: { path: 'orbital/shot.png', title: 'Shot' } });
+    const { rerender, container } = renderView({ fallback: { path: 'keeper/shot.png', title: 'Shot' } });
     await screen.findByAltText('Shot');
     liveMock.mockReturnValue(live({
       status: 'open',
@@ -419,7 +419,7 @@ describe('BrowserView — reopening after the idle close (2026-11-18)', () => {
     }));
     rerender(
       <LocaleProvider>
-        <BrowserView projectId="p1" active fallback={{ path: 'orbital/shot.png', title: 'Shot' }} annotating={false} annotations={[]} onAddAnnotation={vi.fn()} />
+        <BrowserView projectId="p1" active fallback={{ path: 'keeper/shot.png', title: 'Shot' }} annotating={false} annotations={[]} onAddAnnotation={vi.fn()} />
       </LocaleProvider>,
     );
     expect(container.querySelector('canvas')).not.toBeNull();
@@ -503,9 +503,9 @@ describe('BrowserView — toolbar', () => {
   it('a search is sent as a search URL and a non-web scheme is refused', () => {
     const { nav } = openWith();
     const field = screen.getByLabelText('Address');
-    fireEvent.change(field, { target: { value: 'orbital agents' } });
+    fireEvent.change(field, { target: { value: 'keeper agents' } });
     fireEvent.keyDown(field, { key: 'Enter' });
-    expect(nav).toHaveBeenLastCalledWith('goto', 'https://www.google.com/search?q=orbital%20agents');
+    expect(nav).toHaveBeenLastCalledWith('goto', 'https://www.google.com/search?q=keeper%20agents');
     fireEvent.change(field, { target: { value: 'file:///etc/passwd' } });
     fireEvent.keyDown(field, { key: 'Enter' });
     expect(nav).toHaveBeenCalledTimes(1);
@@ -562,7 +562,7 @@ describe('BrowserView — toolbar', () => {
       content: 'AAAA',
     });
     liveMock.mockReturnValue(live({ status: 'no_browser' }));
-    renderView({ fallback: { path: 'orbital/shot.png', title: 'Shot' } });
+    renderView({ fallback: { path: 'keeper/shot.png', title: 'Shot' } });
     expect(await screen.findByRole('img')).toBeInTheDocument();
     expect(screen.getByLabelText('Address')).toBeInTheDocument();
   });
@@ -773,7 +773,7 @@ describe('BrowserView — the page fills the view (2026-11-18)', () => {
     getFileContentMock.mockResolvedValue({ type: 'image', mime: 'image/png', content: 'U0hPVA==' });
     const requestSize = vi.fn();
     liveMock.mockReturnValue(live({ status: 'connecting', requestSize }));
-    renderView({ fallback: { path: 'orbital/shot.png', title: 'Shot' } });
+    renderView({ fallback: { path: 'keeper/shot.png', title: 'Shot' } });
     await screen.findByAltText('Shot');
     await waitFor(() => expect(requestSize.mock.calls).toEqual([[690, 820, 1]]));
   });

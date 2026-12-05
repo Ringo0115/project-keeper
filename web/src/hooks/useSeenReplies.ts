@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -18,7 +18,7 @@
  * mark. A failed POST drops the mark again.
  *
  * Retired (spec 154): the per-device map in
- * `localStorage['orbital:seenReplies:<pid>']`. It is no longer read or
+ * `localStorage['keeper:seenReplies:<pid>']`. It is no longer read or
  * written, and it is left in place, so a downgrade finds its old state.
  */
 
@@ -30,7 +30,7 @@ import { laterOf } from '../utils/waitingOnYou';
 
 /** The retired spec-108 key (kept for reference and the downgrade test). */
 export function seenRepliesStorageKey(projectId: string): string {
-  return `orbital:seenReplies:${projectId}`;
+  return `keeper:seenReplies:${projectId}`;
 }
 
 type Marks = ReadonlyMap<string, string>;

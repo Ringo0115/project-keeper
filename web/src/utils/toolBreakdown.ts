@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,7 +8,7 @@ import type { StringKey } from '../i18n/strings';
 type Tr = (key: StringKey, vars?: Record<string, string | number>) => string;
 const EN: Tr = (k, v) => translate('en', k, v);
 
-// Orbital's own tool names with a translated counter. Any other name (a
+// keeper's own tool names with a translated counter. Any other name (a
 // worker's own tool, an MCP tool) is shown as is, its count beside it.
 const NAMED: Record<string, [StringKey, StringKey]> = {
   read: ['chat.capsule.tool.read.one', 'chat.capsule.tool.read.other'],

@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -33,14 +33,14 @@ interface ParamSchemaEntry {
   labels?: Record<string, string> | null;
 }
 
-/** Orbital-managed install state for one agent. `supported` is false both for
- *  agents Orbital can't install at all and for a platform the install isn't
+/** keeper-managed install state for one agent. `supported` is false both for
+ *  agents keeper can't install at all and for a platform the install isn't
  *  wired up on yet. Optional for backward-compat with older daemons. */
 interface InstallInfo {
   supported: boolean;
   state: 'installed' | 'installing' | 'failed' | 'not_installed';
   job_id?: string | null;
-  /** Platforms the manifest declares an Orbital install for. Present only on
+  /** Platforms the manifest declares a keeper install for. Present only on
    *  daemons that echo it; it is what lets an unsupported platform explain
    *  itself instead of the agent silently vanishing from the list. */
   platforms?: string[];
@@ -56,15 +56,15 @@ interface CredentialSpec {
   required?: boolean;
   configured?: boolean;
   /** True when the agent's own CLI ingests this credential (`codex login`),
-   *  which is a different mechanism from a key Orbital holds. */
+   *  which is a different mechanism from a key keeper holds. */
   has_setup_command?: boolean;
   /** The agent's own app holds this key (DSH Desktop) and uses it over
-   *  anything Orbital injects: the card names the owner instead of offering
+   *  anything keeper injects: the card names the owner instead of offering
    *  a field whose value would be ignored. */
   stored_by?: string | null;
 }
 
-/** Which copy of the agent Orbital drives. `desktop_app`: the CLI inside a
+/** Which copy of the agent keeper drives. `desktop_app`: the CLI inside a
  *  vendor app (DeepSeek Harness, ChatGPT); `override`: the user's pick. */
 interface SourceInfo {
   kind: 'desktop_app' | 'override' | 'path' | 'auto_detect' | 'check_command';
@@ -104,7 +104,7 @@ interface SubAgentEntry {
    *  offers no Logout, which would 400. Absent (older daemon) = offered. */
   supports_logout?: boolean;
   /** Spec 116 D4: the installed CLI is older than `min_version`, the oldest
-   *  version Orbital can drive. The card then shows the Update button
+   *  version keeper can drive. The card then shows the Update button
    *  (`supports_update`: the manifest declares an updater) instead of Login. */
   update_needed?: boolean;
   min_version?: string | null;
@@ -120,7 +120,7 @@ interface SubAgentEntry {
   setup_actions: Array<{ action: string; label: string; command: string | null; blocking: boolean }>;
   config: Record<string, string>;
   param_schema: Record<string, ParamSchemaEntry>;
-  /** Orbital-managed install; absent on daemons without the install route. */
+  /** keeper-managed install; absent on daemons without the install route. */
   install?: InstallInfo;
   /** False for agents whose transport reports no tool rows at all — the card
    *  says so instead of letting the silence read as a hang. */
@@ -130,7 +130,7 @@ interface SubAgentEntry {
   /** For an agent whose credential follows its configured model's provider
    *  (Pi): a credential-card key or the CLI's own login. `unknown` is still
    *  dispatchable, but only the CLI can confirm it. Absent for agents whose
-   *  credential is a login or a key Orbital holds. */
+   *  credential is a login or a key keeper holds. */
   credential_state?: CredentialState | null;
   source?: SourceInfo | null;
   handshake?: HandshakeInfo | null;
@@ -251,14 +251,14 @@ const CREDENTIAL_HINT_KEY: Record<string, StringKey> = {
 
 /** Whether this agent gets a row on the daemon-level list.
  *
- *  Installed agents always show. A not-installed agent shows only when Orbital
+ *  Installed agents always show. A not-installed agent shows only when keeper
  *  can install it itself (or is mid-install / just failed one) — otherwise the
  *  row would offer nothing but a status pill, which is why the list was
  *  installed-only before the install route existed. */
 function isVisibleEntry(entry: SubAgentEntry): boolean {
   if (entry.installed === true) return true;
   // A non-empty `platforms` list — echoed from the manifest — is the daemon's
-  // "Orbital installs this agent" signal; `[]` means bring-your-own, which
+  // "keeper installs this agent" signal; `[]` means bring-your-own, which
   // used to stay hidden. Spec 115 D4: a bring-your-own agent that is not
   // detected now gets a compact "Not detected" row (isNotDetectedEntry)
   // instead of vanishing — the reporter of #57 read the silence as "codex
@@ -267,13 +267,13 @@ function isVisibleEntry(entry: SubAgentEntry): boolean {
   return true;
 }
 
-/** Spec 115 D4: bring-your-own (no Orbital install) and the CLI was not found. */
+/** Spec 115 D4: bring-your-own (no keeper install) and the CLI was not found. */
 function isNotDetectedEntry(entry: SubAgentEntry): boolean {
   return entry.installed !== true && (entry.install?.platforms?.length ?? 0) === 0;
 }
 
-/** Spec 127 D3: an Orbital-installed agent that is not installed and whose
- *  Orbital install is not on offer — this host is outside its platform list,
+/** Spec 127 D3: a keeper-installed agent that is not installed and whose
+ *  keeper install is not on offer — this host is outside its platform list,
  *  or the last run failed — gets the locate card *under* its card, never in
  *  place of it: the card keeps Install / Retry, the failure text and the
  *  credential form; the row is the way to a launcher the user installed by
@@ -411,7 +411,7 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
     }
   }, []);
 
-  // This daemon-level screen lists installed sub-agents plus the ones Orbital
+  // This daemon-level screen lists installed sub-agents plus the ones keeper
   // can install for the user. Agents whose CLI isn't on the machine and can't
   // be installed from here get a one-line "Not detected" row (spec 115 D4);
   // project settings and the pin switcher keep hiding them. (The filter is
@@ -522,7 +522,7 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
                   }}
                   fallbackHint={entry.installed
                     ? t('subAgentCard.locate.changeHint', { name: entry.name })
-                    : t('subAgentCard.locate.orbitalInstallFallback', { name: entry.name })}
+                    : t('subAgentCard.locate.keeperInstallFallback', { name: entry.name })}
                 />
               )}
               {cliMissing[entry.slug] && (
@@ -565,7 +565,7 @@ export default function SubAgentSettings({ standalone = false, onBack }: Props) 
 interface CardProps {
   entry: SubAgentEntry;
   onChanged: () => void | Promise<void>;
-  /** Open the locate row under this card: point Orbital at another copy. */
+  /** Open the locate row under this card: point keeper at another copy. */
   onChangeLocation?: () => void;
 }
 
@@ -624,7 +624,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
   const supportsLogout = entry.supports_logout !== false;
 
   const credentialFields = useMemo(() => credentialFieldsFor(entry), [entry]);
-  // Orbital holds the key itself for agents with no login flow and no CLI
+  // keeper holds the key itself for agents with no login flow and no CLI
   // credential store of their own. Driven by the entry's declared credentials,
   // never by a slug list — the codex stdin path above is a different mechanism
   // and keeps its own branch.
@@ -636,7 +636,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
   const keyOptional = usesManagedCredentials
     && credentialFields.every(f => f.required === false);
   // Set only for agents whose credential follows the configured model's
-  // provider; Orbital owns no login for those, so neither Login nor Logout.
+  // provider; keeper owns no login for those, so neither Login nor Logout.
   const credentialState = entry.credential_state ?? null;
 
   const canInstall = entry.install?.supported === true;
@@ -1035,7 +1035,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
       )}
 
       {/* Spec 116 D4: too old to drive — say "update", offer the updater,
-          and hide Login (a too-old CLI cannot be logged in through Orbital). */}
+          and hide Login (a too-old CLI cannot be logged in through keeper). */}
       {updateNeeded && (
         <div
           data-testid={`sub-agent-update-${entry.slug}`}
@@ -1090,7 +1090,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
         </p>
       )}
 
-      {/* Orbital-managed install */}
+      {/* keeper-managed install */}
       {!entry.installed && canInstall && (
         <div
           data-testid={`sub-agent-install-${entry.slug}`}
@@ -1181,7 +1181,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
           </button>
         )}
         {/* Logout drives the agent's own CLI logout command; agents whose key
-            Orbital holds have a per-credential Remove instead. */}
+            keeper holds have a per-credential Remove instead. */}
         {entry.credentials_configured && !authExpired && supportsLogout && !usesManagedCredentials && !credentialState && (
           <button
             onClick={handleLogout}
@@ -1348,7 +1348,7 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
 }
 
 // ---------------------------------------------------------------------------
-// Managed credentials — write-only key fields for agents Orbital holds the
+// Managed credentials — write-only key fields for agents keeper holds the
 // credential for (no interactive login, no CLI credential store of their own).
 // Values go out over POST /credential and never come back: the card shows
 // "stored" and a Remove button, never key text.

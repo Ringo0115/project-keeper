@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -115,15 +115,15 @@ describe('background job cards', () => {
     });
   });
 
-  it('the stopped-because-Orbital-closed note is a visible row', () => {
+  it('the stopped-because-keeper-closed note is a visible row', () => {
     const items = transformChatHistory([
-      jobRow('job_note', 'Background job job_aaaa0001 (`train.py`) was stopped because Orbital closed.', [
+      jobRow('job_note', 'Background job job_aaaa0001 (`train.py`) was stopped because keeper closed.', [
         { job_id: 'job_aaaa0001', status: 'interrupted', command: 'train.py' },
       ], { suppress_wake: true, kind: 'job_stopped' }),
     ]);
     expect(items).toEqual([expect.objectContaining({
       type: 'fanout_summary',
-      content: 'Background job job_aaaa0001 (`train.py`) was stopped because Orbital closed.',
+      content: 'Background job job_aaaa0001 (`train.py`) was stopped because keeper closed.',
     })]);
   });
 

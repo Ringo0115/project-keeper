@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -36,7 +36,6 @@ import { useCredentialCards, resolveCard } from '../hooks/useCredentialCards';
 import { useScrollHairline } from '../hooks/useScrollHairline';
 import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
-import { HomeColumnHeader } from './HomeSessionColumn';
 import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
 
 interface ProjectDetailProps {
@@ -165,24 +164,11 @@ export default function ProjectDetail({
 
   // 2026-11-18: the column folds to a 20px rail (SessionRail), like the
   // project list into its edge strip. Remembered per device for every
-  // project. The phone has no column, so it never reads this.
-  // 2026-11-30: a session with no project always arrives with the column
-  // open (it is how the user moves between quick tasks; the Workbench page
-  // keeps its own column folded). A fold there holds while the user stays in
-  // project-less chats and never reads or writes the projects' memory.
+  // project. The phone has no column, so it never reads this. Quick Tasks is
+  // a project page like any other, so it folds the same way.
   const [projectFolded, setProjectFolded] = useState(readSessionColumnCollapsed);
-  const [scratchFolded, setScratchFolded] = useState(false);
-  const [inScratch, setInScratch] = useState(!!project.is_scratch);
-  if (inScratch !== !!project.is_scratch) {
-    setInScratch(!!project.is_scratch);
-    setScratchFolded(false);
-  }
-  const columnCollapsed = project.is_scratch ? scratchFolded : projectFolded;
+  const columnCollapsed = projectFolded;
   function setCollapsed(next: boolean) {
-    if (project.is_scratch) {
-      setScratchFolded(next);
-      return;
-    }
     setProjectFolded(next);
     writeSessionColumnCollapsed(next);
   }
@@ -306,9 +292,8 @@ export default function ProjectDetail({
 
   // The project context page (2026-11-29) is where a desktop project starts
   // a new session: its composer mints the session on the first send. The
-  // phone keeps minting one here, as before (Quick Tasks too: on desktop its
-  // column has no New session, the Workbench composer starts one).
-  const landingHome = !phone && !project.is_scratch;
+  // phone keeps minting one here, as before.
+  const landingHome = !phone;
   const onLanding = landingHome && route.sessionId === undefined && page === undefined;
 
   function handleOpenLanding() {
@@ -570,11 +555,6 @@ export default function ProjectDetail({
         >
           {/* The hairline against the project list (2026-11-30). */}
           <SessionColumnEdge />
-          {project.is_scratch ? (
-            // 2026-11-29: a session with no project — the column is 工作台's,
-            // with no project name, gear or automations line.
-            <HomeColumnHeader onHome={() => setRoute({ name: 'list' })} active={false} />
-          ) : (
           <>
           <div className="flex flex-col gap-1.5 px-4 pt-[18px] pb-1.5 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
@@ -626,15 +606,12 @@ export default function ProjectDetail({
             teach={project.manager_ready !== false}
           />
           </>
-          )}
           <SessionSidebar
             projectId={project.project_id}
             selectedSessionId={route.sessionId}
             pageOpen={page !== undefined}
             onSessionSelect={handleSelectSession}
-            // A session with no project starts from the Workbench composer,
-            // so its column has no New session row (2026-11-30).
-            onNewSession={project.is_scratch ? undefined : handleNewSession}
+            onNewSession={handleNewSession}
             onSessionDeleted={handleSessionDeleted}
             projects={projects}
             onSessionMoved={sessionNav.sessionMoved}

@@ -1,10 +1,10 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * The project page, shown when a project is opened, above the composer. The
- * page itself is shared with the Orbit plugin's dashboard: its home is the
+ * page itself is shared with the upstream plugin's dashboard: its home is the
  * plugin repo (web/src/project-page/), and the app renders the copy in
  * src/vendor/project-page/ (scripts/sync_project_page.py). This file is the
  * app's side of it: the data (GET /api/v2/projects/{id}/context, one fetch
@@ -13,7 +13,7 @@
  */
 
 import { useEffect, useState } from 'react';
-import { ProjectPage, type AgentMark, type ProjectPageData } from '@orbital/project-page/index.ts';
+import { ProjectPage, type AgentMark, type ProjectPageData } from '@keeper/project-page/index.ts';
 import { api } from '../../config';
 import { useLocale } from '../../i18n/LocaleContext';
 import { getAgentIcon } from '../../utils/agentIcons';
@@ -93,7 +93,7 @@ function useTheme(): 'light' | 'dark' {
 
 const agentMark = (slug: string): AgentMark => {
   const icon = getAgentIcon(slug);
-  return { src: icon.src || undefined, color: icon.color, letter: icon.monogram, tile: slug !== 'orbital' };
+  return { src: icon.src || undefined, color: icon.color, letter: icon.monogram, tile: slug !== 'keeper' };
 };
 const Logo = ({ slug }: { slug: string }) => <AgentLogo slug={slug} />;
 // A file opened from the page shows over it (ContextFileView): the sheet stays up under it.

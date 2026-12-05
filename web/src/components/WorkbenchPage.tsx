@@ -1,10 +1,10 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * The Workbench — the app's home page (spec 154). "The Workbench is the
- * inbox, the session is the desk": the user types a task once and Orbital
+ * inbox, the session is the desk": the user types a task once and keeper
  * routes it to its project; the list then holds exactly two kinds of task,
  * 等你 / Waiting on you and 进行中 / Running, with no headers and one muted
  * summary line. They are ONE list by recency (2026-11-05): a task just sent
@@ -44,7 +44,7 @@
  * Spec 180: a card's project name opens the composer's project picker. While
  * 自动 picks, a project there sends to it and ✕ takes the text back; on a
  * card with a session, another project moves the session (the card keeps its
- * place; the reading pane stays on it). Opening a card Orbital routed — its
+ * place; the reading pane stays on it). Opening a card keeper routed — its
  * title or its body — clears the ✦ before the name.
  *
  * Removed with spec 154 (their routes stay for cached phone SPAs): the page
@@ -98,7 +98,7 @@ export interface WorkbenchPageProps {
   /** Installed workers (App-level availability), built-in excluded. */
   agents: Array<{ slug: string; name: string }>;
   phone?: boolean;
-  /** Orbital's own model line in the agent picker. */
+  /** keeper's own model line in the agent picker. */
   managerModel?: string;
   /** Per project: the manager's run status and its tick. */
   agentStatuses?: Record<string, AgentRunStatus>;
@@ -484,7 +484,7 @@ export default function WorkbenchPage({
                       data-testid={`workbench-recent-${r.sessionId}`}
                       onClick={() => setRoute({ name: 'project', projectId: r.projectId, sessionId: r.sessionId })}
                     >
-                      <AgentGlyph slug={r.agent ?? 'orbital'} size={16} title={r.agent ? agentName(r.agent) : 'Orbital'} />
+                      <AgentGlyph slug={r.agent ?? 'keeper'} size={16} title={r.agent ? agentName(r.agent) : 'keeper'} />
                       <span className="wb-rproj" title={r.projectName}>{r.projectName}</span>
                       <span className="wb-rtitle" title={r.title ?? undefined}>{r.title || t('workbench.card.untitled')}</span>
                       <span className="wb-rtime">{formatRelativeTime(r.time, t)}</span>

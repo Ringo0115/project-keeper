@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,7 +9,7 @@
  * attaches a file by its absolute path instead of uploading a copy (no size
  * cap). The native bridge (`agent_os/desktop/main.py`) offers `pick_files()`
  * for the attach button and, for drag and drop, hands the dropped files' real
- * paths to the page as an `orbital:native-drop` event. Every other client
+ * paths to the page as a `keeper:native-drop` event. Every other client
  * (browser, phone through the relay) has neither and keeps uploading.
  */
 
@@ -22,7 +22,7 @@ export interface LocalFileEntry {
   mime: string;
 }
 
-export const NATIVE_DROP_EVENT = 'orbital:native-drop';
+export const NATIVE_DROP_EVENT = 'keeper:native-drop';
 
 /** True in the desktop app whose bridge can pick files by path. */
 export function canPickLocalFiles(): boolean {
@@ -42,7 +42,7 @@ export async function pickLocalFiles(): Promise<LocalFileEntry[]> {
 
 /** True when the desktop shell reports dropped files' real paths. */
 export function nativeDropAvailable(): boolean {
-  return typeof window !== 'undefined' && window.__orbitalNativeDrop === true
+  return typeof window !== 'undefined' && window.__keeperNativeDrop === true
     && canPickLocalFiles();
 }
 

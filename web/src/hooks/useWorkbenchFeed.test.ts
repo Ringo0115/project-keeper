@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -33,33 +33,33 @@ describe('activityLine', () => {
     expect(activityLine({ category: 'tool_use', description: 'Thinking', tool_name: 'x' }, zh)).toBe('Thinking');
   });
 
-  it("a read of Orbital's own memory files is not the card's activity", () => {
+  it("a read of keeper's own memory files is not the card's activity", () => {
     const read = (path: string) => activityLine(
       { category: 'file_read', description: `Reading ${path}`, tool_name: 'read', arguments: { path } }, zh);
-    expect(read('orbital/PROJECT_STATE.md')).toBeNull();
-    expect(read('./orbital/ASKS.md')).toBeNull();
-    expect(read('orbital/instructions/project_goals.md')).toBeNull();
-    expect(read('orbital/sub_agents/codex/notes.md')).toBeNull();
+    expect(read('keeper/PROJECT_STATE.md')).toBeNull();
+    expect(read('./keeper/ASKS.md')).toBeNull();
+    expect(read('keeper/instructions/project_goals.md')).toBeNull();
+    expect(read('keeper/sub_agents/codex/notes.md')).toBeNull();
     // A worker reads by absolute path (claude-code Read, ACP read).
     expect(activityLine({
       category: 'agent_output', worker_event: 'tool_call', description: 'Using Read', tool_name: 'Read',
-      arguments: { file_path: '/Users/me/proj/orbital/DECISIONS.md' },
+      arguments: { file_path: '/Users/me/proj/keeper/DECISIONS.md' },
     }, zh)).toBeNull();
     expect(activityLine({
       category: 'agent_output', worker_event: 'tool_call', description: 'Using read', tool_name: 'read_file',
-      arguments: { path: 'C:\\work\\proj\\orbital\\LESSONS_ARCHIVE.md' },
+      arguments: { path: 'C:\\work\\proj\\keeper\\LESSONS_ARCHIVE.md' },
     }, zh)).toBeNull();
   });
 
-  it("the user's own files stay on the line, even in a folder named orbital", () => {
+  it("the user's own files stay on the line, even in a folder named keeper", () => {
     const read = (path: string) => activityLine(
       { category: 'file_read', description: `Reading ${path}`, tool_name: 'read', arguments: { path } }, zh);
     expect(read('src/app.ts')).toContain('src/app.ts');
-    expect(read('/Users/me/orbital/README.md')).toContain('README.md');
-    expect(read('docs/orbital-notes.md')).toContain('orbital-notes.md');
+    expect(read('/Users/me/keeper/README.md')).toContain('README.md');
+    expect(read('docs/keeper-notes.md')).toContain('keeper-notes.md');
     // Writing memory is not a read: unchanged (the record turn is its own row).
     expect(activityLine(
-      { category: 'file_write', description: 'Writing', tool_name: 'write', arguments: { path: 'orbital/PROJECT_STATE.md', content: 'x' } },
+      { category: 'file_write', description: 'Writing', tool_name: 'write', arguments: { path: 'keeper/PROJECT_STATE.md', content: 'x' } },
       zh,
     )).not.toBeNull();
   });

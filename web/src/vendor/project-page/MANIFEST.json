@@ -1,6 +1,6 @@
 {
-  "about": "Written by scripts/sync_project_page.py. Do not edit this folder: edit web/src/project-page/ in the Orbit plugin repo, then run the script again.",
-  "plugin_repo": "~/orbital-wt/plugin-shared-page",
+  "about": "Written by scripts/sync_project_page.py. Do not edit this folder: edit web/src/project-page/ in the upstream plugin repo, then run the script again.",
+  "plugin_repo": "upstream",
   "source": "web/src/project-page",
   "commit": "5017abe876521cefe01f14b5c82383d34a6b81fa",
   "uncommitted": false,

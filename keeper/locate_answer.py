@@ -1,8 +1,8 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""The locate card: the prompt a user pastes into an agent Orbital could not
+"""The locate card: the prompt a user pastes into an agent keeper could not
 find, and the parser for what the agent answers.
 
 Detection misses because the daemon's PATH is not the user's shell PATH. The
@@ -25,16 +25,16 @@ from dataclasses import dataclass
 # What the card copies to the clipboard. ``{name}`` is the agent's display
 # name. Launcher first, versioned file second: the launcher survives the
 # agent's self-updates (claude-code moves its real binary on every one), so
-# that is the path Orbital keeps.
-_PROMPT = """Orbital (a desktop app) could not find {name} on this machine. Report where you are installed so it can run you.
+# that is the path keeper keeps.
+_PROMPT = """keeper (a desktop app) could not find {name} on this machine. Report where you are installed so it can run you.
 
 Use a shell command to find yourself (`command -v`, `which`, or `Get-Command` on Windows). Reply with exactly this YAML and nothing else:
 
 agent: <your product name>
-command: <absolute path of the executable Orbital should run. Prefer the stable launcher or symlink over the versioned file it points to>
+command: <absolute path of the executable keeper should run. Prefer the stable launcher or symlink over the versioned file it points to>
 target: <the real file the launcher points to, if it is a symlink or wrapper; otherwise omit>
 version: <your version>
-env: <map of environment variable NAMES Orbital must set for you to run unattended (names only, no values); {{}} if none>
+env: <map of environment variable NAMES keeper must set for you to run unattended (names only, no values); {{}} if none>
 path: <directories that must be on PATH for you to start, for example the node directory a version manager added; [] if none>
 """
 
@@ -287,7 +287,7 @@ def parse_locate_answer(text: str) -> LocateAnswer:
     if command is None:
         raise LocateAnswerError(
             f"`command: {str(raw_command).strip()}` is not an absolute path. "
-            "Orbital needs the full path to the executable, for example the "
+            "keeper needs the full path to the executable, for example the "
             "output of `command -v` or `which`.")
 
     raw_target = fields.get("target")

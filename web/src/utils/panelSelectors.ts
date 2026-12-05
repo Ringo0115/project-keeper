@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,7 +7,7 @@
  * already holds. CONTRACT FILE: signatures are final.
  *
  * Tool identity note (verified against a real session JSONL,
- * `orbital-data/p5-cred/orbital/sessions/p5-cred_7c20adc6.jsonl`, and against
+ * `keeper-data/p5-cred/keeper/sessions/p5-cred_7c20adc6.jsonl`, and against
  * `chatTransform.ts`'s TOOL_NAME_TO_CATEGORY at :262): the persisted tool
  * names are the bare `read` / `write` / `edit` / `browser`. The file tools put
  * the target under `path` (older rows may use `file_path`).
@@ -122,7 +122,7 @@ export function viewForEvent(event: ActivityEvent): PanelView | null {
   return null;
 }
 
-/** A tool_result whose text is a tool's refusal. Orbital's file tools answer
+/** A tool_result whose text is a tool's refusal. keeper's file tools answer
  *  a failed call with "Error: …" (agent_os/agent/tools/read.py). */
 export function isFailedToolResult(event: ActivityEvent): boolean {
   return event.is_error === true || (event.result_preview ?? '').startsWith('Error:');

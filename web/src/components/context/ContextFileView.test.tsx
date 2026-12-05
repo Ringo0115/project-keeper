@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -10,15 +10,15 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { ProjectPageData } from '@orbital/project-page/index.ts';
+import type { ProjectPageData } from '@keeper/project-page/index.ts';
 
 let answer: ProjectPageData | null = null;
 vi.mock('../../config', async (orig) => ({
   ...(await orig<typeof import('../../config')>()),
   api: vi.fn(async () => answer),
 }));
-vi.mock('@orbital/project-page/Tree.tsx', () => ({ default: () => <div data-testid="context-tree" /> }));
-vi.mock('@orbital/project-page/Orbit.tsx', () => ({ default: () => <div data-testid="context-orbit" /> }));
+vi.mock('@keeper/project-page/Tree.tsx', () => ({ default: () => <div data-testid="context-tree" /> }));
+vi.mock('@keeper/project-page/Orbit.tsx', () => ({ default: () => <div data-testid="context-orbit" /> }));
 
 const getFileContent = vi.fn(async () => null);
 const resolvePath = vi.fn(async () => null);
@@ -36,9 +36,9 @@ import ContextFileView from './ContextFileView';
 import ProjectContextPage from './ProjectContextPage';
 import { LocaleProvider } from '../../i18n/LocaleContext';
 
-const GOALS = 'orbital/instructions/project_goals.md';
+const GOALS = 'keeper/instructions/project_goals.md';
 const mem = (key: 'goals' | 'state' | 'decisions' | 'lessons', exists: boolean) => ({
-  key, path: key === 'goals' ? GOALS : `orbital/${key === 'state' ? 'PROJECT_STATE' : key.toUpperCase()}.md`,
+  key, path: key === 'goals' ? GOALS : `keeper/${key === 'state' ? 'PROJECT_STATE' : key.toUpperCase()}.md`,
   exists, tokens: exists ? 10 : 0, loads: exists ? 5 : 0, budget: null, budget_tokens: null, over_soft: false, entries: [], count: key === 'goals' ? null : 0,
 });
 const data = (exists: Partial<Record<'goals' | 'state' | 'decisions' | 'lessons', boolean>>): ProjectPageData => ({
@@ -53,7 +53,7 @@ let n = 0;
 async function open(d: ProjectPageData | null, path: string, locale?: 'zh') {
   const projectId = `cf-${++n}`;
   answer = d;
-  if (locale) localStorage.setItem('orbital.locale', locale);
+  if (locale) localStorage.setItem('keeper.locale', locale);
   const onBack = vi.fn();
   // the page first (it fetches and keeps the answer), then the file opened from it, as in the app
   const tree = (file: boolean) => (
@@ -84,7 +84,7 @@ describe('ContextFileView', () => {
   });
 
   it('the same in Chinese', async () => {
-    await open(data({}), 'orbital/DECISIONS.md', 'zh');
+    await open(data({}), 'keeper/DECISIONS.md', 'zh');
     expect(getFileContent).not.toHaveBeenCalled();
     expect(screen.getByTestId('context-file-unwritten').textContent).toContain('还没有写入');
     expect(screen.getByRole('button', { name: '返回概览' })).toBeTruthy();

@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -186,7 +186,7 @@ export function ageParts(
 /**
  * Spec 197: the agent the limit row's one button switches to — the first in
  * the list (the pin menu's order) that is not the limited one, is ready and
- * is not limited itself. Null when there is none. Workers only: Orbital is
+ * is not limited itself. Null when there is none. Workers only: keeper is
  * one click away in the pin menu.
  */
 export function switchTarget(

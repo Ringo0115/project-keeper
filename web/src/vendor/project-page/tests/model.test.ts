@@ -14,7 +14,7 @@ import type { PageArtifact, PageMemoryFile, PageSession, ProjectPageData } from 
 
 function file(over: Partial<PageMemoryFile> = {}): PageMemoryFile {
   return {
-    key: 'decisions', path: 'orbital/DECISIONS.md', exists: true, tokens: 0, loads: 0,
+    key: 'decisions', path: 'keeper/DECISIONS.md', exists: true, tokens: 0, loads: 0,
     budget: { soft: 7000, hard: 9000 }, budget_tokens: 0, over_soft: false, entries: [], count: 0, ...over,
   };
 }
@@ -29,8 +29,8 @@ function page(over: Partial<ProjectPageData> = {}): ProjectPageData {
 }
 
 const sess = (id: string, at: string | null, tokens: number | null): PageSession =>
-  ({ id, agent: 'orbital', title: null, at, tokens, artifacts: 0, unfinished: false });
-const art = (rel: string | null, first: string | null, at: string | null = first, agents: Record<string, number> = { orbital: 1 }): PageArtifact =>
+  ({ id, agent: 'keeper', title: null, at, tokens, artifacts: 0, unfinished: false });
+const art = (rel: string | null, first: string | null, at: string | null = first, agents: Record<string, number> = { keeper: 1 }): PageArtifact =>
   ({ rel, name: rel ?? 'x', dir: rel == null ? null : rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '', exists: true, agents,
     edits: Object.values(agents).reduce((s, x) => s + x, 0), sessions: 1, first_at: first, at, lineage: [] });
 
@@ -46,18 +46,18 @@ test('token figures: 530 · 12k · 8.4M · 372M · 1.18B', () => {
   eq([530, 12_400, 8_400_000, 372_000_000, 1_180_000_000].map(fmtTok), ['530', '12k', '8.4M', '372M', '1.18B']);
 });
 
-test('the figures show the agents with sessions, in slot order (Orbital after the CLI agents)', () => {
+test('the figures show the agents with sessions, in slot order (keeper after the CLI agents)', () => {
   const d = page({
     by_agent: {
-      orbital: { sessions: 3, tokens: 10, artifacts: 0, edits: 0, entries: 0 },
+      keeper: { sessions: 3, tokens: 10, artifacts: 0, edits: 0, entries: 0 },
       codex: { sessions: 2, tokens: null, artifacts: 0, edits: 0, entries: 0 },
       'claude-code': { sessions: 1, tokens: 5, artifacts: 0, edits: 0, entries: 0 },
       pi: { sessions: 0, tokens: null, artifacts: 1, edits: 1, entries: 0 },
     },
     artifacts: [art('a.md', null, null, { pi: 1 })],
   });
-  eq(sessionAgents(d), ['claude-code', 'codex', 'orbital']);
-  eq(pictureAgents(d), ['claude-code', 'codex', 'orbital', 'pi'], 'the pictures also draw an agent that only wrote files');
+  eq(sessionAgents(d), ['claude-code', 'codex', 'keeper']);
+  eq(pictureAgents(d), ['claude-code', 'codex', 'keeper', 'pi'], 'the pictures also draw an agent that only wrote files');
   eq(inSlotOrder(['zed', 'pi', 'aider', 'claude-code']), ['claude-code', 'pi', 'aider', 'zed'], 'unknown agents after the known, by slug');
 });
 
@@ -69,15 +69,15 @@ test('a project with nothing accumulated is blank', () => {
 
 test('a project with no artifact yet draws its tree (a stem on its roots) and its galaxy (its memory core and sessions)', () => {
   const entry = { id: 'a', text: 'x', section: null, created: null, touched: null, by: 'codex', edited: null, pinned: false, tokens: 2 };
-  const mem = { exists: true, loads: 3, files: [file({ key: 'lessons', path: 'orbital/LESSONS.md', entries: [entry], count: 1 })] };
+  const mem = { exists: true, loads: 3, files: [file({ key: 'lessons', path: 'keeper/LESSONS.md', entries: [entry], count: 1 })] };
   eq(pictures(page()), [], 'blank: no picture');
   // memory and sessions, no artifact (openclaw-research, Harness-test)
   const young = page({ memory: mem, sessions: [sess('s', '2026-11-20T00:00:00Z', 5)],
-    by_agent: { orbital: { sessions: 1, tokens: 5, artifacts: 0, edits: 0, entries: 0 } } });
+    by_agent: { keeper: { sessions: 1, tokens: 5, artifacts: 0, edits: 0, entries: 0 } } });
   eq(pictures(young), ['tree', 'orbit'], 'both: the galaxy draws its memory and sessions');
   ok(hasRoots(young), 'with roots');
   eq(treeInput(young, pictureAgents(young)).files, [], 'and no leaf');
-  eq(pictureAgents(young), ['orbital'], "the session's agent keeps its mark");
+  eq(pictureAgents(young), ['keeper'], "the session's agent keeps its mark");
   eq(rootsInput(young, ['codex']).map((r) => [r.key, r.count, r.entries[0].a]), [['lessons', 1, 0]], 'the roots carry the entries');
   // sessions only: just the stem and its agents' marks
   const stem = page({ sessions: [sess('s', null, null)] });
@@ -96,7 +96,7 @@ test("the folder's own files (no agent): quiet leaves in the tree only; the rest
   eq(agentMade(d).artifacts.map((a) => a.rel), ['docs/a.md'], 'the figures, orbit, 产出 N and sheet');
   const plain = page({ artifacts: [art('x.md', null)] });
   ok(agentMade(plain) === plain, 'nothing to drop: the same object');
-  const tree = treeInput(d, ['orbital']);
+  const tree = treeInput(d, ['keeper']);
   eq(tree.files.map((f) => [f.path, f.ed, f.fresh]), [['docs/a.md', [1], false], ['video/final.mp4', [0], false], ['old.pdf', [0], false]],
     'the tree draws all three; a recent file of the folder is not fresh');
   eq(tree.born, Date.parse('2026-11-20T00:00:00Z'), 'born at the first agent write, not the oldest file');
@@ -126,7 +126,7 @@ test('the tree takes the artifacts inside the folder once each, edits in the age
 
 test('a file first written in the last 7 days is drawn fresh', () => {
   const d = page({ artifacts: [art('a.md', '2026-11-25T00:00:00Z'), art('b.md', '2026-11-01T00:00:00Z'), art('c.md', null)] });
-  eq(treeInput(d, ['orbital']).files.map((f) => f.fresh), [true, false, false]);
+  eq(treeInput(d, ['keeper']).files.map((f) => f.fresh), [true, false, false]);
 });
 
 const days = (...n: number[]) => n.map((tokens, i) => ({ day: `2026-11-${String(20 + i).padStart(2, '0')}`, tokens }));

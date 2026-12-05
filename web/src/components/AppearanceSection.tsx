@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -108,7 +108,7 @@ export default function AppearanceSection() {
             >
               <input
                 type="radio"
-                name="orbital-theme"
+                name="keeper-theme"
                 value={value}
                 checked={selected}
                 onChange={() => setPreference(value)}

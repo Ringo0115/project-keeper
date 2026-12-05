@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -12,7 +12,7 @@
  *  - Project chip: folder icon + name. Picker: 自动, then the projects in
  *    sidebar order (excluded projects are not on the Workbench at all).
  *  - Agent chip: once picked, only the agent's logo and a chevron (name in
- *    the tooltip). Picker: 自动, then Orbital and the available workers, each
+ *    the tooltip). Picker: 自动, then keeper and the available workers, each
  *    with logo, name and model line.
  *
  * Attachments (2026-11-05): a Plus button left of the project chip, paste and
@@ -33,7 +33,7 @@
  * shows 自动. It starts on the last project sent to from
  * this browser (else Quick Tasks), and the picker's 自动 row stays visible
  * but not selectable, with a note; a click on it opens the model settings.
- * The agent picker's Orbital row does the same (2026-11-09): Orbital itself
+ * The agent picker's keeper row does the same (2026-11-09): keeper itself
  * needs the key. Its 自动 row stays: keyless, 自动 means the project's pin.
  *
  * A worker unchecked for the picked project (`disabled_sub_agents`) is not
@@ -41,7 +41,7 @@
  *
  * The `/` picker (batch 1118) is the chat composer's (SlashMenu.tsx): it
  * lists what the message's recipient can run — the picked worker, or on 自动
- * the project's pin (`effective_pinned_target`), else Orbital's own entries.
+ * the project's pin (`effective_pinned_target`), else keeper's own entries.
  * The project is the picked one, or on 自动 Quick Tasks: a pick never goes
  * through routing (sendTask), so the list is the one of the project it lands
  * in. A worker command prefills its invocation; a skill or `/automate` is a
@@ -74,7 +74,7 @@ import ProjectPicker from './ProjectPicker';
 import WeeklyUsageRing from '../WeeklyUsageRing';
 import { thinkingLabel } from '../ComposerModelPicker';
 
-const LAST_PROJECT_KEY = 'orbital.wbLastProject';
+const LAST_PROJECT_KEY = 'keeper.wbLastProject';
 
 /** The last project a Workbench task was sent to from this browser. */
 export function readLastProject(): string | null {
@@ -95,7 +95,7 @@ export function rememberLastProject(projectId: string): void {
 
 export interface WorkbenchComposerProps {
   projects: Project[];
-  /** No API key: Orbital itself is not offered (see the header). */
+  /** No API key: keeper itself is not offered (see the header). */
   keyless?: boolean;
   /** 自动 can pick a project: a key, or keyless with a signed-in Claude Code
    *  or Codex to route (batch 1123). Default: not keyless. */
@@ -104,7 +104,7 @@ export interface WorkbenchComposerProps {
    *  each time, so the same example can be picked twice. */
   prefill?: { text: string; n: number } | null;
   agents: Array<{ slug: string; name: string }>;
-  /** Orbital's own model line (the default card's model). */
+  /** keeper's own model line (the default card's model). */
   managerModel?: string;
   /** Resolves when the send settled; false = the text came back,
    *  'unrouted' = it came back because 自动 found no project. `uploadAll`
@@ -163,7 +163,7 @@ function AgentMark({ slug, size = 16 }: { slug: string; size?: number }) {
   const icon = getAgentIcon(slug);
   const orb = slug === MAIN_AGENT_HANDLE;
   return (
-    <span className={`wb-av${orb ? ' is-orb' : ''}`} style={{ width: size, height: size }}>
+    <span className={`wb-av${orb ? ' is-keeper' : ''}`} style={{ width: size, height: size }}>
       {icon.src ? <img src={icon.src} alt="" /> : <span style={{ fontSize: 9, color: icon.color }}>{icon.monogram}</span>}
     </span>
   );
@@ -322,13 +322,13 @@ export default function WorkbenchComposer({
   // A worker unchecked for the picked project is not offered for it.
   const offered = projectAgents(agents, picked);
   const agentLabel = agent
-    ? (agent === MAIN_AGENT_HANDLE ? 'Orbital' : agents.find((a) => a.slug === agent)?.name ?? agent)
+    ? (agent === MAIN_AGENT_HANDLE ? 'keeper' : agents.find((a) => a.slug === agent)?.name ?? agent)
     : t('workbench.composer.auto');
 
   // The `/` list is the recipient's, in the project the message lands in: a
   // pick skips routing, so on 自动 that is Quick Tasks (routing's own
   // fallback). The recipient is the picked agent, else that project's pin,
-  // else Orbital (null).
+  // else keeper (null).
   const slashProject = picked ?? projects.find((p) => p.is_scratch) ?? null;
   const recipient = agent === MAIN_AGENT_HANDLE
     ? null
@@ -612,7 +612,7 @@ export default function WorkbenchComposer({
           </button>
           <div className="wb-sep" />
           {keyless ? (
-            // No key: Orbital stays visible, not selectable, like the
+            // No key: keeper stays visible, not selectable, like the
             // project picker's 自动; the click goes where the key is added.
             <button
               type="button"
@@ -620,19 +620,19 @@ export default function WorkbenchComposer({
               aria-selected={false}
               aria-disabled="true"
               className="wb-opt is-off"
-              data-testid="wb-opt-orbital"
+              data-testid="wb-opt-keeper"
               onClick={() => {
                 setPop('none');
                 window.dispatchEvent(new CustomEvent('open-global-settings', { detail: { section: 'llm' } }));
               }}
             >
               <AgentMark slug={MAIN_AGENT_HANDLE} size={22} />
-              <span className="wb-tx"><span className="wb-n1">Orbital</span></span>
+              <span className="wb-tx"><span className="wb-n1">keeper</span></span>
               <span className="wb-note">{t('workbench.composer.needsKey')}</span>
               {ck(false)}
             </button>
           ) : null}
-          {[...(keyless ? [] : [{ slug: MAIN_AGENT_HANDLE, name: 'Orbital' }]), ...offered].map((a) => {
+          {[...(keyless ? [] : [{ slug: MAIN_AGENT_HANDLE, name: 'keeper' }]), ...offered].map((a) => {
             const line = modelLine(a.slug);
             return (
               <button

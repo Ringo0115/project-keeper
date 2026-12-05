@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -37,8 +37,8 @@ export function useSessionAsks(projectId: string, sessionId: string | undefined,
 
   useEffect(() => {
     refresh();
-    window.addEventListener('orbital:workbench-changed', refresh);
-    return () => window.removeEventListener('orbital:workbench-changed', refresh);
+    window.addEventListener('keeper:workbench-changed', refresh);
+    return () => window.removeEventListener('keeper:workbench-changed', refresh);
   }, [refresh, refreshKey]);
 
   const close = useCallback(async (askId: string, kind: 'fulfilled' | 'irrelevant') => {
@@ -47,7 +47,7 @@ export function useSessionAsks(projectId: string, sessionId: string | undefined,
       method: 'POST',
       body: JSON.stringify({ kind }),
     }).catch(() => refresh());
-    window.dispatchEvent(new Event('orbital:workbench-changed'));
+    window.dispatchEvent(new Event('keeper:workbench-changed'));
   }, [projectId, refresh]);
 
   /** The user just answered this ask from the composer: drop it on screen

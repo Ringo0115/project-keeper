@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -118,7 +118,7 @@ export default function SettingsView({
 
   // Skills state
   const [skills, setSkills] = useState<SkillMeta[]>([]);
-  // Lowercased names + folder names of Orbital's global skills, so a project
+  // Lowercased names + folder names of keeper's global skills, so a project
   // skill already shared with all projects shows as such after a reload.
   const [globalSkillNames, setGlobalSkillNames] = useState<Set<string>>(() => new Set());
   const [skillError, setSkillError] = useState('');

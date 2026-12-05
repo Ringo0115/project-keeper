@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -39,7 +39,7 @@ interface SidebarProps {
   route: Route;
   connectionState: ConnectionState;
   onSelectProject: (id: string) => void;
-  /** The 工作台 row under 工作区: the way home (the Workbench). */
+  /** The 快速工作区 row: the project-like home for sessions with no project. */
   onSelectHome: () => void;
   /** Anything waits on the user (spec 154): the row glyph's blue dot. */
   waiting?: boolean;
@@ -72,10 +72,6 @@ interface SidebarProps {
    *  that does it (2026-11-18). Absent everywhere collapsing does nothing
    *  (Workbench, Settings, the phone), so no chevron is drawn there. */
   onCollapse?: () => void;
-  /** Desktop (2026-11-29): the hidden scratch project (Quick Tasks) is not a
-   *  row; its sessions show under 工作台, which then also reads as current
-   *  while one of them is open. The phone keeps its pinned row. */
-  hideScratch?: boolean;
 }
 
 /** One draggable project row. The whole row is the drag target. */
@@ -167,7 +163,6 @@ export default function Sidebar({
   onReorderProjects,
   narrow = false,
   onCollapse,
-  hideScratch = false,
 }: SidebarProps) {
   const t = useT();
   const selectedProjectId = route.name === 'project' ? route.projectId : null;
@@ -194,16 +189,12 @@ export default function Sidebar({
     };
   }, [importMenuOpen]);
 
-  // Quick Tasks (is_scratch) is pinned to the top of the Projects list; the
-  // rest follow below a hairline so it is never duplicated. It sat in the
-  // Workspace zone before, alongside Calendar and Workbench, which framed it
-  // as a global surface rather than the project you can start working in
-  // without setting anything up.
-  const scratchProjects = hideScratch ? [] : projects.filter((p) => p.is_scratch);
-  // 工作台 is current on the Workbench, and (desktop) while a session with no
-  // project is open.
-  const homeCurrent = route.name === 'list' || (hideScratch && route.name === 'project'
-    && projects.some((p) => p.is_scratch && p.project_id === route.projectId));
+  // Quick Tasks (is_scratch) is not a row in the project list: it is the
+  // single 快速工作区 row above, and keeps its sessions there.
+  const scratchProject = projects.find((p) => p.is_scratch);
+  // 快速工作区 is current while its project page (or the pre-load home) is open.
+  const homeCurrent = route.name === 'list' || (route.name === 'project'
+    && scratchProject?.project_id === route.projectId);
   const regularProjects = projects.filter((p) => !p.is_scratch);
   const regularIds = regularProjects.map((p) => p.project_id);
 
@@ -333,7 +324,7 @@ export default function Sidebar({
         {/* Served straight from web/public (vite copies it to the dist root, so
             it resolves in the desktop bundle too) — no new asset, no import.
             Decorative: the text beside it already names the app, so alt=""
-            keeps screen readers from announcing "Orbital" twice. */}
+            keeps screen readers from announcing "keeper" twice. */}
         <img
           src="/icon-192.png"
           alt=""
@@ -372,20 +363,15 @@ export default function Sidebar({
           project awaiting approval already shows an amber dot in the list
           below (see getProjectDotColor). BlockedBadge itself is kept for the
           dedicated 'blocked' route it was always headed for. */}
-      {/* Workspace zone, above Projects: the 工作台 row (the Workbench, home).
-          Its icon is the edge strip's Workbench glyph, at the same height as
-          the glyph on the collapsed strip (EdgeStrip), so collapsing or
-          expanding the list leaves the icon where it was. */}
-      <div className="flex items-center px-4 pt-2 pb-1">
-        <span className="type-label text-secondary">
-          {t('workspace.zone.label')}
-        </span>
-      </div>
-      <div className="px-2 pb-1 space-y-0.5">
+      {/* 快速工作区, above the project list: one project-like home for
+          sessions with no project. Its icon matches the edge strip's home
+          glyph, so collapsing or expanding the list leaves it in place. */}
+      <div className="px-2 pt-2 pb-1 space-y-0.5">
         <button
           type="button"
           onClick={onSelectHome}
-          data-testid="sidebar-workbench"
+          data-testid="sidebar-quick-workspace"
+          data-tour="quick-tasks-row"
           aria-current={homeCurrent ? 'page' : undefined}
           className={`w-full text-left px-3 py-2 rounded-sm flex items-center gap-2.5 transition-all duration-150 max-md:min-h-[44px] ${
             homeCurrent ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
@@ -393,16 +379,16 @@ export default function Sidebar({
         >
           <span className="relative flex w-3.5 shrink-0 items-center justify-center text-secondary">
             <LayoutGrid size={14} strokeWidth={2} aria-hidden="true" />
-            {anythingWaiting && route.name !== 'list' && (
+            {anythingWaiting && !homeCurrent && (
               <span
-                data-testid="sidebar-workbench-dot"
+                data-testid="sidebar-quick-workspace-dot"
                 aria-hidden="true"
                 className="absolute -right-[3px] -top-[3px] h-1.5 w-1.5 rounded-full bg-accent shadow-[0_0_0_1.5px_var(--color-nav)]"
               />
             )}
           </span>
           <span className={`text-caption text-primary block truncate${homeCurrent ? ' font-medium' : ''}`}>
-            {t('workbench.title')}
+            {t('workspace.zone.label')}
           </span>
         </button>
       </div>
@@ -410,7 +396,7 @@ export default function Sidebar({
       {/* Projects section header */}
       <div className="flex items-center justify-between px-4 pt-2 pb-1">
         <span className="type-label text-secondary">
-          {t('sidebar.projects')}
+          {t('sidebar.projects.zone')}
         </span>
         <span className="inline-flex items-center gap-1.5 text-micro tabular-nums text-secondary">
           {importing && (
@@ -460,34 +446,8 @@ export default function Sidebar({
       )}
 
 
-      {/* Project list — Quick Tasks pinned above the rest.
-          Deliberately the same row as any other project (same dot, same name
-          treatment): position above a hairline is what marks it pinned, the
-          way pinned items read everywhere else. Giving it its own icon made it
-          look like a different kind of thing rather than the project you start
-          in. The rule is suppressed when there are no regular projects, so a
-          fresh install doesn't get a divider with nothing under it. */}
+      {/* Project list — Quick Tasks is not a row here; it is 快速工作区 above. */}
       <nav className="flex-1 overflow-y-auto px-2">
-        {scratchProjects.length > 0 && (
-          <div
-            data-testid="pinned-projects"
-            className={
-              regularProjects.length > 0
-                ? 'pb-1 mb-1 border-b border-chrome-line'
-                : undefined
-            }
-          >
-            {scratchProjects.map((project) => (
-              // Not draggable — scratch-first is an invariant of the list, not
-              // a position the user owns. No gutter to reserve any more: the
-              // drag hint on the rows below overlays their padding rather than
-              // occupying a column, so this row lines up with them for free.
-              <div key={project.project_id} className="flex items-center">
-                {renderProjectRow(project)}
-              </div>
-            ))}
-          </div>
-        )}
         <DndContext
           sensors={sensors}
           collisionDetection={closestCenter}

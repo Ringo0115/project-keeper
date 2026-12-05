@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,11 +9,11 @@ import {
   canPickLocalFiles, nativeDropAvailable, splitDrop, waitForNativeDrop,
 } from './localFiles';
 
-type Win = { pywebview?: unknown; __orbitalNativeDrop?: boolean };
+type Win = { pywebview?: unknown; __keeperNativeDrop?: boolean };
 
 afterEach(() => {
   delete (window as unknown as Win).pywebview;
-  delete (window as unknown as Win).__orbitalNativeDrop;
+  delete (window as unknown as Win).__keeperNativeDrop;
   vi.useRealTimers();
 });
 
@@ -27,7 +27,7 @@ describe('localFiles', () => {
     (window as unknown as Win).pywebview = { api: { pick_folder: () => null, pick_files: async () => [] } };
     expect(canPickLocalFiles()).toBe(true);
     expect(nativeDropAvailable()).toBe(false);
-    (window as unknown as Win).__orbitalNativeDrop = true;
+    (window as unknown as Win).__keeperNativeDrop = true;
     expect(nativeDropAvailable()).toBe(true);
   });
 
@@ -40,7 +40,7 @@ describe('localFiles', () => {
 
   it('waitForNativeDrop resolves with the shell event, or empty on timeout', async () => {
     const p = waitForNativeDrop(1000);
-    window.dispatchEvent(new CustomEvent('orbital:native-drop', { detail: [e('a.txt'), { bad: 1 }] }));
+    window.dispatchEvent(new CustomEvent('keeper:native-drop', { detail: [e('a.txt'), { bad: 1 }] }));
     await expect(p).resolves.toEqual([e('a.txt')]);
     vi.useFakeTimers();
     const q = waitForNativeDrop(50);

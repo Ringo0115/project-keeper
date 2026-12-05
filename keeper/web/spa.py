@@ -1,8 +1,8 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""SPA static file serving, ported from Orbital's ``agent_os/api/app.py``."""
+"""SPA static file serving, ported from upstream's ``agent_os/api/app.py``."""
 
 import os
 

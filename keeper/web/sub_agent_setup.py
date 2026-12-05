@@ -24,6 +24,7 @@ from pathlib import Path
 from keeper.locate_answer import LocateAnswerError, parse_locate_answer
 from keeper.projects import keeper_home
 from keeper.sub_agent_config import SubAgentConfigStore
+from keeper.subprocess_flags import hidden_window_kwargs
 from keeper.workers import DEFAULT_WORKER_SPECS
 
 CACHE_TTL_SECONDS = 60.0
@@ -107,6 +108,7 @@ def run_version(
             timeout=PROBE_TIMEOUT_SECONDS,
             env=_probe_env(path_prepend or []),
             shell=False,
+            **hidden_window_kwargs(),
         )
     except subprocess.TimeoutExpired:
         return None, f"{binary} --version 超时（{PROBE_TIMEOUT_SECONDS:g}s）"

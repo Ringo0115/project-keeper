@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -98,7 +98,7 @@ describe('the connect list', () => {
 });
 
 describe('a connect form', () => {
-  it('Calendar without full access says where to set Orbital to Full Access, with the settings button (en + zh)', async () => {
+  it('Calendar without full access says where to set keeper to Full Access, with the settings button (en + zh)', async () => {
     const refuse = { 'POST /api/v2/sources': () => { throw new ApiError(400, JSON.stringify({ code: 'verify_failed', field: null, reason: 'permission', message: 'x' })); } };
     const open = async () => {
       fireEvent.click(screen.getByTestId('src-plus'));
@@ -110,10 +110,10 @@ describe('a connect form', () => {
     };
     await renderPanel([summary({ id: 'a' })], refuse);
     let form = await open();
-    expect(within(form).getByTestId('src-form-error')).toHaveTextContent('In System Settings › Privacy & Security › Calendars, set Orbital to Full Access');
+    expect(within(form).getByTestId('src-form-error')).toHaveTextContent('In System Settings › Privacy & Security › Calendars, set keeper to Full Access');
     expect(within(form).getByTestId('src-form-settings')).toBeInTheDocument();
     cleanup();
-    window.localStorage.setItem('orbital.locale', 'zh');
+    window.localStorage.setItem('keeper.locale', 'zh');
     try {
       const { LocaleProvider } = await import('../../i18n/LocaleContext');
       setApi({
@@ -129,9 +129,9 @@ describe('a connect form', () => {
       });
       form = await open();
       // 日历 is the settings pane's name here: its spacing stays
-      expect(within(form).getByTestId('src-form-error').firstChild?.textContent).toBe('在系统设置 › 隐私与安全性 › 日历 中，把 Orbital 设为“完全访问”');
+      expect(within(form).getByTestId('src-form-error').firstChild?.textContent).toBe('在系统设置 › 隐私与安全性 › 日历 中，把 keeper 设为“完全访问”');
     } finally {
-      window.localStorage.removeItem('orbital.locale');
+      window.localStorage.removeItem('keeper.locale');
     }
   });
 
@@ -186,7 +186,7 @@ describe('a connect form', () => {
     await renderPanel([summary({ id: 'a' })], { 'POST /api/v2/sources/choices': refuse, 'POST /api/v2/sources': refuse });
     const form = await openCalendar();
     expect(within(form).queryByTestId('src-pick-item')).toBeNull();
-    expect(within(form).getByTestId('src-form-error')).toHaveTextContent('set Orbital to Full Access');
+    expect(within(form).getByTestId('src-form-error')).toHaveTextContent('set keeper to Full Access');
     expect(within(form).getByTestId('src-form-settings')).toBeInTheDocument();
     expect(within(form).getByTestId('src-submit')).toBeEnabled();
     await act(async () => { fireEvent.click(within(form).getByTestId('src-submit')); });

@@ -1,9 +1,9 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Spec 149 — the pin menu's model + thinking per worker, and Orbital's card.
+ * Spec 149 — the pin menu's model + thinking per worker, and keeper's card.
  *
  * Three existing reads, layered:
  *  - `GET /settings/sub-agents`: each agent's choices (`param_schema`, with
@@ -12,7 +12,7 @@
  *    overrides (`PATCH` the same path to set/clear one). With no session yet
  *    (a fresh install's Quick Tasks) `/agents/{pid}/sub-agent-params`: the
  *    project's pick, which the first send's session starts on (1125);
- *  - `GET /settings`: the credential cards Orbital's own row offers.
+ *  - `GET /settings`: the credential cards keeper's own row offers.
  * Layout 2b (2026-11-29): the composer's model picker shows its label all the
  * time, so the first mount reads all three (later mounts start from the
  * module cache), and every opening of the picker re-reads them (`refresh`).

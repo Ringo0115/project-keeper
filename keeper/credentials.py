@@ -42,7 +42,7 @@ def _now_iso() -> str:
 
 
 def mask_key(key: str | None) -> str:
-    """First four and last four, like Orbital (types.ts:83)."""
+    """First four and last four, like upstream (types.ts:83)."""
     raw = key or ""
     if not raw:
         return ""

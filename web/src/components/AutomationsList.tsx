@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -148,7 +148,7 @@ function AutomationRow({
           {trigger.name}
         </span>
         {/* Spec 079 — who runs it. Only drawn for an assigned automation: an
-            unassigned one is run by Orbital, which is the norm and needs no
+            unassigned one is run by keeper, which is the norm and needs no
             mark. The avatar falls back to a monogram for a slug whose agent
             has since been uninstalled, so a stale choice stays visible. */}
         {trigger.agent && (

@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -20,7 +20,7 @@ vi.mock('./SessionSidebar', () => ({
 
 import HomeSessionColumn from './HomeSessionColumn';
 
-const KEY = 'orbital:sessionSidebar.collapsed';
+const KEY = 'keeper:sessionSidebar.collapsed';
 
 afterEach(() => {
   cleanup();

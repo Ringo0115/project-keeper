@@ -155,7 +155,7 @@ export default function Tree({ data, agents, t, locale, dark, agentName, agentMa
     const kind = v.LV.kind === 'folder' ? 'folder' : 'project';
     cv.toBlob((b) => {
       if (!b) return;
-      const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `orbital-${kind}-${fmt}.png`;
+      const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = `keeper-${kind}-${fmt}.png`;
       document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     }, 'image/png');
   };

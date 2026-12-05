@@ -1,4 +1,4 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -46,8 +46,8 @@ API_METHOD = "set_titlebar_theme"
 # that finds it missing is sent again on ``pywebviewready``.
 THEME_WATCH_JS = """
 (function () {
-  if (window.__orbitalTitlebarWatch) return;
-  window.__orbitalTitlebarWatch = true;
+  if (window.__keeperTitlebarWatch) return;
+  window.__keeperTitlebarWatch = true;
   var root = document.documentElement;
   function report() {
     try {

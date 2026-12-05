@@ -1,9 +1,9 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * The create-project heads-up: shown only when the Orbital agent CAN'T start
+ * The create-project heads-up: shown only when the keeper agent CAN'T start
  * (no key on the default card). The happy path renders nothing: a "using the
  * global defaults" card asked users to read a paragraph to learn that nothing
  * was needed here.
@@ -27,7 +27,7 @@ export default function LLMProviderSettings() {
   const t = useT();
   const [loaded, setLoaded] = useState(false);
   const [keySet, setKeySet] = useState(false);
-  // Keyless mode: the user skipped Orbital's own key, so the heads-up must not
+  // Keyless mode: the user skipped keeper's own key, so the heads-up must not
   // tell them to "set up your API key before creating a project" — projects
   // work, pinned to their agent.
   const [skipped, setSkipped] = useState(false);

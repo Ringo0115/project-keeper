@@ -1,4 +1,4 @@
-/* Orbital — An operating system for AI agents
+/* keeper — persistent project memory for AI agents
  * Copyright (C) 2026 Orbital Contributors
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
@@ -232,7 +232,7 @@
 .src-panel .agh { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .src-panel .agm { display: inline-flex; flex: none; }
 .src-panel .agm .av { width: 20px; height: 20px; border-radius: 6px; box-shadow: 0 0 0 2px var(--src-layer); display: inline-flex; overflow: hidden; background: var(--color-logo-tile); padding: 3px; }
-.src-panel .agm .av.is-orb { padding: 0; background: transparent; }
+.src-panel .agm .av.is-keeper { padding: 0; background: transparent; }
 .src-panel .agm .av img { width: 100%; height: 100%; object-fit: contain; }
 .src-panel .agm .av + .av { margin-left: -6px; }
 .src-panel .agt { font-size: var(--text-body); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
@@ -263,7 +263,7 @@
 .src-panel .xv .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .src-panel .xv .xt { margin-left: auto; flex: none; font-size: var(--text-micro); line-height: var(--text-micro--line-height); letter-spacing: var(--text-micro--letter-spacing); color: var(--color-secondary); padding-left: 8px; }
 .src-panel .xv .av { width: 16px; height: 16px; border-radius: 4px; flex: none; display: inline-flex; overflow: hidden; background: var(--color-logo-tile); padding: 2.5px; }
-.src-panel .xv .av.is-orb { padding: 0; background: transparent; }
+.src-panel .xv .av.is-keeper { padding: 0; background: transparent; }
 .src-panel .xv .av img { width: 100%; height: 100%; object-fit: contain; }
 .src-panel .xc { display: block; width: 100%; font-family: var(--font-mono); font-size: var(--text-caption); line-height: var(--text-caption--line-height); letter-spacing: var(--text-caption--letter-spacing); padding: 6px 9px; border-radius: 8px; background: color-mix(in srgb, var(--color-muted) 10%, transparent); color: var(--color-primary); white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
 .src-panel .xf { display: flex; justify-content: flex-end; margin: -4px -2px 0; }

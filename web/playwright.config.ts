@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -6,9 +6,9 @@
 // (e2e/chat-reasoning-capsule.spec.ts). Mobile viewport 375x667.
 //
 // This config intentionally does NOT auto-start a daemon via `webServer`:
-// the daemon enforces a singleton PID file at ~/orbital/daemon.pid with no
+// the daemon enforces a singleton PID file at ~/.keeper/daemon.pid with no
 // env override (agent_os/utils/pid_file.py:20), so it collides with any
-// already-running packaged Orbital.app. The spec boots an isolated, fixture-
+// already-running packaged keeper.app. The spec boots an isolated, fixture-
 // seeded daemon + Vite itself inside a global setup helper, and SKIPS cleanly
 // (not fails) when the singleton PID file is already held. See the spec header.
 

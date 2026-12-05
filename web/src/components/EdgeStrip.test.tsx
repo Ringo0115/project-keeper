@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -528,7 +528,7 @@ describe('EdgeStrip — Workbench glyph (spec 154)', () => {
     expect(screen.queryByRole('tooltip')).toBeNull();
     const glyph = screen.getByTestId('strip-workbench');
     expect(glyph).not.toHaveAttribute('title');
-    expect(glyph).toHaveAttribute('aria-label', 'Workbench');
+    expect(glyph).toHaveAttribute('aria-label', 'Quick workspace');
     expect(glyph.getAttribute('aria-keyshortcuts')).toMatch(/^(Meta|Control)\+0$/);
   });
 });

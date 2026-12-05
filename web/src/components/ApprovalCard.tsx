@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -38,7 +38,7 @@ interface ApprovalCardProps {
   sessionId?: string;
   resolved?: 'approved' | 'denied';
   onResolve?: (toolCallId: string, resolution: 'approved' | 'denied') => void;
-  /** Spec 195: who asks — a worker's handle; absent = Orbital. Its mark sits
+  /** Spec 195: who asks — a worker's handle; absent = keeper. Its mark sits
    *  in the header, so two agents asking at once are told apart. */
   asker?: string;
   /** The asker's name: the mark's tooltip and accessible label. */
@@ -246,7 +246,7 @@ export default function ApprovalCard({
     <div className="mb-3 shrink-0 rounded-lg border border-warning/50 border-l-[3px] border-l-warning bg-warning-surface overflow-hidden">
       <div className="px-4 py-1.5 border-b border-warning/20 flex items-center gap-2">
         <span data-testid="approval-asker" data-agent={asker ?? MAIN_AGENT_HANDLE} className="inline-flex">
-          <AgentGlyph slug={asker ?? MAIN_AGENT_HANDLE} size={16} title={askerName ?? asker ?? 'Orbital'} />
+          <AgentGlyph slug={asker ?? MAIN_AGENT_HANDLE} size={16} title={askerName ?? asker ?? 'keeper'} />
         </span>
         <span className="type-label text-warning-text">{t('approval.header')}</span>
       </div>
@@ -529,7 +529,7 @@ function QuestionCard({
     <div className="mb-3 shrink-0 rounded-lg border border-warning/50 border-l-[3px] border-l-warning bg-warning-surface overflow-hidden">
       <div className="px-4 py-1.5 border-b border-warning/20 flex items-center gap-2">
         <span data-testid="approval-asker" data-agent={asker ?? MAIN_AGENT_HANDLE} className="inline-flex">
-          <AgentGlyph slug={asker ?? MAIN_AGENT_HANDLE} size={16} title={askerName ?? asker ?? 'Orbital'} />
+          <AgentGlyph slug={asker ?? MAIN_AGENT_HANDLE} size={16} title={askerName ?? asker ?? 'keeper'} />
         </span>
         <span className="type-label text-warning-text">{t('approval.question.header')}</span>
       </div>

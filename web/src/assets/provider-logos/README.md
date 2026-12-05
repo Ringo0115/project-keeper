@@ -15,12 +15,12 @@ shapes: no `<script>`, no `on*=` attributes, no `href`.
 
 | File | Upstream | Licence |
 |---|---|---|
-| `openai.svg` | Orbital's own `web/public/agents/codex.svg` (LobeHub `openai.svg`) | MIT, LobeHub |
-| `deepseek.svg` | Orbital's own `web/public/agents/dsh.svg` (LobeHub `deepseek.svg`) | MIT, LobeHub |
-| `moonshot.svg` | Orbital's own `web/public/agents/kimi.svg` (LobeHub `kimi.svg`) | MIT, LobeHub |
-| `minimax.svg` | Orbital's own `web/public/agents/minimax.svg` (LobeHub `minimax.svg`) | MIT, LobeHub |
-| `google.svg` | Orbital's own `web/public/agents/gemini.svg` (LobeHub `gemini.svg`) | MIT, LobeHub |
-| `xai.svg` | Orbital's own `web/public/agents/grok.svg` (LobeHub `grok.svg`) | MIT, LobeHub |
+| `openai.svg` | keeper's own `web/public/agents/codex.svg` (LobeHub `openai.svg`) | MIT, LobeHub |
+| `deepseek.svg` | keeper's own `web/public/agents/dsh.svg` (LobeHub `deepseek.svg`) | MIT, LobeHub |
+| `moonshot.svg` | keeper's own `web/public/agents/kimi.svg` (LobeHub `kimi.svg`) | MIT, LobeHub |
+| `minimax.svg` | keeper's own `web/public/agents/minimax.svg` (LobeHub `minimax.svg`) | MIT, LobeHub |
+| `google.svg` | keeper's own `web/public/agents/gemini.svg` (LobeHub `gemini.svg`) | MIT, LobeHub |
+| `xai.svg` | keeper's own `web/public/agents/grok.svg` (LobeHub `grok.svg`) | MIT, LobeHub |
 | `anthropic.svg` | opencode `packages/ui/src/components/provider-icons/sprite.svg`, symbol `anthropic` | MIT, opencode |
 | `zhipu.svg` | opencode sprite, symbol `zhipuai` | MIT, opencode |
 | `qwen.svg` | opencode sprite, symbol `alibaba` | MIT, opencode |

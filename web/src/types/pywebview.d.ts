@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -12,5 +12,5 @@ interface PyWebViewApi {
 interface Window {
   pywebview?: { api: PyWebViewApi };
   /** Set by the desktop shell once it reports dropped files' real paths. */
-  __orbitalNativeDrop?: boolean;
+  __keeperNativeDrop?: boolean;
 }

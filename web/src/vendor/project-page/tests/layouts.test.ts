@@ -192,7 +192,7 @@ test('in a big tree, at every fork the heaviest child is the most upright, and t
   ok(left[left.length - 1] <= 0.7, `the worst fork leaves ${left[left.length - 1].toFixed(2)}`);
 });
 
-test('a big crown leans little from every side (a share of its half width; Orbital-marketing, 311 files: 0.015, where the crown before it leaned 0.157)', () => {
+test('a big crown leans little from every side (a share of its half width; keeper-marketing, 311 files: 0.015, where the crown before it leaned 0.157)', () => {
   let sum = 0, n = 0;
   for (const size of [200, 240, 300, 400]) for (const key of ['p', 'q', 'r']) {
     const l = leanOf(scene(project(size, key)));
@@ -231,7 +231,7 @@ test('every agent has a place for its mark, an unknown one too (none is dropped)
   const G = globalThis as { Path2D?: unknown };
   const had = G.Path2D; G.Path2D ??= class { constructor(_d?: string) { /* a stand-in: the marks' paths are not drawn here */ } };
   try {
-    const AG = treeAgents(['claude-code', 'codex', 'orbital', 'pi', 'antigravity', 'something-else'], () => undefined, () => {});
+    const AG = treeAgents(['claude-code', 'codex', 'keeper', 'pi', 'antigravity', 'something-else'], () => undefined, () => {});
     eq(AG.length, 6);
     for (const a of AG) ok(Number.isInteger(a.slot) && Number.isFinite(SLOT_ANG[a.slot]), `${a.slug}: slot ${a.slot}`);
     const ang = AG.map((a) => SLOT_ANG[a.slot]);

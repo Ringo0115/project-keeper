@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -16,7 +16,7 @@
  *      project is only known after step 2. A desktop-app chip attached by
  *      its local path uploads nothing: `uploadAll` passes it straight through;
  *   4. `POST /agents/{pid}/new-session` → `{session_id, pinned_target}`;
- *   5. the chat's own send: target = the picked agent (null for Orbital),
+ *   5. the chat's own send: target = the picked agent (null for keeper),
  *      else the minted `pinned_target`. The targeted first send stamps the
  *      session's pin; the Workbench never PATCHes it, so a per-task pick never
  *      moves the project's sticky pin. The attachments ride as the inject's
@@ -82,7 +82,7 @@ export function startsWithCommand(text: string): boolean {
   return /^\/[^\s/]+(\s|$)/.test(text);
 }
 
-export const DRAFT_KEY = 'orbital:workbench.draft';
+export const DRAFT_KEY = 'keeper:workbench.draft';
 
 interface Draft {
   text: string;
@@ -175,7 +175,7 @@ export interface SendChoice {
   text: string;
   /** null = 自动 (route it). */
   projectId: string | null;
-  /** null = 自动 (the project's pin); 'orbital' = the manager. */
+  /** null = 自动 (the project's pin); 'keeper' = the manager. */
   agent: string | null;
   /** Staged attachments (uploaded once the project is known). */
   files?: StagedFile[];
@@ -347,7 +347,7 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
     updatePending(nonce, { session_id: sessionId });
     // Spec 137: `/automate` goes to the manager whatever the pick — only it
     // has the trigger tools (the composer offers it only when there is one).
-    const target = choice.agent === 'orbital' || skill?.builtin?.managerOnly
+    const target = choice.agent === 'keeper' || skill?.builtin?.managerOnly
       ? undefined
       : (choice.agent ?? minted.pinned_target ?? undefined);
     // The chat composer's skill parts: a catalog skill is a payload the

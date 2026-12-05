@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,7 +6,7 @@ import { cleanup, render, screen, fireEvent, within } from '@testing-library/rea
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import FilePreviewDrawer from './FilePreviewDrawer';
 
-const FILE_PREVIEW_DRAWER_WIDTH_KEY = 'orbital:filePreviewDrawerWidth';
+const FILE_PREVIEW_DRAWER_WIDTH_KEY = 'keeper:filePreviewDrawerWidth';
 
 afterEach(() => {
   cleanup();
@@ -188,7 +188,7 @@ describe('FilePreviewDrawer — docked mode', () => {
     });
     first.unmount();
     // … while the panel's own remembered width is honoured.
-    localStorage.setItem('orbital:workspacePanelWidth', '520');
+    localStorage.setItem('keeper:workspacePanelWidth', '520');
     renderDocked();
     expect(screen.getByTestId('workspace-panel-column')).toHaveStyle({
       '--file-preview-drawer-width': '520px',
@@ -214,7 +214,7 @@ describe('FilePreviewDrawer — docked mode', () => {
     expect(screen.getByTestId('workspace-panel-column')).toHaveStyle({
       '--file-preview-drawer-width': '460px',
     });
-    expect(localStorage.getItem('orbital:workspacePanelWidth')).toBe('460');
+    expect(localStorage.getItem('keeper:workspacePanelWidth')).toBe('460');
     expect(localStorage.getItem(FILE_PREVIEW_DRAWER_WIDTH_KEY)).toBeNull();
   });
 
@@ -287,7 +287,7 @@ describe('FilePreviewDrawer — docked mode', () => {
 // strip/list. Restoring keeps the remembered width.
 describe('FilePreviewDrawer — maximized (spec 137)', () => {
   it('docked + maximized fills the row: no fixed width, no resize handle', () => {
-    localStorage.setItem('orbital:workspacePanelWidth', '500');
+    localStorage.setItem('keeper:workspacePanelWidth', '500');
     const { rerender } = render(
       <FilePreviewDrawer docked maximized open selectedPath={null} fileContent={null} loading={false} onClose={vi.fn()}>
         <div data-testid="body" />
@@ -309,7 +309,7 @@ describe('FilePreviewDrawer — maximized (spec 137)', () => {
     expect(restored).toHaveAttribute('data-maximized', 'false');
     expect(restored.style.getPropertyValue('--file-preview-drawer-width')).toBe('500px');
     expect(screen.getByRole('separator')).toBeInTheDocument();
-    expect(localStorage.getItem('orbital:workspacePanelWidth')).toBe('500');
+    expect(localStorage.getItem('keeper:workspacePanelWidth')).toBe('500');
   });
 
   // 2026-11-04 (supersedes the October rule that kept the project column):

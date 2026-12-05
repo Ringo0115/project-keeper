@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -253,7 +253,7 @@ describe('agentDisplayName', () => {
     expect(agentDisplayName('kimi-code')).toBe('Kimi Code');
     expect(agentDisplayName('minimax-code')).toBe('MiniMax Code');
     expect(agentDisplayName('mystery')).toBe('mystery');
-    expect(agentDisplayName(null)).toBe('Orbital');
+    expect(agentDisplayName(null)).toBe('keeper');
   });
 });
 
@@ -298,8 +298,8 @@ describe('spec 153 — private notes helpers', () => {
   });
 
   it('parseImportedNotes + showNotesCard', () => {
-    const notes = parseImportedNotes({ agent: 'claude-code', count: 3, folded: true, index_path: 'orbital/imported/claude-code/INDEX.md' });
-    expect(notes).toEqual({ agent: 'claude-code', count: 3, folded: true, index_path: 'orbital/imported/claude-code/INDEX.md' });
+    const notes = parseImportedNotes({ agent: 'claude-code', count: 3, folded: true, index_path: 'keeper/imported/claude-code/INDEX.md' });
+    expect(notes).toEqual({ agent: 'claude-code', count: 3, folded: true, index_path: 'keeper/imported/claude-code/INDEX.md' });
     expect(parseImportedNotes({ count: 'x' })).toBeNull();
     expect(parseImportedNotes(null)).toBeNull();
     expect(showNotesCard(notes, { imported: true, available_workers: ['a', 'b'] })).toBe(true);

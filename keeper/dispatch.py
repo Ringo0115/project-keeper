@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from keeper.events import ApprovalRequest
 from keeper.fanout import FanoutBatch
+from keeper.subprocess_flags import hidden_window_kwargs
 from keeper.memory import (
     FILE_NAMES,
     INJECTION_ORDER,
@@ -53,7 +54,7 @@ _CLI_DEFAULTS = {
     "codex": ["codex", "exec", "-", "-s", "workspace-write"],
     "pi": ["pi", "--print"],
 }
-# per-agent 配置的位置与 Orbital 同名（``~/.keeper/sub_agent_config.json``）。
+# per-agent 配置的位置与 keeper 同名（``~/.keeper/sub_agent_config.json``）。
 CONFIG_FILE = "sub_agent_config.json"
 
 
@@ -68,7 +69,7 @@ def _config_store() -> SubAgentConfigStore | None:
 def _prepend_path(path_prepend: list[str], base: str | None = None) -> str:
     """``path_prepend`` in front of ``base`` (the daemon PATH by default),
     each directory once."""
-    # 照搬 Orbital agent_os/agents/setup_engine.py:981-987。
+    # 照搬 upstream agent_os/agents/setup_engine.py:981-987。
     existing = [p for p in (base if base is not None
                             else os.environ.get("PATH", "")).split(os.pathsep) if p]
     front = [p for p in path_prepend if p]
@@ -78,7 +79,7 @@ def _prepend_path(path_prepend: list[str], base: str | None = None) -> str:
 def _worker_env(slug: str) -> dict[str, str] | None:
     """子进程环境：locate 的 PATH/env 与参数型 env。
 
-    合并顺序照搬 Orbital agent_os/agents/setup_engine.py:1576-1625：locate
+    合并顺序照搬 upstream agent_os/agents/setup_engine.py:1576-1625：locate
     的 ``path_prepend`` 置于 PATH 最前，locate 的 env 不覆盖已存在的变量，
     store 的参数型 env 用 ``setdefault``。没有配置文件时返回 None（Popen
     继承父进程环境，行为与接入前一致）。
@@ -244,7 +245,7 @@ def _cli_argv(slug: str, task: str) -> list[str]:
     store = _config_store()
     if store is not None:
         # locate 覆盖：用户指定的可执行文件替换 argv[0]，仍走 which() 解析。
-        # 照搬 Orbital setup_engine.resolve_binary 的策略 0。
+        # 照搬 upstream setup_engine.resolve_binary 的策略 0。
         location = store.get_override(slug)
         if location is not None:
             name = location["binary"]
@@ -255,7 +256,7 @@ def _cli_argv(slug: str, task: str) -> list[str]:
         raise ValueError(f"{name} 不存在或不是可执行文件{hint}")
     argv[0] = resolved
     if store is not None:
-        # 照搬 Orbital setup_engine.py:1617-1629：持久化参数追加在自带参数
+        # 照搬 upstream setup_engine.py:1617-1629：持久化参数追加在自带参数
         # 之后；重复时由 CLI 自己的「后值胜出」决定。
         argv.extend(store.build_extra_args(slug))
     return argv
@@ -406,7 +407,8 @@ def _kill_sdk_pid(pid: int) -> None:
     try:
         if sys.platform == "win32":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10,
+                           **hidden_window_kwargs())
         else:
             os.kill(pid, signal.SIGTERM)
     except Exception:
@@ -464,12 +466,12 @@ async def _claude_sdk_run(argv: list[str], context: str, root: Path,
             "cwd": str(root), "permission_mode": "default", "can_use_tool": can_use_tool,
             "cli_path": native_claude_cli(argv[0]) or None,
             "env": {**(_worker_env(slug) or os.environ), "CLAUDECODE": ""},
-            # 照 Orbital（sdk_transport.py:392）：SDK 默认 1 MiB 单行上限，
+            # 照 upstream（sdk_transport.py:392）：SDK 默认 1 MiB 单行上限，
             # 一次大文件 Read 回来的 base64 工具结果就能把它撑爆并杀掉 reader。
             # 16 MiB 是余量，不是许可证。
             "max_buffer_size": 16 * 1024 * 1024,
         }
-        # 照搬 Orbital sdk_transport.py:440-447：持久化的 model/effort 作为
+        # 照搬 upstream sdk_transport.py:440-447：持久化的 model/effort 作为
         # ClaudeAgentOptions 字段，而不是 argv。
         store = _config_store()
         params = store.get(slug) if store is not None else {}
@@ -526,7 +528,7 @@ async def _claude_sdk_run(argv: list[str], context: str, root: Path,
         try:
             output, return_code = await asyncio.wait_for(collect(), timeout=timeout)
         except asyncio.TimeoutError as exc:
-            # Orbital 的 stop 会先 disconnect 再杀树；其边界允许优雅等待。
+            # keeper 的 stop 会先 disconnect 再杀树；其边界允许优雅等待。
             # 这里是超时止血，必须先 taskkill，避免 disconnect 等待期间继续写文件。
             _kill_sdk_pid(pid)
             try:
@@ -554,7 +556,8 @@ def _kill_tree(proc: subprocess.Popen) -> None:
     try:
         if sys.platform == "win32":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                           capture_output=True, timeout=10)
+                           capture_output=True, timeout=10,
+                           **hidden_window_kwargs())
         else:
             proc.terminate()
     except Exception:
@@ -581,7 +584,7 @@ def _run_cli(argv: list[str], context: str, root: Path, timeout: float,
              slug: str) -> tuple[str, str, int]:
     """跑外部 CLI，stdout/stderr 各自落临时文件，返回 (stdout, stderr, 退出码)。
 
-    照 Orbital ``proc_runner``：``communicate(timeout=)`` 超时时异常里的
+    照 upstream ``proc_runner``：``communicate(timeout=)`` 超时时异常里的
     stdout/stderr 通常是空的，worker 已经产生的输出会丢；把子进程输出直接
     指向文件，超时杀树后仍能从文件读回已写出的部分。stdin 必须保持管道：
     brief 是经 stdin 递给 CLI 的，两个文件也不能合并，stderr 是失败摘要的来源。
@@ -596,7 +599,8 @@ def _run_cli(argv: list[str], context: str, root: Path, timeout: float,
                 os.fdopen(err_fd, "w", encoding="utf-8", errors="replace") as err_file:
             proc = subprocess.Popen(argv, cwd=root, stdin=subprocess.PIPE, stdout=out_file,
                                     stderr=err_file, text=True, encoding="utf-8",
-                                    errors="replace", shell=False, env=env)
+                                    errors="replace", shell=False, env=env,
+                                    **hidden_window_kwargs())
             _register_live(proc)
             try:
                 proc.communicate(input=context, timeout=timeout)

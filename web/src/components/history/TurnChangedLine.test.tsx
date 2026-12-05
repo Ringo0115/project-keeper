@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -41,7 +41,7 @@ const less = (c: HTMLElement) => c.querySelector('[data-testid="turn-changed-les
 
 afterEach(() => {
   cleanup();
-  localStorage.removeItem('orbital.locale');
+  localStorage.removeItem('keeper.locale');
 });
 
 describe('TurnChangedLine: "+N more" shows the hidden files in place', () => {
@@ -101,7 +101,7 @@ describe('TurnChangedLine: "+N more" shows the hidden files in place', () => {
   });
 
   it('zh labels', () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     const { container } = render(
       <LocaleProvider>
         <TurnChangedLine turn={turn(40)} />

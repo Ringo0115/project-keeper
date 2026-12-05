@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -58,7 +58,7 @@ function AgentPromptCard({ prompt }: { prompt: string }) {
       <div className="pk agc" data-testid="src-agent-card">
         <div className="agh">
           <span className="agm">
-            {['claude-code', 'codex', 'orbital'].map((s) => <AgentLogo key={s} slug={s} />)}
+            {['claude-code', 'codex', 'keeper'].map((s) => <AgentLogo key={s} slug={s} />)}
           </span>
           <span className="agt">{t('sources.agent.title')}</span>
           <span className="sp" />

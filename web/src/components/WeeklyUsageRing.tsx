@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -20,7 +20,7 @@ import { QuotaCard, useNow } from './PinTargetSelect';
  * agent apps put in their input box: how much of the WEEK the agent the
  * message goes to has used. It sits right after the agent picker, as part of
  * it; the context ring (ContextStrip) sits at the other end of the row by the
- * model picker, carries a compaction tick and shows only for Orbital, while
+ * model picker, carries a compaction tick and shows only for keeper, while
  * this one shows only for a worker with a reading, so the two never share a
  * row in the chat composer.
  *
@@ -76,7 +76,7 @@ function nextBoundary(info: AgentAvailability | undefined, now: number): number 
 }
 
 interface WeeklyUsageRingProps {
-  /** The agent the message goes to; null = Orbital (no ring). */
+  /** The agent the message goes to; null = keeper (no ring). */
   slug: string | null;
   /** Where the card opens: above a composer at the bottom of the window
    *  (default), below one at the top of a page (the Workbench). */

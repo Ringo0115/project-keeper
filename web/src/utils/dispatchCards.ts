@@ -1,9 +1,9 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Spec 195: an agent that Orbital (or the pinned worker) dispatched shows in
+ * Spec 195: an agent that keeper (or the pinned worker) dispatched shows in
  * the conversation as ONE card; its steps live inside the card and open in
  * the docked panel. Pure helpers shared by the history transform and the live
  * handlers in ChatView, so the two build the same item.
@@ -71,7 +71,7 @@ export function cardLabel(brief: string): string {
   return '';
 }
 
-/** The brief Orbital last sent `handle`, from its agent_message tool row
+/** The brief keeper last sent `handle`, from its agent_message tool row
  *  (the live card's title before the marker's preview is known). */
 export function latestBriefFor(items: DisplayItem[], handle: string): string | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
@@ -176,10 +176,10 @@ export function ensureLiveCard(
 }
 
 /**
- * Orbital's `agent_message` send that a card stands for leaves Orbital's
+ * keeper's `agent_message` send that a card stands for leaves keeper's
  * capsule: the card already says it was sent, and to whom. A capsule left
  * with nothing else goes too. A worker's own dispatch (folded) has no such
- * row in Orbital's capsules. Returns the list and the card's new index.
+ * row in keeper's capsules. Returns the list and the card's new index.
  */
 export function absorbDispatchRow(items: DisplayItem[], cardIdx: number): { items: DisplayItem[]; idx: number } {
   const card = items[cardIdx] as DispatchCardItem;
@@ -238,7 +238,7 @@ function hasReplyAfter(items: DisplayItem[], idx: number, handle: string): boole
   return !!next && next.type === 'agent_message' && next.source === handle && !next.isHeaderOnly;
 }
 
-/** The reply bubble right under the card (an Orbital dispatch only). */
+/** The reply bubble right under the card (a keeper dispatch only). */
 export function placeReplyUnderCard(
   items: DisplayItem[],
   idx: number,
@@ -253,7 +253,7 @@ export function placeReplyUnderCard(
 }
 
 /** Close the card: its status, its end time, its open step capsule, and (an
- *  Orbital dispatch) its reply under it. `closeSteps` finalizes the running
+ *  keeper dispatch) its reply under it. `closeSteps` finalizes the running
  *  capsule inside the steps (ChatView's finalizeLiveCapsule). */
 export function endCard(
   items: DisplayItem[],
@@ -324,7 +324,7 @@ export interface WorkerEventRoute {
 
 /**
  * Spec 195: apply one live worker event (`fn` over a list of items) where it
- * belongs. A dispatch Orbital or a worker started goes into its card's steps
+ * belongs. A dispatch keeper or a worker started goes into its card's steps
  * (opened here when its first event beats the dispatched event), so two
  * agents streaming at once never interleave in the conversation; the user's
  * own pinned chat and a worker's own turn stay inline, as before. A worker's

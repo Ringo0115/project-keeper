@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -32,7 +32,7 @@ function pdfjsAssets(): Plugin {
   )
   const served = new Set(files)
   return {
-    name: 'orbital-pdfjs-assets',
+    name: 'keeper-pdfjs-assets',
     configureServer(server) {
       server.middlewares.use(`/${prefix}/`, (req, res, next) => {
         let rel: string
@@ -73,19 +73,19 @@ export default defineConfig({
     fs: projectPageServed(),
     proxy: {
       // Default is unchanged (:8000). The override exists because :8000 is
-      // normally the INSTALLED Orbital.app, not the repo you are editing — so
+      // normally the INSTALLED keeper.app, not the repo you are editing — so
       // a backend change you just made appears to 404/422 and reads as a
       // frontend bug. Point the dev UI at a dev daemon with
-      // `ORBITAL_DEV_API_PORT=8391 npx vite`.
+      // `KEEPER_DEV_API_PORT=8391 npx vite`.
       // `ws: true` because the live browser view (spec 078) opens a WebSocket
       // under /api/v2/agents/{id}/browser/live; without it the dev proxy never
       // upgrades the connection and the view sits on "Connecting".
       '/api': {
-        target: `http://localhost:${process.env.ORBITAL_DEV_API_PORT || 8000}`,
+        target: `http://localhost:${process.env.KEEPER_DEV_API_PORT || 8000}`,
         ws: true,
       },
       '/ws': {
-        target: `ws://localhost:${process.env.ORBITAL_DEV_API_PORT || 8000}`,
+        target: `ws://localhost:${process.env.KEEPER_DEV_API_PORT || 8000}`,
         ws: true,
       },
     },

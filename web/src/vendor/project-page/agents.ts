@@ -2,7 +2,7 @@
 //
 // The agents' fixed places on the project page: every agent keeps one slot
 // whichever agents a project has, so adding one never moves or recolours
-// another (the plugin's shared/agents.ts AGENT_INFO slots, with Orbital's own
+// another (the plugin's shared/agents.ts AGENT_INFO slots, with keeper's own
 // manager in slot 6, which the plugin leaves free). Names and marks are the
 // host's (ProjectPageProps.agentName / agentMark).
 
@@ -12,7 +12,7 @@ export const SLOTS: Record<string, number> = {
   cursor: 3,
   'kimi-code': 4,
   'minimax-code': 5,
-  orbital: 6,
+  keeper: 6,
   pi: 7,
   dsh: 8,
 };

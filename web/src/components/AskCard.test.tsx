@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -107,7 +107,7 @@ describe('AskCard — the question renders as inline markdown', () => {
 describe('AskCard — spec 169 D: the goals file is a file card', () => {
   const GOALS: SessionAsk = {
     id: 'dddddd', text: '这样理解对吗？', due: null, options: ['对', '需要改'],
-    detail: '[project_goals.md](orbital/instructions/project_goals.md)\n\n1. Ship the deck',
+    detail: '[project_goals.md](keeper/instructions/project_goals.md)\n\n1. Ship the deck',
   };
 
   it('with workspace + onOpenPath, the link renders as a file card that opens the right panel', () => {
@@ -117,12 +117,12 @@ describe('AskCard — spec 169 D: the goals file is a file card', () => {
         onOption={vi.fn()} onDone={vi.fn()} onNotNeeded={vi.fn()} onLater={vi.fn()} />,
     );
     const detail = screen.getByTestId('ask-card-detail');
-    const card = within(detail).getByRole('button', { name: /orbital\/instructions\/project_goals\.md/ });
+    const card = within(detail).getByRole('button', { name: /keeper\/instructions\/project_goals\.md/ });
     expect(card).toHaveTextContent('project_goals.md');
     // The next steps still follow, as markdown.
     expect(detail.querySelector('ol li')?.textContent).toBe('Ship the deck');
     fireEvent.click(card);
-    expect(onOpenPath).toHaveBeenCalledWith('orbital/instructions/project_goals.md');
+    expect(onOpenPath).toHaveBeenCalledWith('keeper/instructions/project_goals.md');
   });
 
   it('without them, the link stays inert (no button, nothing to navigate)', () => {

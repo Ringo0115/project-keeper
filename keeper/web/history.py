@@ -1,9 +1,9 @@
 """Chat history for the web UI.
 
 keeper stores sessions as ``{"type": "message", "ts": ..., "message": {...}}``
-JSONL rows (``keeper/session.py``); the Orbital frontend expects flat
+JSONL rows (``keeper/session.py``); the keeper frontend expects flat
 ``ChatMessage`` rows. This module flattens and paginates them the way
-Orbital's ``_read_chat_messages_single`` does: ``limit``/``offset`` count back
+keeper's ``_read_chat_messages_single`` does: ``limit``/``offset`` count back
 from the newest message, ``limit=0`` returns everything.
 """
 
@@ -59,7 +59,7 @@ def _flatten(message: dict, ts: float | None, fallback_ts: float, session_id: st
 
 
 def read_left_off(root: Path) -> dict:
-    """Orbital spec-138 "left-off" shape from keeper's own sessions.
+    """keeper spec-138 "left-off" shape from keeper's own sessions.
 
     ``last_time`` is the user's most recent message in the newest session
     that holds one; keeper records no abnormal-stop cause, so ``unfinished``
@@ -113,7 +113,7 @@ def read_messages(
     limit: int = 0,
     offset: int = 0,
 ) -> tuple[list[dict], int]:
-    """Return ``(messages, total)`` with Orbital's newest-last pagination."""
+    """Return ``(messages, total)`` with keeper's newest-last pagination."""
     path = resolve_session_path(root, session_id)
     if path is None:
         return [], 0

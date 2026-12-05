@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -49,7 +49,7 @@ beforeEach(() => {
     files: [
       tf('site/download.html'),
       tf('README.md', { lines: 4 }),
-      tf('docs/notes.md', { clean: false, current_sha: 'later', later_editor: editor(['orbital']) }),
+      tf('docs/notes.md', { clean: false, current_sha: 'later', later_editor: editor(['keeper']) }),
       tf('docs/new.md', { kind: 'create', before_sha: null }),
     ],
     no_history: 1,
@@ -73,7 +73,7 @@ describe('TurnUndoSheet (spec 065 §5.9, §7)', () => {
     await waitFor(() => expect(rows()).toHaveLength(4));
     expect(rows().map((r) => box(r).getAttribute('aria-checked'))).toEqual(['true', 'true', 'false', 'false']);
     expect(within(rows()[2]).getByTestId('turn-later')).toHaveTextContent('Changed again later by');
-    expect(within(rows()[2]).getByTestId('turn-later').querySelector('[data-agent="orbital"]')).not.toBeNull();
+    expect(within(rows()[2]).getByTestId('turn-later').querySelector('[data-agent="keeper"]')).not.toBeNull();
     expect(rows()[3]).toHaveTextContent('Created this file');
     expect(screen.getByTestId('turn-undo-skipped')).toHaveTextContent('1 file has no history: binary or too large');
     // Spec 196 decision 5: with unchecked files the button states both counts.
@@ -83,12 +83,12 @@ describe('TurnUndoSheet (spec 065 §5.9, §7)', () => {
   it('memory files come last, unchecked, under a 记忆 label', async () => {
     turnResponse = {
       status: 'watching', session_id: 'S', session_name: 'x',
-      files: [tf('orbital/PROJECT_STATE.md'), tf('README.md'), tf('orbital/INDEX.md', { kind: 'create', before_sha: null })],
+      files: [tf('keeper/PROJECT_STATE.md'), tf('README.md'), tf('keeper/INDEX.md', { kind: 'create', before_sha: null })],
       no_history: 0,
     };
     render(<TurnUndoSheet projectId="p1" turn={TURN} onView={vi.fn()} onRestored={vi.fn()} />);
     await waitFor(() => expect(rows()).toHaveLength(3));
-    expect(rows().map((r) => r.getAttribute('data-path'))).toEqual(['README.md', 'orbital/PROJECT_STATE.md', 'orbital/INDEX.md']);
+    expect(rows().map((r) => r.getAttribute('data-path'))).toEqual(['README.md', 'keeper/PROJECT_STATE.md', 'keeper/INDEX.md']);
     expect(rows().map((r) => box(r).getAttribute('aria-checked'))).toEqual(['true', 'false', 'false']);
     const label = screen.getByTestId('turn-undo-memory');
     expect(label).toHaveTextContent('Memory');

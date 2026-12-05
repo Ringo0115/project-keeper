@@ -204,7 +204,7 @@ export function growthOrder(d: ProjectPageData): (rel: string) => number {
 }
 
 export type Picture = 'tree' | 'orbit';
-const PICTURE_KEY = 'orbital:context.picture';
+const PICTURE_KEY = 'keeper:context.picture';
 /** The picture shown: the tree unless the orbit was chosen on this device. */
 export function readPicture(): Picture {
   try { return localStorage.getItem(PICTURE_KEY) === 'orbit' ? 'orbit' : 'tree'; } catch { return 'tree'; }

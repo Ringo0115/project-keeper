@@ -97,7 +97,7 @@ def test_classify_tool(tool_name, expected):
 # C. 三档策略（4 条）
 # ---------------------------------------------------------------------------
 def test_hands_off_auto_approves_everything():
-    for name in ("Read", "Write", "Bash", "Agent", "mcp__orbital__dispatch", "Unknown"):
+    for name in ("Read", "Write", "Bash", "Agent", "mcp__keeper__dispatch", "Unknown"):
         assert should_auto_approve(name, Autonomy.HANDS_OFF) is True
 
 
@@ -106,12 +106,11 @@ def test_check_in_auto_approves_read_tools():
     assert should_auto_approve("Grep", Autonomy.CHECK_IN) is True
 
 
-def test_check_in_denies_writes_shell_and_agent_but_allows_dispatch():
-    for name in ("Write", "Bash", "Agent"):
+def test_check_in_denies_writes_shell_agent_and_dispatch():
+    for name in ("Write", "Bash", "Agent", "mcp__keeper__dispatch"):
         assert should_auto_approve(name, Autonomy.CHECK_IN) is False
-    assert should_auto_approve("mcp__orbital__dispatch", Autonomy.CHECK_IN) is True
 
 
 def test_supervised_never_auto_approves():
-    for name in ("Read", "Write", "Bash", "Agent", "mcp__orbital__dispatch"):
+    for name in ("Read", "Write", "Bash", "Agent", "mcp__keeper__dispatch"):
         assert should_auto_approve(name, Autonomy.SUPERVISED) is False

@@ -1,4 +1,4 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,7 +9,7 @@ permission mode, etc.) to ``~/.keeper/sub_agent_config.json``. Read at
 sub-agent dispatch time; merged into the CLI invocation as appropriate flags.
 
 keeper 适配：存储路径由调用方传入 ``keeper_home() / "sub_agent_config.json"``
-（Orbital 原文为 ``~/.orbital/sub_agent_config.json``）。
+（keeper 原文为 ``~/.keeper/sub_agent_config.json``）。
 
 Validation is intentionally narrow: only the "stable parameters" documented
 in the sub-agent findings doc are accepted. Experimental flags are out of
@@ -68,7 +68,7 @@ class _ParamSchema:
     allowed: tuple[str, ...] | None  # None = free-text
     flag_template: str | None  # e.g. "--model {value}"; None = not argv
     # Effective runtime value when the user has not persisted an override.
-    # Most CLI parameters deliberately have no Orbital default and continue
+    # Most CLI parameters deliberately have no keeper default and continue
     # to inherit the provider's own default.
     default: str | None = None
     # Delivered as this environment variable instead of argv (dsh reads its
@@ -163,21 +163,21 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
     },
     "cursor": {
         # Cursor model IDs are account-dependent and change independently of
-        # Orbital releases, so this stays free-text.  The ACP transport moves
+        # keeper releases, so this stays free-text.  The ACP transport moves
         # this global option before the final ``acp`` subcommand.
         "model": _ParamSchema(
             name="model",
             allowed=None,
             flag_template="--model {value}",
         ),
-        # This is an Orbital permission policy consumed by ACPSDKTransport,
+        # This is a keeper permission policy consumed by ACPSDKTransport,
         # not a Cursor CLI flag.  ``auto`` preserves unattended queue
         # execution; ``ask`` forwards native ACP permission requests to
-        # Orbital's permission card.
+        # keeper's permission card.
         "permission-mode": _ParamSchema(
             name="permission-mode",
             allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
+            flag_template="--keeper-permission-mode {value}",
             default="auto",
         ),
     },
@@ -192,13 +192,13 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             allowed=None,
             flag_template="--model {value}",
         ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
+        # keeper's own ACP permission policy (same contract as cursor), not
         # a CodeBuddy flag: ``auto`` answers every permission request itself
         # so queue runs never block; ``ask`` routes them to the approval card.
         "permission-mode": _ParamSchema(
             name="permission-mode",
             allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
+            flag_template="--keeper-permission-mode {value}",
             default="auto",
         ),
     },
@@ -213,13 +213,13 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             allowed=None,
             flag_template="--model {value}",
         ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
+        # keeper's own ACP permission policy (same contract as cursor), not
         # a Kimi flag: ``auto`` answers every permission request itself so
         # queue runs never block; ``ask`` routes them to the approval card.
         "permission-mode": _ParamSchema(
             name="permission-mode",
             allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
+            flag_template="--keeper-permission-mode {value}",
             default="auto",
         ),
     },
@@ -233,12 +233,12 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             allowed=None,
             flag_template="--model {value}",
         ),
-        # Orbital's own ACP permission policy (same contract as cursor), not
+        # keeper's own ACP permission policy (same contract as cursor), not
         # a MiniMax Code flag.
         "permission-mode": _ParamSchema(
             name="permission-mode",
             allowed=("auto", "ask"),
-            flag_template="--orbital-permission-mode {value}",
+            flag_template="--keeper-permission-mode {value}",
             default="auto",
         ),
     },
@@ -281,7 +281,7 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
             acp_config_option="reasoning_effort",
         ),
         # dsh's own enforcement layer (its sandbox policy, and its approval
-        # policy: "never" ask only under danger-full-access) — Orbital's
+        # policy: "never" ask only under danger-full-access) — keeper's
         # project sandbox does not govern transport-backed sub-agents.
         "permission-mode": _ParamSchema(
             name="permission-mode",
@@ -295,7 +295,7 @@ SCHEMA: dict[str, dict[str, _ParamSchema]] = {
         # `provider/model`, exactly as Pi's own --model takes it. Free text:
         # Pi's catalogue spans 40+ providers and moves with every release.
         # The provider half also picks which credential-card key (if any)
-        # Orbital hands the process (see the pi manifest).
+        # keeper hands the process (see the pi manifest).
         "model": _ParamSchema(
             name="model",
             allowed=None,
@@ -461,7 +461,7 @@ class SubAgentConfigStore:
         """True when every Windows launcher the manifest knows is a
         ``.cmd``/``.bat``/``.ps1`` shim — dsh's ``dsh.cmd`` (npm's, or the
         one inside DSH Desktop) is the only spawn target it has. For such an
-        agent a pasted shim is the same file Orbital itself runs, and "paste
+        agent a pasted shim is the same file keeper itself runs, and "paste
         the real executable instead" names a file that does not exist, so
         the shim refusal below would reject the only path that works (spec
         127 V4 on Windows, 2026-10-22). An agent that also ships a real
@@ -508,7 +508,7 @@ class SubAgentConfigStore:
             base = os.path.basename(binary)
             stem = os.path.splitext(base)[0]
             raise SubAgentConfigError(
-                f"{base} is a Windows shim script; Orbital cannot run it. Paste "
+                f"{base} is a Windows shim script; keeper cannot run it. Paste "
                 f"the real executable instead (for example {stem}.exe, or the "
                 f"file the shim points to).")
         if not os.path.isfile(binary):

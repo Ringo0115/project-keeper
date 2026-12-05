@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -117,7 +117,7 @@ function makeEntry(overrides: Partial<Entry> = {}): Entry {
   };
 }
 
-/** A not-installed dsh entry: Orbital-installable, API-key-only, silent. */
+/** A not-installed dsh entry: keeper-installable, API-key-only, silent. */
 function makeDshEntry(overrides: Partial<Entry> = {}): Entry {
   return makeEntry({
     slug: 'dsh',
@@ -446,7 +446,7 @@ describe('SubAgentSettings', () => {
   });
 
   it('renders Cursor settings in Simplified Chinese without translating model IDs', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     api.mockResolvedValueOnce([
       makeEntry({
         slug: 'cursor',
@@ -472,7 +472,7 @@ describe('SubAgentSettings', () => {
     expect(screen.getByDisplayValue('cursor-grok-4.5-low')).toBeInTheDocument();
     expect(screen.getByRole('option', { name: '自动执行（默认）' })).toBeInTheDocument();
     expect(screen.getByRole('option', { name: '通过权限卡询问' })).toBeInTheDocument();
-    expect(screen.getByText(/转到 Orbital 权限卡/)).toBeInTheDocument();
+    expect(screen.getByText(/转到 keeper 权限卡/)).toBeInTheDocument();
   });
 
   it('keeps a stale saved model visible in the dropdown', async () => {
@@ -578,7 +578,7 @@ describe('SubAgentSettings — version floor / Update (spec 116)', () => {
   it('shows the needs-update notice and an Update button, and no Login button', async () => {
     await renderOldClaude();
     const block = screen.getByTestId('sub-agent-update-claude-code');
-    expect(block).toHaveTextContent('Claude Code v2.1.100 is too old; Orbital needs 2.1.114 or newer.');
+    expect(block).toHaveTextContent('Claude Code v2.1.100 is too old; keeper needs 2.1.114 or newer.');
     expect(block).not.toHaveTextContent('(Claude Code) is too old');
     expect(screen.getByRole('button', { name: /^update$/i })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^login$/i })).not.toBeInTheDocument();
@@ -660,7 +660,7 @@ describe('SubAgentSettings — version floor / Update (spec 116)', () => {
   });
 
   it('renders the notice in Simplified Chinese', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     api.mockResolvedValue([oldClaude({ version: '2.1.100' })]);
     render(
       <LocaleProvider>
@@ -731,7 +731,7 @@ describe('SubAgentSettings — update removed the CLI (1018 bench item 5)', () =
   });
 
   it('renders the missing-CLI notice in Simplified Chinese', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     api.mockResolvedValue([makeEntry({
       version: '2.1.100', ready: false, update_needed: true,
       min_version: '2.1.114', supports_update: true,
@@ -789,7 +789,7 @@ describe('SubAgentSettings — honest status (2026-11-25)', () => {
   });
 
   it('renders in Simplified Chinese', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     api.mockResolvedValue([refused()]);
     render(
       <LocaleProvider>
@@ -854,7 +854,7 @@ describe('SubAgentSettings — expired sign-in (1018 bench item 9)', () => {
   });
 
   it('renders in Simplified Chinese', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     api.mockResolvedValue([expired()]);
     render(
       <LocaleProvider>
@@ -918,7 +918,7 @@ describe('SubAgentSettings — Pi', () => {
     expect(screen.getByTestId('sub-agent-host-note-pi')).toHaveTextContent(/user account's permissions/);
     expect(screen.getByText('Verify sign-in in Pi')).toBeInTheDocument();
     expect(screen.getByText(/provider\/model/)).toBeInTheDocument();
-    // Orbital owns neither a Pi login nor a Pi key field.
+    // keeper owns neither a Pi login nor a Pi key field.
     expect(screen.queryByRole('button', { name: 'Login' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Logout' })).toBeNull();
     expect(screen.queryByTestId('sub-agent-credentials-pi')).toBeNull();
@@ -938,7 +938,7 @@ describe('SubAgentSettings — Pi', () => {
   });
 
   it('renders the Pi notes in Simplified Chinese', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     api.mockResolvedValueOnce([makePiEntry()]);
     render(
       <LocaleProvider>
@@ -963,7 +963,7 @@ describe('SubAgentSettings — Pi', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Orbital-managed install
+// keeper-managed install
 // ---------------------------------------------------------------------------
 
 const LIST_PATH = '/api/v2/settings/sub-agents';
@@ -971,7 +971,7 @@ const LIST_PATH = '/api/v2/settings/sub-agents';
 const isList = (path: string) => path.split('?')[0] === LIST_PATH;
 const listCallCount = () => api.mock.calls.filter(c => isList(c[0] as string)).length;
 
-describe('SubAgentSettings — Orbital-managed install', () => {
+describe('SubAgentSettings — keeper-managed install', () => {
   beforeEach(() => {
     api.mockReset();
     wsHandlers.clear();
@@ -990,7 +990,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     });
   }
 
-  it('lists a not-installed agent Orbital can install, with an Install button', async () => {
+  it('lists a not-installed agent keeper can install, with an Install button', async () => {
     mockList([makeDshEntry()]);
 
     render(<SubAgentSettings />);
@@ -999,7 +999,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     expect(screen.getByRole('button', { name: 'Install' })).toBeInTheDocument();
   });
 
-  it('shows a not-installed agent Orbital cannot install as Not detected, without an Install button', async () => {
+  it('shows a not-installed agent keeper cannot install as Not detected, without an Install button', async () => {
     mockList([
       makeEntry({ slug: 'claude-code', name: 'Claude Code', installed: true }),
       makeDshEntry({
@@ -1036,7 +1036,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     expect(screen.queryByRole('button', { name: 'Install' })).not.toBeInTheDocument();
   });
 
-  // Spec 127 D3: an Orbital-installed agent that is not installed and cannot
+  // Spec 127 D3: a keeper-installed agent that is not installed and cannot
   // be (this host, or a failed run) keeps its card AND gets the locate card
   // beneath it, so a hand-installed launcher can still be wired up.
   it('adds the locate card under an unsupported-platform card (spec 127 D3)', async () => {
@@ -1052,13 +1052,13 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     await waitFor(() => expect(screen.getByTestId('sub-agent-install-unsupported-dsh')).toBeInTheDocument());
     const row = screen.getByTestId('sub-agent-not-detected-dsh');
     expect(row).toHaveTextContent(
-      'Or point Orbital at a DeepSeek Harness you installed yourself: paste the launcher path (or the YAML an agent returns for it) below.',
+      'Or point keeper at a DeepSeek Harness you installed yourself: paste the launcher path (or the YAML an agent returns for it) below.',
     );
     expect(row).not.toHaveTextContent('Copy a prompt into DeepSeek Harness');
     expect(within(row).getByTestId('sub-agent-locate-answer-dsh')).toBeInTheDocument();
   });
 
-  it('adds the locate card under a card whose Orbital install failed (spec 127 D3)', async () => {
+  it('adds the locate card under a card whose keeper install failed (spec 127 D3)', async () => {
     mockList([
       makeDshEntry({
         install: { supported: true, state: 'failed', job_id: 'job-1', platforms: ['macos', 'linux'] },
@@ -1073,7 +1073,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     expect(screen.getByTestId('sub-agent-not-detected-dsh')).toBeInTheDocument();
   });
 
-  it('shows no locate card while an Orbital install is still on offer (spec 127 D3)', async () => {
+  it('shows no locate card while a keeper install is still on offer (spec 127 D3)', async () => {
     mockList([makeDshEntry()]);
 
     render(<SubAgentSettings />);
@@ -1082,7 +1082,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
     expect(screen.queryByTestId('sub-agent-not-detected-dsh')).not.toBeInTheDocument();
   });
 
-  it('shows no locate card for an installed Orbital-managed agent (spec 127 D3)', async () => {
+  it('shows no locate card for an installed keeper-managed agent (spec 127 D3)', async () => {
     mockList([
       makeDshEntry({
         installed: true,
@@ -1293,7 +1293,7 @@ describe('SubAgentSettings — Orbital-managed install', () => {
 });
 
 // ---------------------------------------------------------------------------
-// Orbital-held API credentials + silent-until-done copy
+// keeper-held API credentials + silent-until-done copy
 // ---------------------------------------------------------------------------
 
 describe('SubAgentSettings — managed credentials', () => {
@@ -1352,7 +1352,7 @@ describe('SubAgentSettings — managed credentials', () => {
 
   it('leaves out a credential the agent ingests through its own CLI', async () => {
     // `has_setup_command` is the manifest's own signal that the key goes in
-    // via the agent's login command, not a form Orbital renders.
+    // via the agent's login command, not a form keeper renders.
     api.mockResolvedValue([installedDsh({
       credentials: [
         { key: 'DEEPSEEK_API_KEY', label: 'DeepSeek API Key', type: 'secret', required: true, configured: false },
@@ -1622,7 +1622,7 @@ describe('SubAgentSettings — desktop app sources', () => {
     const link = within(row).getByRole('link', { name: 'Install DeepSeek Harness' });
     expect(link).toHaveAttribute('href', DSH_URL);
     expect(link).toHaveAttribute('target', '_blank');
-    expect(row).toHaveTextContent('Orbital finds it on its own once it is installed. Then click Refresh.');
+    expect(row).toHaveTextContent('keeper finds it on its own once it is installed. Then click Refresh.');
     // The path fallback is still there, worded for an app.
     expect(row).toHaveTextContent('Installed somewhere else? Paste the path to DeepSeek Harness');
     expect(within(row).getByTestId('sub-agent-locate-answer-dsh')).toBeInTheDocument();
@@ -1652,7 +1652,7 @@ describe('SubAgentSettings — desktop app sources', () => {
     expect(owned).toHaveTextContent('Saved in DeepSeek Harness');
     expect(owned).toHaveTextContent('DeepSeek Harness uses its own copy of this key, so change it there.');
     expect(screen.queryByTestId('sub-agent-cred-input-DEEPSEEK_API_KEY')).not.toBeInTheDocument();
-    // A key nobody else holds keeps Orbital's field.
+    // A key nobody else holds keeps keeper's field.
     expect(screen.getByTestId('sub-agent-cred-input-DEEPSEEK_BASE_URL')).toBeInTheDocument();
   });
 
@@ -1663,10 +1663,10 @@ describe('SubAgentSettings — desktop app sources', () => {
     })]);
     render(<SubAgentSettings />);
     const note = await screen.findByTestId('sub-agent-handshake-failed-dsh');
-    expect(note).toHaveTextContent('DeepSeek Harness was found, but it did not answer Orbital, so it cannot be used yet.');
+    expect(note).toHaveTextContent('DeepSeek Harness was found, but it did not answer keeper, so it cannot be used yet.');
     expect(note).toHaveTextContent('error: --profile <name> is required');
     const row = screen.getByTestId('sub-agent-not-detected-dsh');
-    expect(row).toHaveTextContent('Point Orbital at a different copy of DeepSeek Harness');
+    expect(row).toHaveTextContent('Point keeper at a different copy of DeepSeek Harness');
   });
 
   it('Change location opens the locate row under a working card and closes it again', async () => {
@@ -1676,7 +1676,7 @@ describe('SubAgentSettings — desktop app sources', () => {
     expect(screen.queryByTestId('sub-agent-not-detected-dsh')).not.toBeInTheDocument();
     fireEvent.click(change);
     expect(screen.getByTestId('sub-agent-not-detected-dsh')).toHaveTextContent(
-      'Point Orbital at a different copy of DeepSeek Harness');
+      'Point keeper at a different copy of DeepSeek Harness');
     fireEvent.click(change);
     expect(screen.queryByTestId('sub-agent-not-detected-dsh')).not.toBeInTheDocument();
   });
@@ -1717,7 +1717,7 @@ describe('SubAgentSettings — desktop app sources', () => {
   });
 
   it('renders the desktop-app strings in Simplified Chinese', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     mockEntries([desktopDsh({
       credentials: [
         { key: 'DEEPSEEK_API_KEY', label: 'DeepSeek API Key', type: 'secret', required: true,

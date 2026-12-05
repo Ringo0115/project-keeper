@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -90,7 +90,7 @@ export type DisplayItem =
       result_totals?: ResultTotals;
       /**
        * An `agent_message` send/respond: the agent it went to and the full
-       * message Orbital sent, straight from the tool call's arguments.
+       * message keeper sent, straight from the tool call's arguments.
        */
       dispatch?: ToolCallDispatch;
       isHistorical?: boolean;
@@ -141,7 +141,7 @@ export type DisplayItem =
    * `content`: `imported_transcript` opens an imported conversation (agent +
    * last-active date, `truncated` when older turns were cut);
    * `worker_onboarding` marks a worker running the project setup because
-   * Orbital's own agent has no key.
+   * keeper's own agent has no key.
    */
   | {
       /** Spec 146: an ask opened here. The tray in the composer acts on it; the
@@ -326,12 +326,12 @@ export type DisplayItem =
     }
   | {
       /**
-       * Spec 195: one agent Orbital (or the pinned worker) dispatched, as one
+       * Spec 195: one agent keeper (or the pinned worker) dispatched, as one
        * row in the conversation. Built from the dispatch marker (and the
        * /chat endpoint's run summary right after it) on reload, and from the
        * live worker events while it runs; both fill `steps` with the same
        * items an inline worker run renders (header, capsules, its messages),
-       * which the docked panel shows. An Orbital dispatch's final reply is a
+       * which the docked panel shows. A keeper dispatch's final reply is a
        * bubble right after the card; a worker's dispatch (`folded`) keeps it
        * in the steps only.
        */
@@ -542,7 +542,7 @@ export function describeLiveActivity(
 }
 
 // Spec 100: a sub-agent's own tool names (claude-code, codex, ACP agents)
-// mapped onto the Orbital tool whose description renders the same arguments.
+// mapped onto the keeper tool whose description renders the same arguments.
 const WORKER_TOOL_ALIASES: Record<string, string> = {
   bash: 'shell',
   commandexecution: 'shell',
@@ -680,7 +680,7 @@ const SUB_AGENT_QUEUE_DROPPED_RE =
 // producer's trailing prose is ever reworded, the row degrades to a
 // less-detailed row instead of silently vanishing again — which is the whole
 // failure mode these rules exist to end.
-/** The marker the daemon appends when the user stops the Orbital agent. */
+/** The marker the daemon appends when the user stops the keeper agent. */
 const CANCELLED_BY_USER = '[cancelled by user]';
 const SUB_AGENT_USER_STOPPED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+stopped by user\.\s*([\s\S]*)$/;
 const SUB_AGENT_INTERRUPTED_RE = /^\[Sub-agent\]\s+([\w.-]+)\s+was stopped before completing its current task\b/;
@@ -879,7 +879,7 @@ function vendorSentence(text: string): string {
   return out.replace(/^Error:\s*/, '').trim();
 }
 
-// The Orbital agent's terminal failure rows (agent/loop.py append_system:
+// The keeper agent's terminal failure rows (agent/loop.py append_system:
 // a non-recoverable or retries-exhausted LLM error, an internal crash).
 const MANAGER_RUN_FAILED_RE =
   /^(?:LLM error \(non-recoverable\)|LLM error after \d+ retries): ([\s\S]*?)\.?\s+Stopping\.$/;
@@ -888,7 +888,7 @@ const MANAGER_RUN_CRASHED_RE = /^Run failed \(([\w.]+)\): ([\s\S]*?)\.?\s+Stoppi
 const START_FAILED_DETAIL_RE = /—\s+([\s\S]*?)\.?\s+Your message was saved/;
 
 /**
- * The persisted row a failed run of the Orbital agent leaves, as the same
+ * The persisted row a failed run of the keeper agent leaves, as the same
  * failed row a worker's failure gets (2026-11-11). Without it a failed run is
  * legible only through the in-memory error banner, which a daemon restart
  * clears — and a session whose only row is the failure (an import's
@@ -909,7 +909,7 @@ function managerFailureRow(msg: ChatMessage): SubAgentActivity | null {
     error = `${m[1]}: ${m[2].trim()}`;
   }
   if (error === null) return null;
-  return { type: 'sub_agent_activity', action: 'failed', handle: 'orbital', error, timestamp: msg.timestamp };
+  return { type: 'sub_agent_activity', action: 'failed', handle: 'keeper', error, timestamp: msg.timestamp };
 }
 
 /** The keyless-onboarding / import dividers, keyed on `_meta.event`. */
@@ -1196,7 +1196,7 @@ export function transformChatHistory(
   // Spec 195: each handle's card still waiting for its terminal row (a handle
   // runs one dispatch at a time per session, so the handle is the key).
   const openCards = new Map<string, DispatchCardItem>();
-  // An Orbital card's reply from its run summary, placed when the terminal
+  // A keeper card's reply from its run summary, placed when the terminal
   // row says the turn completed (or at the end, if no terminal row came yet).
   const cardReplies = new Map<DispatchCardItem, { text: string; timestamp: string }>();
 
@@ -1813,9 +1813,9 @@ export function transformChatHistory(
         i++;
         continue;
       }
-      // Spec 195: a dispatch Orbital or the pinned worker started is ONE
+      // Spec 195: a dispatch keeper or the pinned worker started is ONE
       // card. The run summary the /chat endpoint put right after the marker
-      // becomes the card's steps; an Orbital dispatch's final reply is the
+      // becomes the card's steps; a keeper dispatch's final reply is the
       // bubble right under the card (the order a live view builds too).
       const markerMeta = msg._meta;
       if (markerMeta && typeof markerMeta.dispatch_id === 'string' && markerMeta.dispatch_id) {
@@ -1936,12 +1936,12 @@ export function transformChatHistory(
       // is the clean marker text and is what SUB_AGENT_COMPLETED_RE parses
       // (its capture group is greedy to end-of-string, so parsing the full
       // content would leak the guidance into the rendered summary).
-      // The Orbital agent's own stop (loop.py / agent_manager write this
+      // The keeper agent's own stop (loop.py / agent_manager write this
       // marker). Same neutral row a stopped worker gets, so a stopped turn
       // no longer just ends mid-capsule (2026-11-11, E33).
       if (msg.content === CANCELLED_BY_USER) {
         finalizeCapsule();
-        items.push({ type: 'sub_agent_activity', action: 'stopped', handle: 'orbital', timestamp: msg.timestamp });
+        items.push({ type: 'sub_agent_activity', action: 'stopped', handle: 'keeper', timestamp: msg.timestamp });
         i++;
         continue;
       }
@@ -1953,7 +1953,7 @@ export function transformChatHistory(
         continue;
       }
       // Spec 195: a worker's question the user answers has its card (the
-      // approval card, live and restored while open); its row is Orbital's
+      // approval card, live and restored while open); its row is keeper's
       // record, not a chat line.
       if (msg._meta?.event === 'interaction_required' && msg._meta?.answerer === 'user') {
         i++;

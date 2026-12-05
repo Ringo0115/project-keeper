@@ -1,4 +1,4 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,7 +7,7 @@
 Owned by Component C. Imported by Component A.
 """
 
-# Copied verbatim from Orbital agent_os/agent/providers/types.py: only
+# Copied verbatim from upstream agent_os/agent/providers/types.py: only
 # TokenUsage and StreamChunk are carried over (the minimal set that
 # anthropic_adapter imports).
 

@@ -1,7 +1,7 @@
 """per-agent 配置存储与 ``keeper agent`` 命令行。
 
-契约测试照搬 E:\\study\\Orbital\\tests\\unit\\test_cursor_sub_agent_config.py
-与 test_spec149_conversation_model_params.py 中不依赖 Orbital 基础设施的部分。
+契约测试照搬 E:\\study\\keeper\\tests\\unit\\test_cursor_sub_agent_config.py
+与 test_spec149_conversation_model_params.py 中不依赖 keeper 基础设施的部分。
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ def home(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# Store 契约（照搬 Orbital）
+# Store 契约（照搬 keeper）
 # ---------------------------------------------------------------------------
 
 
@@ -44,7 +44,7 @@ def test_cursor_config_defaults_to_auto_without_persisting_override(store):
         "default": "auto",
     }
     assert store.build_extra_args("cursor") == [
-        "--orbital-permission-mode",
+        "--keeper-permission-mode",
         "auto",
     ]
 
@@ -59,7 +59,7 @@ def test_cursor_model_and_ask_policy_are_forwarded_as_transport_config(store):
     )
 
     assert store.build_extra_args("cursor") == [
-        "--orbital-permission-mode",
+        "--keeper-permission-mode",
         "ask",
         "--model",
         "cursor-grok-4.5-low",

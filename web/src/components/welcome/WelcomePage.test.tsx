@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -89,7 +89,7 @@ const MISSING: Agent = { slug: 'pi', name: 'Pi', installed: false, credentials_c
 const ONE_PROJECT = {
   status: 'ready',
   candidates: [{
-    source: 'claude-code', name: 'orbital-test', path: '/Users/x/orbital-test', session_count: 40,
+    source: 'claude-code', name: 'keeper-test', path: '/Users/x/keeper-test', session_count: 40,
     last_activity: '2026-10-26T08:00:00+00:00', by_agent: { 'claude-code': 40 },
   }],
   groups: [],
@@ -150,7 +150,7 @@ describe('WelcomePage — Start gate', () => {
     expect(screen.getByTestId('welcome-agent-ready-claude-code')).toBeTruthy();
   });
 
-  it('a connected Orbital Agent opens it with no agent at all', async () => {
+  it('a connected keeper Agent opens it with no agent at all', async () => {
     panel.connected = true;
     panel.canSubmit = true;
     mockApi({ agents: [MISSING] });
@@ -170,7 +170,7 @@ describe('WelcomePage — Start', () => {
     expect(settingsPuts()).toEqual([{ setup_api_key_skipped: true }]);
     const imp = calls('/api/v2/onboarding/import', 'POST');
     expect(imp).toHaveLength(1);
-    expect(JSON.parse(imp[0][1].body)).toEqual({ folders: ['/Users/x/orbital-test'], groups: [] });
+    expect(JSON.parse(imp[0][1].body)).toEqual({ folders: ['/Users/x/keeper-test'], groups: [] });
     // never writes the agents denylist
     expect(settingsPuts().some((b) => 'sub_agents_hidden' in b)).toBe(false);
   });
@@ -273,7 +273,7 @@ describe('WelcomePage — Start', () => {
     await act(async () => { fireEvent.click(startBtn()); });
     await waitFor(() => expect(onComplete).toHaveBeenCalled());
     await waitFor(() => expect(getBackgroundImport().status).toBe('failed'));
-    expect(getBackgroundImport().request).toEqual({ folders: ['/Users/x/orbital-test'], groups: [] });
+    expect(getBackgroundImport().request).toEqual({ folders: ['/Users/x/keeper-test'], groups: [] });
   });
 
   it('a failed skip-flag write keeps the page and fires no import', async () => {

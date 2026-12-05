@@ -1,17 +1,17 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // @vitest-environment jsdom
 
 // The app's project page: the shared page (src/vendor/project-page, synced
-// from the Orbit plugin) through this app's adapter: its data, words, marks,
+// from the upstream plugin) through this app's adapter: its data, words, marks,
 // and where files open. The page's own pure rules are tested in the shared
 // folder's tests/ (they run here too).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import type { PageArtifact, ProjectPageData } from '@orbital/project-page/index.ts';
+import type { PageArtifact, ProjectPageData } from '@keeper/project-page/index.ts';
 
 let answer: ProjectPageData | null = null;
 vi.mock('../../config', async (orig) => ({
@@ -21,8 +21,8 @@ vi.mock('../../config', async (orig) => ({
 // The canvas pictures need a real canvas; here they are stubs that keep their props.
 let treeProps: Array<Record<string, unknown>> = [];
 let orbitProps: Record<string, unknown> = {};
-vi.mock('@orbital/project-page/Tree.tsx', () => ({ default: (p: Record<string, unknown>) => { treeProps.push(p); return <div data-testid="context-tree" />; } }));
-vi.mock('@orbital/project-page/Orbit.tsx', () => ({ default: (p: Record<string, unknown>) => { orbitProps = p; return <div data-testid="context-orbit" />; } }));
+vi.mock('@keeper/project-page/Tree.tsx', () => ({ default: (p: Record<string, unknown>) => { treeProps.push(p); return <div data-testid="context-tree" />; } }));
+vi.mock('@keeper/project-page/Orbit.tsx', () => ({ default: (p: Record<string, unknown>) => { orbitProps = p; return <div data-testid="context-orbit" />; } }));
 
 import ProjectContextPage from './ProjectContextPage';
 import { LocaleProvider } from '../../i18n/LocaleContext';
@@ -31,7 +31,7 @@ import { api } from '../../config';
 const SAMPLE = Object.values(import.meta.glob('../../vendor/project-page/sample.json', { eager: true, import: 'default' }))[0] as ProjectPageData & { _shape?: unknown };
 
 const mem = (key: 'goals' | 'state' | 'decisions' | 'lessons', n: number) => ({
-  key, path: key === 'goals' ? 'orbital/instructions/project_goals.md' : `orbital/${key.toUpperCase()}.md`,
+  key, path: key === 'goals' ? 'keeper/instructions/project_goals.md' : `keeper/${key.toUpperCase()}.md`,
   exists: n > 0, tokens: n * 10, loads: n * 5, budget: key === 'goals' ? null : { soft: 7000, hard: 9000 },
   budget_tokens: key === 'goals' ? null : n * 8, over_soft: false,
   entries: Array.from({ length: key === 'goals' ? 0 : n }, (_, i) => ({ id: `${key}${i}`, text: 't', section: null, created: '2026-11-20', touched: '2026-11-28', by: null, edited: null, pinned: false, tokens: 3 })),
@@ -184,8 +184,8 @@ describe('ProjectContextPage', () => {
     const p = orbitProps as { openSession: (id: string) => void; openFile: (rel: string) => void; onChoose: (f: string | null, own?: boolean) => void };
     p.openSession('s1');
     expect(onOpenSession).toHaveBeenCalledWith('s1');
-    p.openFile('orbital/DECISIONS.md');
-    expect(onOpenFile).toHaveBeenCalledWith('orbital/DECISIONS.md');
+    p.openFile('keeper/DECISIONS.md');
+    expect(onOpenFile).toHaveBeenCalledWith('keeper/DECISIONS.md');
     // choosing a swarm filters the artifact list to its folder
     await act(async () => p.onChoose('docs', false));
     expect(screen.getByTestId('context-sheet-folder')).toHaveTextContent('docs/');
@@ -196,7 +196,7 @@ describe('ProjectContextPage', () => {
   });
 
   it('no artifact yet: both pictures (the galaxy draws its memory core and sessions); the tree still stands on its roots', async () => {
-    localStorage.setItem('orbital:context.picture', 'tree');
+    localStorage.setItem('keeper:context.picture', 'tree');
     await show({ ...full(), artifacts: [] });
     expect(screen.getByTestId('context-tree')).toBeInTheDocument();
     expect(screen.getByTestId('context-view-orbit')).toBeInTheDocument();
@@ -206,14 +206,14 @@ describe('ProjectContextPage', () => {
   });
 
   it('in Chinese: the page\'s own words', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     try {
       await show(full());
       expect(screen.getByTestId('context-delta')).toHaveTextContent('+1.2M 今天');
       expect(screen.getByTestId('context-artifacts-open')).toHaveTextContent('产出3');
       fireEvent.click(screen.getByTestId('context-view-orbit'));
       expect(screen.getByTestId('context-view-orbit')).toHaveAttribute('aria-label', '轨道');
-    } finally { localStorage.removeItem('orbital.locale'); }
+    } finally { localStorage.removeItem('keeper.locale'); }
   });
 
   it('产出 raises the artifact sheet; a row opens its file; Esc lowers it', async () => {
@@ -269,7 +269,7 @@ describe('ProjectContextPage', () => {
     fireEvent.click(screen.getByTestId('context-view-orbit'));
     expect(screen.getByTestId('context-orbit')).toBeInTheDocument();
     expect(screen.queryByTestId('context-tree')).toBeNull();
-    expect(localStorage.getItem('orbital:context.picture')).toBe('orbit');
+    expect(localStorage.getItem('keeper:context.picture')).toBe('orbit');
     first.unmount();
     await show(full(), 'p-view');
     expect(screen.getByTestId('context-orbit')).toBeInTheDocument();
@@ -295,7 +295,7 @@ describe('ProjectContextPage', () => {
   });
 
   it('a folder chosen in the orbit raises the sheet on that folder; clearing it shows them all', async () => {
-    localStorage.setItem('orbital:context.picture', 'orbit');
+    localStorage.setItem('keeper:context.picture', 'orbit');
     await show(full());
     await act(async () => { (orbitProps.onChoose as (f: string | null) => void)('docs'); });
     expect(isOpen()).toBe(true);

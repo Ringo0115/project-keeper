@@ -27,8 +27,8 @@ const LOOK: Record<string, Look> = {
   codex: { col: [[24, 24, 34], [228, 224, 214]], d: CX_D, glyph: '#000000', leafDark: .84, link: [.22, .22], ink: '#1a1a2e' },
   'minimax-code': { col: [[196, 98, 128], [222, 138, 164]], d: MINIMAX_D, glyph: '#E2167E' },
   pi: { col: [[178, 140, 24], [220, 186, 76]], d: PI_D, glyph: '#111111' },
-  // Orbital's own manager (the app's addition: the plugin draws no Orbital).
-  orbital: { col: [[47, 111, 240], [110, 152, 246]], d: null, glyph: '#2F6FF0' },
+  // keeper's own manager (the app's addition: the plugin draws no keeper).
+  keeper: { col: [[47, 111, 240], [110, 152, 246]], d: null, glyph: '#2F6FF0' },
 };
 export const NEUTRAL: [RGB, RGB] = [[146, 152, 160], [140, 146, 155]];
 

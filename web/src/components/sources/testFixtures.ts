@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -57,7 +57,7 @@ export const EMAIL: CatalogType = {
     { key: 'folder', label_key: 'fl.folder', type: 'choice', choices: 'folders', options: null, depends_on: null, required: false, default: 'INBOX' },
     { key: 'unread_only', label_key: 'pick.unread', type: 'bool', choices: null, options: null, depends_on: null, required: false, default: true },
   ] }],
-  agent_prompt: { zh: '帮我把我的邮箱接入 Orbital', en: 'Connect my mailbox to Orbital' },
+  agent_prompt: { zh: '帮我把我的邮箱接入 keeper', en: 'Connect my mailbox to keeper' },
 };
 
 export const TELEGRAM: CatalogType = {
@@ -69,7 +69,7 @@ export const TELEGRAM: CatalogType = {
     { key: 'dm', label_key: 'pick.dm', default: true, params: [] },
     { key: 'at', label_key: 'pick.at', default: true, params: [] },
   ],
-  agent_prompt: { zh: '帮我把一个 Telegram 机器人接入 Orbital', en: 'Connect a Telegram bot to Orbital' },
+  agent_prompt: { zh: '帮我把一个 Telegram 机器人接入 keeper', en: 'Connect a Telegram bot to keeper' },
 };
 
 export const FEISHU: CatalogType = {

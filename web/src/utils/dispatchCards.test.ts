@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -24,7 +24,7 @@ const TS2 = '2026-11-24T10:02:41Z';
 const card = (items: DisplayItem[], i: number) => items[i] as DispatchCardItem;
 
 describe('isCardedInitiator', () => {
-  it('cards Orbital and a worker; keeps the user\'s own sends inline', () => {
+  it('cards keeper and a worker; keeps the user\'s own sends inline', () => {
     expect(isCardedInitiator('management_agent')).toBe(true);
     expect(isCardedInitiator('worker:claude-code')).toBe(true);
     expect(isCardedInitiator('user_pinned')).toBe(false);
@@ -62,7 +62,7 @@ describe('live cards', () => {
     ended_at: null,
   };
 
-  it('a new card takes its title from the brief Orbital just sent', () => {
+  it('a new card takes its title from the brief keeper just sent', () => {
     expect(latestBriefFor([managerCapsule], 'codex')).toBe('汇总小红书口碑关键词\n要求：…');
     const { items, idx } = ensureLiveCard([managerCapsule], { handle: 'codex', initiator: 'management_agent', timestamp: TS });
     // The send row was the capsule's only row: the card replaces it.
@@ -109,7 +109,7 @@ describe('live cards', () => {
     expect(card(items, 0).folded).toBe(true);
   });
 
-  it('end: status, end time, and the reply right under an Orbital card', () => {
+  it('end: status, end time, and the reply right under a keeper card', () => {
     let { items } = ensureLiveCard([], { handle: 'codex', dispatchId: 'd1', initiator: 'management_agent', timestamp: TS });
     items = [...items, { type: 'user_message', content: 'later', timestamp: TS }];
     items = updateCardSteps(items, 0, (s) => [...s, { type: 'sub_agent_message', content: '好了', source: 'codex', timestamp: TS }]);

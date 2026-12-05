@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -86,7 +86,7 @@ describe('buildFeedGroups — 等你 is newest first, nothing else', () => {
       row({ session_id: 'run-old', status: 'running', last_user_at: '2026-11-05T08:00:00Z', last_reply_at: null }),
       row({ session_id: 'run-new', status: 'running', last_user_at: '2026-11-05T09:00:00Z', last_reply_at: null }),
     ]);
-    f.pending = [{ nonce: 'n1', project_id: 'p1', session_id: null, text: 'go', agent: 'orbital', created_at: NOW - 1000 } as FeedState['pending'][number]];
+    f.pending = [{ nonce: 'n1', project_id: 'p1', session_id: null, text: 'go', agent: 'keeper', created_at: NOW - 1000 } as FeedState['pending'][number]];
     const groups = buildFeedGroups(f, new Map(), NOW);
     expect(groups.running.map((i) => i.pending ? 'pending' : i.row?.session_id)).toEqual(['pending', 'run-new', 'run-old']);
   });

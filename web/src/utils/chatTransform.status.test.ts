@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -30,7 +30,7 @@ const bubbles = (items: DisplayItem[]) =>
 describe('status-only replies fold into one capsule', () => {
   const history: ChatMessage[] = [
     user(0, '扫描观猹'),
-    ...reply(1, '[STATUS: 打开观猹 Orbital 页]', ['browser', 'browser']),
+    ...reply(1, '[STATUS: 打开观猹 keeper 页]', ['browser', 'browser']),
     ...reply(8, '[STATUS: 读猹评]', ['browser']),
     ...reply(20, '[STATUS: 扫描完毕 — 写日报文件]', ['write']),
     ...reply(68, '日报已写入。\n\n[STATUS: 完成]'),
@@ -46,7 +46,7 @@ describe('status-only replies fold into one capsule', () => {
   it('labels each step with its status, latest last, with its own count and time', () => {
     const steps = statusSteps(runs(items)[0])!;
     expect(steps).toHaveLength(3);
-    expect(steps.map((s) => s.status)).toEqual(['打开观猹 Orbital 页', '读猹评', '扫描完毕 — 写日报文件']);
+    expect(steps.map((s) => s.status)).toEqual(['打开观猹 keeper 页', '读猹评', '扫描完毕 — 写日报文件']);
     expect(latestStatus(steps)).toBe('扫描完毕 — 写日报文件');
     expect(steps[0].tool_call_count_by_name).toEqual({ browser: 2 });
     expect(steps[0].ended_at! - steps[0].started_at).toBe(7000);

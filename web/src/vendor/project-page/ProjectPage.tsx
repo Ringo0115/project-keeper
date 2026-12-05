@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // The project page: what a project holds, the one body of code the Orbit
-// plugin's dashboard and the Orbital app both show (README.md). The picture
+// plugin's dashboard and the keeper app both show (README.md). The picture
 // is the page: between the project's name and one quiet line of navigation,
 // the tree (or the orbit) takes all the room; the figures sit over its
 // top-left corner (the token total since the first day, what today added and

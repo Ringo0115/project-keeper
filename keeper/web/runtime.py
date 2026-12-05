@@ -39,7 +39,7 @@ class WebApprover:
 
     ``confirm`` parks the tool call on a Future; ``/approve`` and ``/deny``
     resolve it by ``tool_call_id``. A message injected while the card is up
-    is an interruption (Orbital's Case 1b): the call is denied and the text
+    is an interruption (keeper's Case 1b): the call is denied and the text
     reaches the loop as steering, which keeper's ``_confirm`` already handles.
     """
 
@@ -102,11 +102,19 @@ class SessionRuntime:
         self.root = Path(root).resolve()
         self.ws = ws_manager
         self.card_id = card_id
+        # Quick Tasks: a project-like home whose runs get the global
+        # preferences but never project memory (keeper/web/scratch.py).
+        try:
+            registered = load_registry().projects.get(project_id)
+        except Exception:
+            registered = None
+        self.is_scratch = bool(registered is not None and registered.is_scratch)
         self.config = load_config(card_id=card_id)
         self.status = "idle"
         self.last_terminal_event: str | None = None
         self.task: asyncio.Task | None = None
         self._warm_task: asyncio.Task | None = None
+        self._compacting = False
 
         self.session = self._open_session()
         self.llm = _make_llm(self.config)
@@ -126,6 +134,7 @@ class SessionRuntime:
             context_window=self.config.context_window,
             reserve_tokens=self.config.reserve_tokens,
             keep_tokens=self.config.keep_tokens,
+            include_project_memory=not self.is_scratch,
         )
         self.bridge = EventBridge(self.project_id, self.session.session_id)
         # Set when the default credential card changed while a run was busy;
@@ -241,6 +250,9 @@ class SessionRuntime:
         self.switch_session(session_id)
         self.apply_pending_reload()
         self._cancel_cache_warming()
+        if self._compacting:
+            self.loop.steering_queue.enqueue(content)
+            return {"status": "queued", "nonce": nonce}
         if self.task is not None and not self.task.done():
             if self.status == "pending_approval" and self.approver.interrupt(content):
                 return {"status": "queued", "nonce": nonce}
@@ -260,6 +272,7 @@ class SessionRuntime:
         self._cancel_cache_warming()
         if self.task is not None and not self.task.done():
             return {"status": "busy"}
+        self._compacting = True
         self.status = "running"
         self._broadcast_status("running")
         last_revision = -1
@@ -277,6 +290,7 @@ class SessionRuntime:
             self._broadcast_status("error", reason=str(exc))
             return {"status": "error", "message": str(exc)}
         finally:
+            self._compacting = False
             self.status = "idle"
         self._broadcast_stats(last_revision)
         self._broadcast_status("idle")

@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -30,7 +30,7 @@ describe('Welcome folding', () => {
     expect(toggleReview(open, READY)).toEqual(closed);
   });
 
-  it('review restores the Orbital focus it replaced', () => {
+  it('review restores the keeper focus it replaced', () => {
     const working = engageOrb(INITIAL_FOLD);
     expect(isFolded('agents', working, READY)).toBe(true);
     const back = closeReview(toggleReview(working, READY));
@@ -46,11 +46,11 @@ describe('Welcome folding', () => {
     expect(isFolded('orb', s, inp)).toBe(false);
   });
 
-  it('working in the Orbital band folds Agents, never the Orbital band', () => {
+  it('working in the keeper band folds Agents, never the keeper band', () => {
     const s = engageOrb(INITIAL_FOLD);
     expect(isFolded('agents', s, READY)).toBe(true);
     expect(isFolded('orb', s, READY)).toBe(false);
-    // a passing key changes nothing about the Orbital band
+    // a passing key changes nothing about the keeper band
     expect(isFolded('orb', s, { ...READY, connected: true })).toBe(false);
     // engaging again is a no-op
     expect(engageOrb(s)).toBe(s);
@@ -75,7 +75,7 @@ describe('Welcome folding', () => {
     expect(isFolded('orb', orbOpen, READY)).toBe(false);
   });
 
-  it('folding the Orbital band by hand ends its own focus', () => {
+  it('folding the keeper band by hand ends its own focus', () => {
     const working = engageOrb(INITIAL_FOLD);
     const s = toggleBand(working, 'orb', READY);
     expect(s.focus).toBe(null);
@@ -92,13 +92,13 @@ describe('Welcome folding', () => {
     expect(isFolded('orb', reviewing, NOTHING)).toBe(false);
     // ...but the user can still fold one by hand
     expect(isFolded('agents', toggleBand(INITIAL_FOLD, 'agents', NOTHING), NOTHING)).toBe(true);
-    // once the Orbital Agent connects, the rules apply again
+    // once the keeper Agent connects, the rules apply again
     expect(isFolded('agents', working, { ...NOTHING, connected: true })).toBe(true);
   });
 });
 
 describe('Start gate', () => {
-  it('needs a ready agent or a connected Orbital Agent', () => {
+  it('needs a ready agent or a connected keeper Agent', () => {
     expect(canStart({ ready: 0, connected: false })).toBe(false);
     expect(canStart({ ready: 1, connected: false })).toBe(true);
     expect(canStart({ ready: 0, connected: true })).toBe(true);

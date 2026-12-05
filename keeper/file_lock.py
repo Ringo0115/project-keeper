@@ -1,8 +1,8 @@
 """跨进程文件锁：Windows 用 ``msvcrt.locking``，POSIX 用 ``fcntl.flock``。
 
-照 Orbital 的 ``agent_os/utils/file_lock.py``：锁由操作系统持有，进程一死
+照 upstream 的 ``agent_os/utils/file_lock.py``：锁由操作系统持有，进程一死
 就自动释放，因此不需要记 pid、也不需要判断锁龄是不是过期。keeper 用
-「旁边放一个同名 ``.lock`` 空文件」这一路（Orbital 在 Windows 上也是这么做
+「旁边放一个同名 ``.lock`` 空文件」这一路（keeper 在 Windows 上也是这么做
 的），锁文件本身不装内容，释放后留在原地，下次照样能锁。
 """
 

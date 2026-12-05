@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -95,79 +95,75 @@ describe('Sidebar — Workspace zone (two-zone IA)', () => {
     is_scratch: true,
   };
 
-  it('renders the Workspace zone label and a Workbench row, and no Calendar row', () => {
+  it('renders the Quick workspace row (and no Workbench or Calendar row)', () => {
     render(<Sidebar {...defaultProps} />);
-    expect(screen.getByText('Workspace')).toBeInTheDocument();
-    expect(screen.getByTestId('sidebar-workbench')).toHaveTextContent('Workbench');
+    expect(screen.getByTestId('sidebar-quick-workspace')).toHaveTextContent('Quick workspace');
+    expect(screen.queryByText('Workbench')).toBeNull();
     expect(screen.queryByText('Calendar')).toBeNull();
   });
 
-  it('clicking the Workbench row goes home', () => {
+  it('clicking the Quick workspace row opens it', () => {
     const onSelectHome = vi.fn();
     render(<Sidebar {...defaultProps} onSelectHome={onSelectHome} />);
-    fireEvent.click(screen.getByTestId('sidebar-workbench'));
+    fireEvent.click(screen.getByTestId('sidebar-quick-workspace'));
     expect(onSelectHome).toHaveBeenCalledOnce();
   });
 
-  it('marks the Workbench row selected on home only', () => {
-    const { rerender } = render(<Sidebar {...defaultProps} route={{ name: 'list' }} />);
-    const row = screen.getByTestId('sidebar-workbench');
+  it('marks the Quick workspace row selected on its own project page', () => {
+    const { rerender } = render(
+      <Sidebar {...defaultProps} projects={[scratchProject, mockProject]} route={{ name: 'list' }} />,
+    );
+    const row = screen.getByTestId('sidebar-quick-workspace');
     expect(row).toHaveAttribute('aria-current', 'page');
     expect(row.className).toContain('bg-nav-selected');
+    rerender(
+      <Sidebar
+        {...defaultProps}
+        projects={[scratchProject, mockProject]}
+        route={{ name: 'project', projectId: 'scratch-1', sessionId: undefined }}
+      />,
+    );
+    expect(screen.getByTestId('sidebar-quick-workspace')).toHaveAttribute('aria-current', 'page');
+    rerender(
+      <Sidebar
+        {...defaultProps}
+        projects={[scratchProject, mockProject]}
+        route={{ name: 'project', projectId: 'proj-1', sessionId: undefined }}
+      />,
+    );
+    expect(screen.getByTestId('sidebar-quick-workspace')).not.toHaveAttribute('aria-current');
     rerender(<Sidebar {...defaultProps} route={{ name: 'settings' }} />);
-    expect(screen.getByTestId('sidebar-workbench')).not.toHaveAttribute('aria-current');
-    expect(screen.getByTestId('sidebar-workbench').className).not.toContain('bg-nav-selected');
+    expect(screen.getByTestId('sidebar-quick-workspace')).not.toHaveAttribute('aria-current');
   });
 
-  it('the Workbench row carries the Workbench glyph as its icon', () => {
+  it('the Quick workspace row carries the grid glyph as its icon', () => {
     render(<Sidebar {...defaultProps} />);
-    expect(screen.getByTestId('sidebar-workbench').querySelector('svg.lucide-layout-grid')).not.toBeNull();
+    expect(screen.getByTestId('sidebar-quick-workspace').querySelector('svg.lucide-layout-grid')).not.toBeNull();
   });
 
-  it('the row glyph shows the blue dot while something waits, except on home', () => {
+  it('the row glyph shows the blue dot while something waits, except on the quick workspace', () => {
     const { rerender } = render(<Sidebar {...defaultProps} route={{ name: 'settings' }} waiting={false} />);
-    expect(screen.queryByTestId('sidebar-workbench-dot')).toBeNull();
+    expect(screen.queryByTestId('sidebar-quick-workspace-dot')).toBeNull();
     rerender(<Sidebar {...defaultProps} route={{ name: 'settings' }} waiting />);
-    expect(screen.getByTestId('sidebar-workbench-dot').className).toContain('bg-accent');
+    expect(screen.getByTestId('sidebar-quick-workspace-dot').className).toContain('bg-accent');
     rerender(<Sidebar {...defaultProps} route={{ name: 'list' }} waiting />);
-    expect(screen.queryByTestId('sidebar-workbench-dot')).toBeNull();
+    expect(screen.queryByTestId('sidebar-quick-workspace-dot')).toBeNull();
   });
 
-  it('pins the is_scratch project at the top of the Projects list, above the rest', () => {
+  it('does not list the is_scratch project in the Project workspace list', () => {
     const { container } = render(
       <Sidebar {...defaultProps} projects={[mockProject, scratchProject]} />,
     );
-    // Quick Tasks renders exactly once (pinned, not duplicated).
-    expect(screen.getAllByText('No project')).toHaveLength(1);
-
-    // It now lives inside the Projects zone (<nav>) rather than the Workspace
-    // block above it, and sorts first even though the prop order puts it last.
     const nav = container.querySelector('nav') as HTMLElement;
-    expect(within(nav).getByText('No project')).toBeInTheDocument();
+    expect(within(nav).queryByText('No project')).toBeNull();
     expect(within(nav).getByText('Test Project')).toBeInTheDocument();
-
-    const rows = within(nav).getAllByRole('button');
-    expect(rows[0]).toHaveTextContent('No project');
-
-    // Pinning changes placement only — it still routes like any project row.
-    fireEvent.click(screen.getByText('No project'));
-    expect(defaultProps.onSelectProject).toHaveBeenCalledWith('scratch-1');
-  });
-
-  it('drops the pinned hairline when there are no regular projects', () => {
-    const { rerender } = render(
-      <Sidebar {...defaultProps} projects={[scratchProject]} />,
-    );
-    expect(screen.getByTestId('pinned-projects').className).not.toMatch(/border-b/);
-
-    rerender(<Sidebar {...defaultProps} projects={[scratchProject, mockProject]} />);
-    expect(screen.getByTestId('pinned-projects').className).toMatch(/border-b/);
+    expect(within(nav).getAllByRole('button')).toHaveLength(1);
   });
 
   it('the Projects count reflects non-scratch projects only', () => {
     render(<Sidebar {...defaultProps} projects={[scratchProject, mockProject]} />);
     // Two projects total, one scratch → Projects header count is 1.
-    const header = screen.getByText('Projects').parentElement as HTMLElement;
+    const header = screen.getByText('Project workspace').parentElement as HTMLElement;
     expect(within(header).getByText('1')).toBeInTheDocument();
   });
 });
@@ -239,7 +235,7 @@ describe('Sidebar — manual project order (spec 056)', () => {
     expect(handle).not.toHaveAttribute('tabindex');
     expect(handle).toHaveAttribute('aria-hidden', 'true');
     // One focusable row per project, exactly as before the handles existed.
-    expect(navRowNames(container)).toEqual(['No project', 'Alpha', 'Beta']);
+    expect(navRowNames(container)).toEqual(['Alpha', 'Beta']);
   });
 });
 
@@ -254,9 +250,9 @@ describe('Sidebar — the brand row is plain again (2026-11-04)', () => {
     expect(onSelectHome).not.toHaveBeenCalled();
   });
 
-  it('there is exactly one way home in the list: the Workbench row', () => {
+  it('there is exactly one way home in the list: the Quick workspace row', () => {
     render(<Sidebar {...defaultProps} />);
-    expect(screen.getAllByRole('button', { name: /^Workbench/ })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Quick workspace/ })).toHaveLength(1);
     expect(screen.queryByTestId('workbench-badge-count')).toBeNull();
     expect(apiMock).not.toHaveBeenCalledWith('/api/v2/workbench');
   });
@@ -446,28 +442,23 @@ describe('Sidebar — the collapse chevron', () => {
   });
 });
 
-// 2026-11-29: on desktop the scratch project is no row; its sessions show
-// under 工作台, which reads as current while one of them is open.
-describe('Sidebar — sessions with no project (hideScratch)', () => {
+// The Quick Tasks project is the 快速工作区 row itself, on every device; it is
+// never also a project row in the list.
+describe('Sidebar — Quick Tasks is the quick workspace row', () => {
   const scratch: Project = { ...mockProject, project_id: 'scratch-1', name: 'Quick Tasks', is_scratch: true };
 
-  it('shows no row for the scratch project', () => {
-    render(<Sidebar {...defaultProps} projects={[scratch, mockProject]} hideScratch />);
+  it('shows no project row for it', () => {
+    render(<Sidebar {...defaultProps} projects={[scratch, mockProject]} />);
     expect(screen.queryByText('No project')).toBeNull();
     expect(screen.queryByTestId('pinned-projects')).toBeNull();
     expect(screen.getByText(mockProject.name)).toBeInTheDocument();
   });
 
-  it('工作台 is current while a session with no project is open', () => {
+  it('the quick workspace row is current while one of its sessions is open', () => {
     render(
-      <Sidebar {...defaultProps} projects={[scratch, mockProject]} hideScratch
+      <Sidebar {...defaultProps} projects={[scratch, mockProject]}
         route={{ name: 'project', projectId: 'scratch-1', sessionId: 's1' }} />,
     );
-    expect(screen.getByTestId('sidebar-workbench')).toHaveAttribute('aria-current', 'page');
-  });
-
-  it('the phone (no hideScratch) keeps the pinned row', () => {
-    render(<Sidebar {...defaultProps} projects={[scratch, mockProject]} />);
-    expect(screen.getByTestId('pinned-projects')).toHaveTextContent('No project');
+    expect(screen.getByTestId('sidebar-quick-workspace')).toHaveAttribute('aria-current', 'page');
   });
 });

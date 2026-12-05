@@ -1,10 +1,10 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * Spec 065 — an agent's mark at 13 px, the 154 rule: logo, not name. The name
- * is only the tooltip and the accessible label. Orbital's own mark is an app
+ * is only the tooltip and the accessible label. keeper's own mark is an app
  * icon (a white tile, glyph inset ~16%); every other mark gets the same 13 px
  * tile and inset in both themes, so all marks read as one size and black marks
  * stay visible on dark (the tile disappears on a white surface).
@@ -18,7 +18,7 @@ export function AgentLogo({ slug, title }: { slug: string; title?: string }) {
   const [failed, setFailed] = useState(false);
   const icon = getAgentIcon(slug);
   const name = title ?? agentName(slug);
-  const orbital = slug === 'orbital';
+  const keeper = slug === 'keeper';
   if (!icon.src || failed) {
     return (
       <span
@@ -40,7 +40,7 @@ export function AgentLogo({ slug, title }: { slug: string; title?: string }) {
       title={name}
       data-agent={slug}
       className={`inline-flex h-[13px] w-[13px] shrink-0 overflow-hidden rounded-[3px] ${
-        orbital ? '' : 'bg-logo-tile p-[2px]'
+        keeper ? '' : 'bg-logo-tile p-[2px]'
       }`}
     >
       <img

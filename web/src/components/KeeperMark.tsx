@@ -1,13 +1,13 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * OrbitalMark — the logo as inline SVG, for places that need it as a scalable
+ * KeeperMark — the logo as inline SVG, for places that need it as a scalable
  * part of a composition rather than as an <img> of the app icon.
  *
  * The geometry is copied VERBATIM from the locked master
- * (`assets/logo/orbital-logo.svg`, produced by `scripts/gen-logo-assets.py`):
+ * (`assets/logo/keeper-logo.svg`, produced by `scripts/gen-logo-assets.py`):
  * a 512 canvas with the orange disc at its centre, a quarter-arc stem, the
  * quarter-disc navy leaf and the capped red bud. It is a fixed construction —
  * do not nudge, restyle or approximate it here. If the logo changes, it
@@ -21,7 +21,7 @@
  * `keepColours` opts out of that for a mark set on its own light tile (the
  * empty-chat mark on Graphite, app-icon style), where the originals read.
  */
-export default function OrbitalMark({
+export default function KeeperMark({
   className,
   keepColours = false,
 }: {

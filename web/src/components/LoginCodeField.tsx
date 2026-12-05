@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,7 +11,7 @@
  * declared prompt appears; this field shows for that job and posts the value
  * to `.../login-jobs/{job_id}/input`, which writes it to the CLI. The job
  * then ends like any login (`login.complete` / `login.failed`), which hides
- * the field. Orbital never opens the sign-in URL itself: a second tab's code
+ * the field. keeper never opens the sign-in URL itself: a second tab's code
  * fails the CLI's PKCE check.
  *
  * Shared by the Settings agent card and the onboarding agents step, so both

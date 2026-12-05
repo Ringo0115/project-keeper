@@ -7,7 +7,7 @@ endpoint, a protocol, and the models worth suggesting first. Any compatible
 service works through ``custom``; adding a brand here buys pre-filled fields,
 nothing more.
 
-GPL-3.0 note: Orbital's catalog is a reference for shape only. These entries
+GPL-3.0 note: keeper's catalog is a reference for shape only. These entries
 and their copy are keeper's own.
 """
 

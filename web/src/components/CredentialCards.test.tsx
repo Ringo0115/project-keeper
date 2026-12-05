@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -335,7 +335,7 @@ describe('CredentialCards — row actions', () => {
     renderList();
     fireEvent.click(await screen.findByTestId('card-delete-card_default'));
     expect(confirmSpy.mock.calls.at(-1)![0]).toBe(
-      'Delete "OpenCode Go · deepseek-v4-flash"? It\'s your only provider: Orbital\'s agent stops working, your other agents still do.',
+      'Delete "OpenCode Go · deepseek-v4-flash"? It\'s your only provider: keeper\'s agent stops working, your other agents still do.',
     );
     await waitFor(() => expect(screen.queryByTestId('card-row-card_default')).toBeNull());
     expect(screen.queryByTestId('card-error-card_default')).toBeNull();

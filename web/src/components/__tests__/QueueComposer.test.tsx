@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -317,7 +317,7 @@ describe('QueueComposer — agent picker', () => {
     expect(screen.queryByTestId('queue-composer-agent')).toBeNull();
   });
 
-  it('defaults to Orbital, so an untouched composer queues an unassigned item', async () => {
+  it('defaults to keeper, so an untouched composer queues an unassigned item', async () => {
     const onSubmit = submitSpy();
     render(<QueueComposer projectId="p1" onSubmit={onSubmit} agents={AGENTS} />);
 
@@ -351,7 +351,7 @@ describe('QueueComposer — agent picker', () => {
     expect(menu.className).not.toContain('top-full');
   });
 
-  it('submits the chosen worker and resets to Orbital afterwards', async () => {
+  it('submits the chosen worker and resets to keeper afterwards', async () => {
     const user = userEvent.setup();
     const onSubmit = submitSpy();
     render(<QueueComposer projectId="p1" onSubmit={onSubmit} agents={AGENTS} />);
@@ -368,7 +368,7 @@ describe('QueueComposer — agent picker', () => {
     await waitFor(() => expect(onSubmit).toHaveBeenCalled());
     expect(onSubmit.mock.calls[0][1]).toMatchObject({ agent: 'codex' });
 
-    // Per item, never sticky — the next item starts back at Orbital, the same
+    // Per item, never sticky — the next item starts back at keeper, the same
     // way Pin-to-top and Review reset.
     fireEvent.change(screen.getByTestId('queue-composer-input'), {
       target: { value: 'task two' },

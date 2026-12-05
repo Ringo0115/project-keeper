@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -112,7 +112,7 @@ export default function AutomationForm({ trigger, onSubmit, onCancel, agents = [
       type,
       task: task.trim(),
       // Always sent, null included: on edit an omitted field would leave a
-      // previously chosen worker in place, making "back to Orbital" impossible
+      // previously chosen worker in place, making "back to keeper" impossible
       // to express (the PATCH route reads presence, not nullness).
       agent,
     };
@@ -271,7 +271,7 @@ export default function AutomationForm({ trigger, onSubmit, onCancel, agents = [
             <span className="text-caption text-secondary">
               {agent
                 ? (agents.find((a) => a.slug === agent)?.name ?? agent)
-                : t('pinAgent.orbital')}
+                : t('pinAgent.keeper')}
             </span>
           </div>
         </div>

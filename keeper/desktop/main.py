@@ -1,4 +1,4 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -949,7 +949,7 @@ def dropped_file_entries(event) -> list[dict]:
 
 
 # The SPA listens for this event to turn a drop into path attachments.
-NATIVE_DROP_EVENT = "orbital:native-drop"
+NATIVE_DROP_EVENT = "keeper:native-drop"
 
 
 def native_drop_js(entries: list[dict]) -> str:
@@ -979,7 +979,7 @@ def install_native_drop(window) -> None:
     Python drop listener registered, pywebview records the pasteboard's file
     URLs natively and puts each file's real path on the serialized drop event
     (``pywebviewFullPath``); this handler hands those paths to the SPA.
-    ``__orbitalNativeDrop`` tells the SPA to wait for them; a file that comes
+    ``__keeperNativeDrop`` tells the SPA to wait for them; a file that comes
     back without a path is uploaded as before.
 
     Runs on every ``loaded``: a reload drops the page's JS listener. After
@@ -1000,7 +1000,7 @@ def install_native_drop(window) -> None:
 
     try:
         window.dom.document.events.drop += DOMEventHandler(_on_drop, False, False)
-        window.evaluate_js("window.__orbitalNativeDrop = true")
+        window.evaluate_js("window.__keeperNativeDrop = true")
     except Exception:
         # Older pywebview / no DOM API: drops keep uploading.
         pass
@@ -1047,7 +1047,7 @@ def webview_storage_kwargs(data_dir: str) -> dict:
 
     pywebview defaults to private mode, whose WebView2 profile is a fresh
     temporary folder each launch, so localStorage did not survive a restart:
-    the language choice (``orbital.locale``) and the first-journey tour state
+    the language choice (``keeper.locale``) and the first-journey tour state
     were forgotten every time. Persisted under the app's data dir instead.
     """
     return {"private_mode": False,

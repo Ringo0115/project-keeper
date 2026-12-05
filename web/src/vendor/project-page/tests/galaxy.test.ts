@@ -22,7 +22,7 @@ const art = (rel: string, agents: Record<string, number>, at = '2026-11-20T00:00
   lineage: Object.keys(agents).length ? [{ session, agents, at, edits: Object.values(agents).reduce((a, b) => a + b, 0), created: true }] : [],
 });
 const mem = (key: PageMemoryFile['key'], n: number): PageMemoryFile => ({
-  key, path: `orbital/${key.toUpperCase()}.md`, exists: true, tokens: 10, loads: 10, budget: null, budget_tokens: null, over_soft: false,
+  key, path: `keeper/${key.toUpperCase()}.md`, exists: true, tokens: 10, loads: 10, budget: null, budget_tokens: null, over_soft: false,
   count: key === 'goals' ? null : n,
   entries: key === 'goals' ? [] : Array.from({ length: n }, (_, i) => ({ id: `${key}${i}`, text: `${key} entry ${i}`, section: null, created: '2026-11-01', touched: null, by: i % 2 ? 'codex' : null, edited: null, pinned: false, tokens: 3 })),
 });
@@ -135,7 +135,7 @@ test('galaxy clicks: choose a folder, then open its files; loose files, memory a
   eq(pick(act({ kind: 'star', f, pi: 0 }, none, M, true)), { chosen: 'site', keep: -1, open: null }, 'first click chooses the folder');
   eq(act({ kind: 'star', f, pi: 0 }, { chosen: site, keep: -1 }, M, true).open, { kind: 'file', path: f.path }, 'then a star in it opens');
   eq(pick(act({ kind: 'star', f: top, pi: 0 }, { chosen: site, keep: -1 }, M, true)), { chosen: null, keep: -1, open: { kind: 'file', path: 'README.md' } }, 'a loose file opens');
-  eq(act({ kind: 'mem', key: 'decisions', ent: 2 }, none, M, true).open, { kind: 'memory', path: 'orbital/DECISIONS.md', key: 'decisions', entry: 2 });
+  eq(act({ kind: 'mem', key: 'decisions', ent: 2 }, none, M, true).open, { kind: 'memory', path: 'keeper/DECISIONS.md', key: 'decisions', entry: 2 });
   const j = M.sessions.findIndex((s) => s.id === 's3');
   eq(act({ kind: 'sess', j, pi: 0 }, none, M, true).open, { kind: 'session', id: 's3' });
   eq(pick(act({ kind: 'sess', j, pi: 0 }, { chosen: site, keep: -1 }, M, false)), { chosen: 'site', keep: -1, open: null }, 'no host callback: only pointed at');

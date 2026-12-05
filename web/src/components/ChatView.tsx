@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -10,7 +10,7 @@ import {
 import ExamplePrompt from './ExamplePrompt';
 import LeftOffCards from './LeftOffCards';
 import PrivateNotesCard from './PrivateNotesCard';
-import OrbitalMark from './OrbitalMark';
+import KeeperMark from './KeeperMark';
 import { api, apiWithTotal, ApiError } from '../config';
 import { useWebSocket } from '../hooks/useWebSocket';
 import { useAgent, type InjectResult } from '../hooks/useAgent';
@@ -191,7 +191,7 @@ function getLiveRunningCapsule(
   owner?: string,
 ): { idx: number; capsule: AgentRunItem } | null {
   // Spec 195: dispatch cards opened at the tail do not end the running
-  // capsule before them. Orbital's sends land in its capsule first and their
+  // capsule before them. keeper's sends land in its capsule first and their
   // cards follow it, as a reload draws them (the capsule, then each marker's
   // card) even when a card opened between two of its tool rows.
   let k = items.length - 1;
@@ -1314,7 +1314,7 @@ function isPersistedHumanInput(
   if (item.isHistorical) return false;
   if (optimistic.has(item.timestamp)) return false;
   if (QUEUE_ITEM_RE.test(item.content)) return false;
-  // Spec 188: a routed task's framing is Orbital's, not the user's words.
+  // Spec 188: a routed task's framing is keeper's, not the user's words.
   if (parseSourceTask(stripTurnNote(item.content)) !== null) return false;
   return parseTriggerHeader(item.content).trigger === null;
 }
@@ -1501,7 +1501,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const recordedPin = viewedEntry?.pinned_target;
   // Keyless onboarding (contract §2/§3): a session with no pin record starts
   // on the project's effective pin — its sticky choice, or with no key the
-  // first available worker. An older daemon sends neither (→ Orbital).
+  // first available worker. An older daemon sends neither (→ keeper).
   const projectPin = project.effective_pinned_target ?? null;
   const managerReady = project.manager_ready !== false;
   const pinnedTarget =
@@ -1537,7 +1537,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     ? (agents.find((a) => a.slug === pinnedTarget)?.name ?? pinnedTarget)
     : null;
   // Spec 149 → layout 2b: the composer's model picker — the target worker's
-  // model + thinking (this conversation), or Orbital's credential card (this
+  // model + thinking (this conversation), or keeper's credential card (this
   // project — the same PUT Project Settings makes). Read once on mount (the
   // label is always on screen) and again whenever the picker opens.
   const convModels = useConversationModels(projectId, sessionId);
@@ -1597,7 +1597,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const [showThinking, setShowThinking] = useState(false);
   // Spec 132: the `/` skill picker (shared with the Workbench composer, see
   // SlashMenu.tsx). Spec 166: with a worker pinned the list also holds that
-  // worker's own commands, so it is read per pin; null = Orbital. Spec 137:
+  // worker's own commands, so it is read per pin; null = keeper. Spec 137:
   // the built-in `/automate` sits in the same flat list, not offered keyless
   // (no manager to run it); typed text still goes to the pin verbatim.
   const managerMissing = project?.manager_ready === false;
@@ -1888,7 +1888,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, [onOpenWorker]);
   // Spec 197: only the pinned agent's latest usage-limit row carries the
   // switch button. Batch 1124: a later limit row of another agent (an
-  // Orbital dispatch still running when the user pinned, spec 195) must not
+  // keeper dispatch still running when the user pinned, spec 195) must not
   // take it away, so the search is for the pinned agent's rows only.
   const lastLimitIndex = useMemo(() => {
     if (!pinnedTarget) return -1;
@@ -3543,7 +3543,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       });
 
       if (document.hidden && 'Notification' in window && Notification.permission === 'granted') {
-        new Notification(`Orbital: ${project.name} needs your approval`, {
+        new Notification(`keeper: ${project.name} needs your approval`, {
           body: e.what,
         });
       } else if (
@@ -3650,7 +3650,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       refreshRawMessages();
     }
 
-    // Spec 195: Orbital (or the pinned worker) sent a worker a task — its
+    // Spec 195: keeper (or the pinned worker) sent a worker a task — its
     // card opens now, titled with the brief. The user's own pinned send
     // stays inline (a card an early event opened for it is unwrapped).
     function handleSubAgentDispatched(event: WebSocketEvent) {
@@ -4492,7 +4492,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       landingHandoffRef.current = sendSessionId;
       // The agent control keeps the agent it just sent to: the session has
       // no pin record yet, and the project's effective pin can differ (a
-      // worker not signed in reads as Orbital there).
+      // worker not signed in reads as keeper there).
       setLocalPin({ sessionId: sendSessionId, slug: pinnedTarget });
       onLandingSent?.(sendSessionId, skill ? '' : text);
     }
@@ -4635,7 +4635,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         persistPin(sid, target);
       }
       // Spec 195: the pinned message waits behind the worker's current task
-      // (Orbital's, a worker's, or the user's own earlier one). Held (its chat
+      // (keeper's, a worker's, or the user's own earlier one). Held (its chat
       // row not written yet): a queue-block row, no bubble. Not held (a send
       // that raced the worker's start): a bubble with the clock, as before.
       if (
@@ -5011,7 +5011,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   (the same logo MessageAvatar gives its replies). On Graphite
                   it sits on a light tile like the app icon, in its own colours. */}
               <div className="flex h-14 w-14 items-center justify-center dark:rounded-[14px] dark:bg-logo-tile">
-                <OrbitalMark keepColours className="h-14 w-14 opacity-90 dark:h-12 dark:w-12 dark:opacity-100" />
+                <KeeperMark keepColours className="h-14 w-14 opacity-90 dark:h-12 dark:w-12 dark:opacity-100" />
               </div>
               <p className="mt-3 text-body text-secondary">{t('chat.empty')}</p>
               {/* Example prompts for a project's empty chat — what to ask is
@@ -5588,7 +5588,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
         {subAgentLoadingTarget && (
           // The worker's own row while it starts: its mark and display name
-          // (2026-12-02; it showed Orbital's mark over the slug).
+          // (2026-12-02; it showed keeper's mark over the slug).
           <div className="flex gap-[10px]" data-testid="worker-typing">
             <MessageAvatar variant="agent" agentHandle={subAgentLoadingTarget} />
             <div className="flex-1 min-w-0">
@@ -5796,7 +5796,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 <Plus size={18} />
               </button>
             )}
-            {/* Spec 074 — the pin: who this chat talks to, Orbital first and
+            {/* Spec 074 — the pin: who this chat talks to, keeper first and
                 at rest. Renders nothing when no sub-agents are installed
                 (PinTargetSelect returns null). A PATCH failure keeps the
                 optimistic localPin; handleSend re-persists after the first
@@ -5809,7 +5809,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               onChange={handlePinChange}
             />}
             {/* The pinned worker's week (2026-11-30): renders nothing for
-                Orbital or without a current weekly reading. */}
+                keeper or without a current weekly reading. */}
             {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} />}
             {/* The permission selector speaks for the built-in agent only; a
                 pinned worker keeps its own permission system, so it steps aside. */}

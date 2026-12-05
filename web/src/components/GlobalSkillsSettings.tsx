@@ -1,15 +1,15 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Global Settings → Skills: one list of every skill Orbital offers in all
- * projects — Orbital's own global skills, then the ones already in the
+ * Global Settings → Skills: one list of every skill keeper offers in all
+ * projects — keeper's own global skills, then the ones already in the
  * user's home folders (~/.agents/skills, ~/.claude/skills, ~/.codex/skills),
  * in the daemon's precedence order. Each row shows where it comes from by a
- * mark (Orbital, Claude Code, Codex, or a folder for the shared ~/.agents),
- * its folder on hover, and an on/off switch. Only Orbital's own rows can be
- * deleted; Orbital never deletes from the home folders.
+ * mark (keeper, Claude Code, Codex, or a folder for the shared ~/.agents),
+ * its folder on hover, and an on/off switch. Only keeper's own rows can be
+ * deleted; keeper never deletes from the home folders.
  *
  * Data (skills contract v3): GET /api/v2/skills (four groups), POST
  * /api/v2/skills (multipart add), DELETE /api/v2/skills/{dir_name}, PUT
@@ -39,7 +39,7 @@ export function skillId(s: GlobalSkill): string {
 }
 
 const AGENT_OF: Partial<Record<GlobalSkill['source'], string>> = {
-  global: 'orbital',
+  global: 'keeper',
   claude: 'claude-code',
   codex: 'codex',
 };
@@ -53,7 +53,7 @@ export function skillOwners(skill: GlobalSkill): string[] {
   return Array.from(new Set(slugs));
 }
 
-/** Where a skill comes from, as a mark: the owning agents' logos (Orbital
+/** Where a skill comes from, as a mark: the owning agents' logos (keeper
  *  for its own), or a folder glyph when no agent owns it (~/.agents). */
 function SourceMark({ skill }: { skill: GlobalSkill }) {
   const owners = skillOwners(skill);

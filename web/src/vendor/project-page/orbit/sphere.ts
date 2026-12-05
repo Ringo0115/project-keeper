@@ -11,7 +11,7 @@
 /** Each agent's paint (a variable on the page) and, where it has one, its opacity variable. */
 const PAINT: Record<string, { paint: string; alpha?: string }> = {
   'claude-code': { paint: '--pp-o-cc' }, codex: { paint: '--pp-o-cx', alpha: '--pp-o-cx-a' }, cursor: { paint: '--pp-o-cu' },
-  'kimi-code': { paint: '--pp-o-ki' }, 'minimax-code': { paint: '--pp-o-mm' }, orbital: { paint: '--pp-o-or' }, pi: { paint: '--pp-o-pi' },
+  'kimi-code': { paint: '--pp-o-ki' }, 'minimax-code': { paint: '--pp-o-mm' }, keeper: { paint: '--pp-o-or' }, pi: { paint: '--pp-o-pi' },
 };
 
 export interface OrbitProject {

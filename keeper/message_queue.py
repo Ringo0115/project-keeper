@@ -8,7 +8,7 @@ pi 的队列支持 ``"all"`` / ``"one-at-a-time"`` 两种排空模式；keeper �
 steering 与 follow-up 固定为一次一条（one-at-a-time），因此这里只保留
 该分支，裁剪明细见 ``docs/S2/s21_port_map.md``。
 
-队列的读写都发生在同一个 asyncio 事件循环内，因此不加锁（参照 Orbital
+队列的读写都发生在同一个 asyncio 事件循环内，因此不加锁（参照 keeper
 ``agent_os/agent/session.py`` 的队列实现）。
 """
 

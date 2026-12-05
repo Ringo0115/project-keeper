@@ -18,6 +18,21 @@ _httptools_datas, _httptools_binaries, _httptools_hiddenimports = collect_all('h
 # google-genai ships namespace packages and lazily imported modules; collect_all
 # keeps them in the frozen build (the Gemini protocol client depends on it).
 _genai_datas, _genai_binaries, _genai_hiddenimports = collect_all('google.genai')
+# collect_all also drags in google.genai.tests, whose tokenizer tests import
+# HuggingFace `transformers` (and fail the build when its optional `filelock`
+# dependency is absent). keeper never runs these tests from the frozen app.
+_genai_datas = [
+    (src, dest) for src, dest in _genai_datas
+    if 'google/genai/tests' not in dest.replace('\\', '/')
+]
+_genai_binaries = [
+    (src, dest) for src, dest in _genai_binaries
+    if 'google/genai/tests' not in dest.replace('\\', '/')
+]
+_genai_hiddenimports = [
+    name for name in _genai_hiddenimports
+    if not name.startswith('google.genai.tests')
+]
 
 a = Analysis(
     [os.path.join(project_root, 'keeper', 'desktop', 'main.py')],
@@ -46,7 +61,13 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['tkinter', 'matplotlib', 'scipy', 'IPython'],
+    excludes=[
+        'tkinter', 'matplotlib', 'scipy', 'IPython',
+        # Never used by keeper; present here only through google-genai's test
+        # tree or an unrelated site-packages install. Excluding them keeps the
+        # PyInstaller transformers hook (and its optional filelock dep) out.
+        'transformers', 'sentence_transformers',
+    ],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

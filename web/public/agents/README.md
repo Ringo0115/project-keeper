@@ -44,11 +44,11 @@ no `onload`/`javascript:` attributes, and is under 50 KB.
 ## Trademark note
 
 These are third-party trademarks used nominatively to identify which vendor's
-agent a chat row belongs to. They are not Orbital marks and imply no endorsement.
+agent a chat row belongs to. They are not keeper marks and imply no endorsement.
 If a vendor's brand guidelines require removal, delete the file — the monogram
 fallback in `agentIcons.ts` takes over automatically with no code change.
 
-Orbital's own management agent does not use this directory; it reuses the app
+keeper's own management agent does not use this directory; it reuses the app
 icon at `/icon-192.png`.
 
 ## Upstream licence (reproduced per the MIT notice requirement)

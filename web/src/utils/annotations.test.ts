@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -30,7 +30,7 @@ const browserAnn: Annotation = {
 const imageAnn: Annotation = {
   n: 2,
   kind: 'image',
-  path: 'orbital/output/screenshots/12.png',
+  path: 'keeper/output/screenshots/12.png',
   box: { x: 4, y: 5, w: 6, h: 7 },
   note: 'this button',
   imageDataUrl: 'data:image/png;base64,BBBB',
@@ -71,7 +71,7 @@ describe('formatQuotes', () => {
     expect(formatQuotes([imageAnn])).toBe(
       [
         QUOTES_HEADING,
-        '[2] orbital/output/screenshots/12.png · box 4,5 6×7 — see attached annotation-2.png',
+        '[2] keeper/output/screenshots/12.png · box 4,5 6×7 — see attached annotation-2.png',
         '    note: this button',
       ].join('\n'),
     );

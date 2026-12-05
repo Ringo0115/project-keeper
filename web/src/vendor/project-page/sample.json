@@ -14,7 +14,7 @@
   },
   "project": {
     "id": "proj_e6be000e5d9a",
-    "name": "Orbital 官网改版",
+    "name": "keeper 官网改版",
     "workspace": "/Users/someone/work/site",
     "path": "~/work/site",
     "exists": true
@@ -61,7 +61,7 @@
     "files": [
       {
         "key": "decisions",
-        "path": "orbital/DECISIONS.md",
+        "path": "keeper/DECISIONS.md",
         "exists": true,
         "tokens": 120,
         "loads": 110,

@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -173,7 +173,7 @@ export interface Author {
 
 export function agentName(slug: string): string {
   const known: Record<string, string> = {
-    orbital: 'Orbital',
+    keeper: 'keeper',
     'claude-code': 'Claude Code',
     claude: 'Claude Code',
     codex: 'Codex',
@@ -202,16 +202,16 @@ export function authorOf(v: HistoryVersion, tr: Tr): Author {
       return { agents: [], you: false, label: tr('history.closed'), either: null };
     case 'baseline':
       return { agents: [], you: false, label: '', either: null };
-    case 'orbital':
-      return { agents: ['orbital'], you: false, label: 'Orbital', either: null };
+    case 'keeper':
+      return { agents: ['keeper'], you: false, label: 'keeper', either: null };
     default: {
       if (sessions.length === 0) {
         return { agents: [], you: false, label: tr('history.outside'), either: null };
       }
-      const agents = [...new Set(sessions.flatMap((s) => (s.agents.length ? s.agents : ['orbital'])))];
+      const agents = [...new Set(sessions.flatMap((s) => (s.agents.length ? s.agents : ['keeper'])))];
       const names = sessions.map((s) => s.name || '').filter(Boolean);
       if (v.ambiguous || sessions.length > 1) {
-        const [x, y] = sessions.map((s) => s.name || agentName(s.agents[0] ?? 'orbital'));
+        const [x, y] = sessions.map((s) => s.name || agentName(s.agents[0] ?? 'keeper'));
         return {
           agents,
           you: false,
@@ -228,7 +228,7 @@ export function authorOf(v: HistoryVersion, tr: Tr): Author {
 
 /** CSS custom properties per slug; the view's container sets the dark values. */
 const KNOWN_PALETTE: Record<string, string> = {
-  orbital: 'var(--hist-c-orbital)',
+  keeper: 'var(--hist-c-keeper)',
   'claude-code': 'var(--hist-c-claude-code)',
   claude: 'var(--hist-c-claude-code)',
   codex: 'var(--hist-c-codex)',
@@ -250,7 +250,7 @@ export function agentColor(slug: string): string {
 export function editorColor(editor: HistoryEditor | null | undefined): string {
   if (!editor || editor.neutral || editor.ambiguous || editor.agents.length === 0) return NEUTRAL_TINT;
   // A manager and its worker in one session: the worker did the writing.
-  const writer = editor.agents.find((a) => a !== 'orbital') ?? editor.agents[0];
+  const writer = editor.agents.find((a) => a !== 'keeper') ?? editor.agents[0];
   return agentColor(writer);
 }
 
@@ -259,7 +259,7 @@ export function legendAgents(editors: HistoryEditor[]): string[] {
   const out: string[] = [];
   for (const e of editors) {
     if (e.neutral || e.ambiguous || e.agents.length === 0) continue;
-    const writer = e.agents.find((a) => a !== 'orbital') ?? e.agents[0];
+    const writer = e.agents.find((a) => a !== 'keeper') ?? e.agents[0];
     if (!out.includes(writer)) out.push(writer);
   }
   return out;
@@ -270,7 +270,7 @@ export function legendAgents(editors: HistoryEditor[]): string[] {
  * container: 18 % / 15 % in light, 26 % / 22 % in dark (design file).
  */
 export const PALETTE_VARS =
-  '[--hist-c-orbital:#539AF8] [--hist-c-claude-code:#E07B39] [--hist-c-codex:#12A386] [--hist-c-pi:#8B5CF6] [--hist-c-you:#8A8A94] [--hist-ins:18%] [--hist-del:15%] ' +
+  '[--hist-c-keeper:#539AF8] [--hist-c-claude-code:#E07B39] [--hist-c-codex:#12A386] [--hist-c-pi:#8B5CF6] [--hist-c-you:#8A8A94] [--hist-ins:18%] [--hist-del:15%] ' +
   'dark:[--hist-c-claude-code:#F0915A] dark:[--hist-c-codex:#2CC4A4] dark:[--hist-c-pi:#A78BFA] dark:[--hist-ins:26%] dark:[--hist-del:22%]';
 
 /** Inline style of a changed line: insertions tinted, deletions tinted + struck. */
@@ -319,15 +319,15 @@ export function defaultChecked(file: TurnFile): boolean {
 
 /**
  * The four Layer-1 memory files (D11). The memory record writes them as
- * Orbital's own bookkeeping, so they never count as "what the agent did to my
+ * keeper's own bookkeeping, so they never count as "what the agent did to my
  * files": not in the changed-files line, and in the undo sheet listed last,
  * unchecked, under 记忆, so undoing a turn never silently rewinds memory.
  */
 const MEMORY_FILES = new Set([
-  'orbital/PROJECT_STATE.md',
-  'orbital/DECISIONS.md',
-  'orbital/LESSONS.md',
-  'orbital/INDEX.md',
+  'keeper/PROJECT_STATE.md',
+  'keeper/DECISIONS.md',
+  'keeper/LESSONS.md',
+  'keeper/INDEX.md',
 ]);
 
 export function isMemoryFile(path: string): boolean {

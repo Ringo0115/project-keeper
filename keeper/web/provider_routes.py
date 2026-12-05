@@ -42,7 +42,7 @@ async def _json_body(request: Request) -> dict:
 
 
 def _classify(exc: Exception) -> tuple[int | None, str, str]:
-    """Map a provider failure to Orbital's CredentialCardError codes."""
+    """Map a provider failure to keeper's CredentialCardError codes."""
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         return None, "provider_unreachable", "Request timed out"
     status = getattr(exc, "status_code", None)

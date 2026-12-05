@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -459,20 +459,20 @@ describe('Workbench — send', () => {
     const input = screen.getByTestId('wb-composer-input');
     fireEvent.change(input, { target: { value: 'Write the weekly report' } });
     fireEvent.click(screen.getByTestId('wb-composer-send'));
-    // The pending card shows at once; while Orbital picks, the project's
+    // The pending card shows at once; while keeper picks, the project's
     // place reads 自动 (spec 180) and there is no 正在开始… yet.
     const pending = cardWith('Write the weekly report');
     expect(within(pending).getByTestId('wb-card-project')).toHaveTextContent('Auto');
     expect(pending).not.toHaveTextContent('Starting…');
     await waitFor(() => expect(injected).not.toBeNull());
-    // Orbital chose the project: the session is stamped for the card's ✦.
+    // keeper chose the project: the session is stamped for the card's ✦.
     expect(injected).toMatchObject({ content: 'Write the weekly report', target: 'codex', session_id: 'new-1', pinned: true, routed_by: 'model' });
     expect(input).toHaveValue('');
     expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Auto');
     expect(localStorage.getItem(DRAFT_KEY)).toBeNull();
   });
 
-  it('a picked project and Orbital skip the route and send to the manager', async () => {
+  it('a picked project and keeper skip the route and send to the manager', async () => {
     let injected: Record<string, unknown> | null = null;
     await renderPage([], {
       'POST /api/v2/agents/proj-a/new-session': () => ({ session_id: 'new-2', pinned_target: 'codex' }),
@@ -484,7 +484,7 @@ describe('Workbench — send', () => {
     expect(within(pop).queryByText('Private')).toBeNull();
     fireEvent.click(within(pop).getByText('Marketing'));
     fireEvent.click(screen.getByTestId('wb-chip-agent'));
-    fireEvent.click(within(screen.getByTestId('wb-pop-agent')).getByText('Orbital'));
+    fireEvent.click(within(screen.getByTestId('wb-pop-agent')).getByText('keeper'));
     fireEvent.change(screen.getByTestId('wb-composer-input'), { target: { value: 'hello' } });
     fireEvent.click(screen.getByTestId('wb-composer-send'));
     await waitFor(() => expect(injected).not.toBeNull());
@@ -912,7 +912,7 @@ describe('Workbench — reading pane (2026-11-04)', () => {
 });
 
 describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)', () => {
-  const LAST_KEY = 'orbital.wbLastProject';
+  const LAST_KEY = 'keeper.wbLastProject';
   const keyless: Project[] = [
     { project_id: 'proj-q', name: 'Quick Tasks', workspace: '/ws/q', is_scratch: true, manager_ready: false } as Project,
     { project_id: 'proj-a', name: 'Marketing', workspace: '/ws/a', manager_ready: false } as Project,
@@ -928,18 +928,18 @@ describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)',
 
   it('no router agent: the project chip starts on Quick Tasks, never 自动; the headline shows as always', async () => {
     await renderWith(keyless);
-    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('No project');
+    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Quick workspace');
     expect(screen.getByTestId('workbench-greeting').textContent).toBe('What are we doing today?');
     expect(screen.getByTestId('workbench-scroller').querySelector('.wb-golden')).not.toBeNull();
   });
 
-  it('a ready Claude Code or Codex routes keyless: the chip stays on 自动, Orbital still needs the key', async () => {
+  it('a ready Claude Code or Codex routes keyless: the chip stays on 自动, keeper still needs the key', async () => {
     setAgentAvailability([{ slug: 'codex', name: 'Codex', installed: true, ready: true }]);
     try {
       await renderWith(keyless);
       expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Auto');
       fireEvent.click(screen.getByTestId('wb-chip-agent'));
-      expect(screen.getByTestId('wb-opt-orbital')).toHaveAttribute('aria-disabled', 'true');
+      expect(screen.getByTestId('wb-opt-keeper')).toHaveAttribute('aria-disabled', 'true');
     } finally {
       __resetAgentAvailability();
     }
@@ -949,7 +949,7 @@ describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)',
     setAgentAvailability([{ slug: 'claude-code', name: 'Claude Code', installed: true, ready: false }]);
     try {
       await renderWith(keyless);
-      expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('No project');
+      expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Quick workspace');
     } finally {
       __resetAgentAvailability();
     }
@@ -962,7 +962,7 @@ describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)',
     unmount();
     localStorage.setItem(LAST_KEY, 'proj-gone');
     await renderWith(keyless);
-    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('No project');
+    expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Quick workspace');
   });
 
   it('自动 stays in the picker but is not selectable: muted, no check, a note; a click opens the model settings', async () => {
@@ -979,7 +979,7 @@ describe('Workbench — keyless (no API key: Quick Tasks is not manager_ready)',
       expect(auto).toHaveTextContent('Needs an API key');
       fireEvent.click(auto);
       expect(opened).toEqual([{ section: 'llm' }]);
-      expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('No project');
+      expect(screen.getByTestId('wb-chip-project')).toHaveTextContent('Quick workspace');
     } finally {
       window.removeEventListener('open-global-settings', onOpen);
     }
@@ -1033,7 +1033,7 @@ describe('Workbench — spec 180: where a task goes, and moving it', () => {
     return cardWith(text);
   }
 
-  it('while Orbital picks: a shimmering 自动 with ✦ and a chevron, no detail, ✕ to unsend', async () => {
+  it('while keeper picks: a shimmering 自动 with ✦ and a chevron, no detail, ✕ to unsend', async () => {
     const route = deferred<unknown>();
     const card = await sendOnAuto('Draft the budget', { 'POST /api/v2/workbench/route': () => route.promise });
     expect(project(card)).toHaveTextContent('Auto');
@@ -1125,7 +1125,7 @@ describe('Workbench — spec 180: where a task goes, and moving it', () => {
     expect(cards()).toHaveLength(0);
   });
 
-  it('✦ shows on a card Orbital routed; opening it (title) clears it here and for every device', async () => {
+  it('✦ shows on a card keeper routed; opening it (title) clears it here and for every device', async () => {
     let patched: unknown = null;
     await renderPage([row({ session_id: 'r1', session_uuid: 'r1', name: 'Routed one', routed_by: 'model' })], {
       'PATCH /api/v2/agents/proj-a/sessions/r1': (init) => { patched = JSON.parse(init!.body!); return { status: 'patched' }; },

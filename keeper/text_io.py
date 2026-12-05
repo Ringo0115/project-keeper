@@ -1,4 +1,4 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,7 +13,7 @@ session. This module is the single owner of the *bytes on disk → text*
 boundary:
 
 1. Strip a UTF-8 BOM, then try strict UTF-8 on the whole file (fast path —
-   every file Orbital writes itself).
+   every file keeper writes itself).
 2. On failure decode LINE BY LINE (the failing shape is a mixed file: UTF-8
    head + ANSI tail): UTF-8 strict, then on Windows the ANSI code page from
    ``locale.getpreferredencoding(False)`` strict, else UTF-8 with

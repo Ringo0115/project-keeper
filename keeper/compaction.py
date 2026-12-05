@@ -5,7 +5,7 @@ Zechner）：``packages/coding-agent/src/core/compaction/compaction.ts`` 的
 ``findCutPoint`` / ``estimateContextTokens`` / split-turn 合并；摘要输入里
 工具结果的 2000 字符截断移植自同仓库 ``compaction/utils.ts``。
 
-失败降级（可用性检查 → 一次定向重试 → 确定性摘要）只借 Orbital
+失败降级（可用性检查 → 一次定向重试 → 确定性摘要）只借 keeper
 （GPL-3.0）的结构和规则，不复制其代码或文案。
 
 这里只放纯逻辑和摘要调用；session JSONL 的写入由 ``Session.compact`` 负责，
@@ -599,7 +599,7 @@ def salvage_critical_facts(
 def _digest(messages: list[dict[str, Any]]) -> str:
     """确定性兜底摘要：旧摘要、用户消息原文、每条工具调用一行、关键事实。
 
-    结构借用 Orbital 的 ``_digest``（旧摘要 / 用户消息 / 工具调用），文案
+    结构借用 upstream 的 ``_digest``（旧摘要 / 用户消息 / 工具调用），文案
     自己写；额外保留关键事实是 keeper 的扩展，因为 D-015 的路径和错误
     原文保证不能因为摘要器失败而静默丢失。
     """
@@ -619,7 +619,7 @@ def _digest(messages: list[dict[str, Any]]) -> str:
     ]
     if users:
         lines += ["", "User messages:"]
-        # Orbital 的规则：用户消息原文保留，保证兜底摘要不丢任务描述。
+        # keeper 的规则：用户消息原文保留，保证兜底摘要不丢任务描述。
         for message in users:
             lines.append(str(message.get("content") or ""))
 
@@ -662,7 +662,7 @@ def _summary_failure(
     content: Any,
     sections: tuple[str, ...],
 ) -> str | None:
-    """返回不可用原因；None 表示可用。规则借自 Orbital 的 usable 检查。"""
+    """返回不可用原因；None 表示可用。规则借自 keeper 的 usable 检查。"""
     if getattr(response, "finish_reason", None) == "length":
         return "响应因 token 上限被截断，摘要不完整"
     if not isinstance(content, str) or not content.strip():
@@ -700,7 +700,7 @@ async def summarize(
     is_history = kind == "history"
     sections = SUMMARY_SECTIONS if is_history else TURN_PREFIX_SECTIONS
 
-    # 新设计：keeper 要求六段，Orbital 的 plain-prose 重试会违反这个契约，
+    # 新设计：keeper 要求六段，keeper 的 plain-prose 重试会违反这个契约，
     # 所以第二次尝试是「指出失败原因 + 重申六段」，而不是换一种摘要格式。
     failure: str | None = None
     for _ in (1, 2):

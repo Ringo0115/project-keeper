@@ -1,13 +1,13 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // @vitest-environment jsdom
 
 /**
- * Global Settings → Skills (skills contract v3): one list of Orbital's own
+ * Global Settings → Skills (skills contract v3): one list of keeper's own
  * skills and the home-folder skills, each with its source mark, its folder on
- * hover and an on/off switch; delete (after one confirm) only on Orbital's
+ * hover and an on/off switch; delete (after one confirm) only on keeper's
  * own; a same-name skill that wins greys the row with a hover sign; an empty
  * list is one line + the add button.
  */
@@ -77,7 +77,7 @@ beforeEach(() => {
 });
 
 describe('GlobalSkillsSettings — listing', () => {
-  it('lists Orbital and home-folder skills in one list with source marks, folder on hover and a switch each', async () => {
+  it('lists keeper and home-folder skills in one list with source marks, folder on hover and a switch each', async () => {
     current = groups({
       global: [skill('global', 'pdf-tidy')],
       agents: [skill('agents', 'sheet-cleanup')],
@@ -99,7 +99,7 @@ describe('GlobalSkillsSettings — listing', () => {
     expect(claude.getAttribute('title')).toBe('/u/.claude/skills/frontend-design');
     expect(claude.querySelector('[data-agent="claude-code"]')).not.toBeNull();
     expect(screen.getByTestId('skill-codex-release-notes').querySelector('[data-agent="codex"]')).not.toBeNull();
-    expect(screen.getByTestId('skill-global-pdf-tidy').querySelector('[data-agent="orbital"]')).not.toBeNull();
+    expect(screen.getByTestId('skill-global-pdf-tidy').querySelector('[data-agent="keeper"]')).not.toBeNull();
     for (const id of ids) {
       expect(screen.getByTestId(`${id}-switch`).getAttribute('aria-checked')).toBe('true');
     }
@@ -107,7 +107,7 @@ describe('GlobalSkillsSettings — listing', () => {
     expect(list.textContent).not.toContain('/u/.claude');
   });
 
-  it('offers delete only on Orbital\'s own skills', async () => {
+  it('offers delete only on keeper\'s own skills', async () => {
     current = groups({ global: [skill('global', 'pdf-tidy')], claude: [skill('claude', 'frontend-design')] });
     render(<GlobalSkillsSettings />);
     expect(await screen.findByTestId('skill-global-pdf-tidy-delete')).toBeInTheDocument();
@@ -149,7 +149,7 @@ describe('GlobalSkillsSettings — source marks', () => {
     expect(skillOwners(skill('agents', 'x'))).toEqual([]);
     expect(skillOwners(skill('agents', 'x', { linked_from: ['claude'] }))).toEqual(['claude-code']);
     expect(skillOwners(skill('agents', 'x', { linked_from: ['claude', 'codex'] }))).toEqual(['claude-code', 'codex']);
-    expect(skillOwners(skill('global', 'x'))).toEqual(['orbital']);
+    expect(skillOwners(skill('global', 'x'))).toEqual(['keeper']);
   });
 });
 

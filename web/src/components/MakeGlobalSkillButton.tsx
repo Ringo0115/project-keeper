@@ -1,10 +1,10 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * Project settings → Skills: the icon on a skill row that copies the skill
- * into Orbital's global skills (POST /api/v2/skills/from-project), so every
+ * into keeper's global skills (POST /api/v2/skills/from-project), so every
  * project can use it. The project copy stays where it is.
  *
  * Icon only, with the app's icon tooltip (the dark bubble the edge strip and

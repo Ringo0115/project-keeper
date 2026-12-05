@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -12,7 +12,7 @@ describe('useSession', () => {
   beforeEach(() => {
     // Clear relevant localStorage keys before each test.
     for (const key of Object.keys(localStorage)) {
-      if (key.startsWith('orbital:lastSession:')) {
+      if (key.startsWith('keeper:lastSession:')) {
         localStorage.removeItem(key);
       }
     }
@@ -36,19 +36,19 @@ describe('useSession', () => {
     });
 
     expect(result.current.activeSessionId).toBe('sess-42');
-    expect(localStorage.getItem('orbital:lastSession:proj-a')).toBe('sess-42');
+    expect(localStorage.getItem('keeper:lastSession:proj-a')).toBe('sess-42');
   });
 
   it('restores persisted session on mount', () => {
     // Pre-populate localStorage as if from a previous session.
-    localStorage.setItem('orbital:lastSession:proj-b', 'sess-restored');
+    localStorage.setItem('keeper:lastSession:proj-b', 'sess-restored');
 
     const { result } = renderHook(() => useSession('proj-b'));
     expect(result.current.activeSessionId).toBe('sess-restored');
   });
 
   it('updates localStorage when setActiveSessionId is called with a new value', () => {
-    localStorage.setItem('orbital:lastSession:proj-c', 'sess-old');
+    localStorage.setItem('keeper:lastSession:proj-c', 'sess-old');
 
     const { result } = renderHook(() => useSession('proj-c'));
     expect(result.current.activeSessionId).toBe('sess-old');
@@ -58,11 +58,11 @@ describe('useSession', () => {
     });
 
     expect(result.current.activeSessionId).toBe('sess-new');
-    expect(localStorage.getItem('orbital:lastSession:proj-c')).toBe('sess-new');
+    expect(localStorage.getItem('keeper:lastSession:proj-c')).toBe('sess-new');
   });
 
   it('removes the localStorage key when setActiveSessionId is called with null', () => {
-    localStorage.setItem('orbital:lastSession:proj-d', 'sess-to-remove');
+    localStorage.setItem('keeper:lastSession:proj-d', 'sess-to-remove');
 
     const { result } = renderHook(() => useSession('proj-d'));
 
@@ -71,12 +71,12 @@ describe('useSession', () => {
     });
 
     expect(result.current.activeSessionId).toBeNull();
-    expect(localStorage.getItem('orbital:lastSession:proj-d')).toBeNull();
+    expect(localStorage.getItem('keeper:lastSession:proj-d')).toBeNull();
   });
 
   it('loads a different stored session when projectId changes', () => {
-    localStorage.setItem('orbital:lastSession:proj-x', 'sess-x');
-    localStorage.setItem('orbital:lastSession:proj-y', 'sess-y');
+    localStorage.setItem('keeper:lastSession:proj-x', 'sess-x');
+    localStorage.setItem('keeper:lastSession:proj-y', 'sess-y');
 
     let projectId = 'proj-x';
     const { result, rerender } = renderHook(() => useSession(projectId));
@@ -99,7 +99,7 @@ describe('useSession', () => {
 
     // p2 should still be unaffected
     expect(r2.current.activeSessionId).toBeNull();
-    expect(localStorage.getItem('orbital:lastSession:proj-p1')).toBe('sess-for-p1');
-    expect(localStorage.getItem('orbital:lastSession:proj-p2')).toBeNull();
+    expect(localStorage.getItem('keeper:lastSession:proj-p1')).toBe('sess-for-p1');
+    expect(localStorage.getItem('keeper:lastSession:proj-p2')).toBeNull();
   });
 });

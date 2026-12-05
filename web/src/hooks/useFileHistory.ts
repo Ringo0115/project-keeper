@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -186,7 +186,7 @@ export function useHistoryStatus(projectId: string | undefined): HistoryStatus |
 // daemon cannot read it). Spec 065 §5.8: a project that HAD history and goes
 // unavailable keeps the glyph and says 历史不可用, so this device remembers
 // which projects it has seen with changes. Per device, additive, no backend.
-const HAD_KEY = (projectId: string) => `orbital.history.had.${projectId}`;
+const HAD_KEY = (projectId: string) => `keeper.history.had.${projectId}`;
 
 function rememberHadChanges(projectId: string) {
   try {
@@ -371,7 +371,7 @@ export function useCapsuleTurn(
   const status = useHistoryStatus(fromTs ? projectId : undefined);
   const enabled = !!fromTs && !!status?.has_changes && ended && seen;
   const data = useTurnFiles(projectId, sessionId, fromTs, toTs, enabled);
-  // Memory files are Orbital's bookkeeping, not the agent's work on the
+  // Memory files are keeper's bookkeeping, not the agent's work on the
   // user's files: a turn that only touched them keeps the capsule as it was.
   if (!enabled || !data || !data.files.some((f) => !isMemoryFile(f.path))) return null;
   return data;

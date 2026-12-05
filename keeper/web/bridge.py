@@ -1,8 +1,8 @@
-"""Translate keeper agent events into the WebSocket payloads the Orbital SPA
+"""Translate keeper agent events into the WebSocket payloads the keeper SPA
 expects.
 
 The frontend's ``WebSocketEvent`` union lives in ``web/src/types.ts``; field
-names and the event categories mirror Orbital's
+names and the event categories mirror keeper's
 ``daemon_v2/activity_translator.py`` so the copied components render keeper
 events without changes.
 """
@@ -30,7 +30,7 @@ def _preview(text: str, max_chars: int = 500, max_lines: int = 12) -> str:
 
 
 class EventBridge:
-    """One bridge per session; ``seq`` follows Orbital's stream_delta counter."""
+    """One bridge per session; ``seq`` follows keeper's stream_delta counter."""
 
     def __init__(self, project_id: str, session_id: str) -> None:
         self.project_id = project_id

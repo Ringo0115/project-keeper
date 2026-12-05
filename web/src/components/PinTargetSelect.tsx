@@ -1,14 +1,14 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Spec 074 — the composer pin control. The sticky selection IS the session's
 // sub-agent pin: choosing a worker PATCHes `pinned_target`, and while pinned
 // every composer send dispatches straight to that worker with zero
-// management-agent turns. Selecting Orbital (the manager) back is the unpin.
+// management-agent turns. Selecting keeper (the manager) back is the unpin.
 //
 // Design (aligned 2026-08-31 via the "Composer Pin Header" mockup): a
-// permanent logo-only mark fused to the input row's left edge — Orbital's own
+// permanent logo-only mark fused to the input row's left edge — keeper's own
 // mark at rest, the pinned agent's mark while pinned. Colorless chrome: no
 // tint, no name; identity comes from the avatar itself, the tooltip, and the
 // "Message {agent}…" placeholder. Hidden entirely when no sub-agents are
@@ -23,13 +23,13 @@
 // running). Hovering the collapsed control shows no usage card (2026-12-01):
 // the composer's weekly usage ring beside it (WeeklyUsageRing) carries it.
 //
-// Keyless onboarding (2026-10-21): with no API key Orbital's own agent cannot
+// Keyless onboarding (2026-10-21): with no API key keeper's own agent cannot
 // run. Its row stays first but says "API key required", and choosing it opens
 // Global Settings at the LLM cards instead of unpinning onto a manager that
 // would only fail.
 
 // Layout 2b (2026-11-29): in the composer the control is the agent picker on
-// the left of the composer's control row — the agent's logo and name (Orbital
+// the left of the composer's control row — the agent's logo and name (keeper
 // at rest) with a chevron, a quiet pill like the row's other controls. The
 // name gives way to the logo alone on a narrow composer. The model + thinking
 // choice that spec 149 put on each row's second line moved to its own control
@@ -103,8 +103,8 @@ export interface ResolvedSendTarget {
 /**
  * Target resolution (spec 091, replacing spec 074 §3.2's @mention
  * precedence): the sticky pin applies, otherwise the management agent. There
- * is no `@` parse. `@codex do X` sent to Orbital is an ordinary request for
- * Orbital to dispatch (its supervised path); sent while pinned, it reaches
+ * is no `@` parse. `@codex do X` sent to keeper is an ordinary request for
+ * keeper to dispatch (its supervised path); sent while pinned, it reaches
  * the pinned worker as typed. Switching who you talk to is the dropdown.
  */
 export function resolveSendTarget(
@@ -120,9 +120,9 @@ export function resolveSendTarget(
 interface PinTargetSelectProps {
   /** Installed sub-agents (App-level `/agents/available`, built-in excluded). */
   agents: Array<{ slug: string; name: string }>;
-  /** Currently pinned slug, or null when talking to Orbital (the manager). */
+  /** Currently pinned slug, or null when talking to keeper (the manager). */
   value: string | null;
-  /** Fired with the new slug, or null when Orbital is selected (unpin). */
+  /** Fired with the new slug, or null when keeper is selected (unpin). */
   onChange: (slug: string | null) => void;
   disabled?: boolean;
   /**
@@ -148,7 +148,7 @@ interface PinTargetSelectProps {
   runningSlugs?: readonly string[];
   /**
    * The project's management agent has a key (`project.manager_ready`).
-   * Default true. When false the Orbital row carries an "API key required"
+   * Default true. When false the keeper row carries an "API key required"
    * pill and choosing it opens Global Settings → LLM (the
    * `open-global-settings` event, detail.section 'llm') instead of
    * calling onChange(null).
@@ -163,7 +163,7 @@ const MENU_ROW =
 
 const ELEVATED = 'surface-float-pop';
 
-/** Agents whose subscription quota Orbital can read (spec 099 §2.1). */
+/** Agents whose subscription quota keeper can read (spec 099 §2.1). */
 const QUOTA_SLUGS = new Set(['claude-code', 'codex']);
 
 type T = ReturnType<typeof useT>;
@@ -231,14 +231,14 @@ function AvatarWithDot({ slug, dot, dotTestId, t, decorative = false }: {
 /**
  * The composer control's mark (layout 2b): the agent's logo at 18px, on the
  * logo tile in dark mode, with the attention dot in its corner. `pin-mark`
- * carries the handle (absent = Orbital) for tests and tooling.
+ * carries the handle (absent = keeper) for tests and tooling.
  */
 function MarkWithDot({ slug, dot, t }: {
   slug?: string;
   dot: { color: DotColor; pulse: boolean } | null;
   t: T;
 }) {
-  const icon = getAgentIcon(slug || 'orbital');
+  const icon = getAgentIcon(slug || 'keeper');
   const [failed, setFailed] = useState(false);
   return (
     <span className="relative flex shrink-0">
@@ -555,7 +555,7 @@ function PinTargetSelect({
 
   // A stale pin (agent uninstalled since) still renders so the user can see
   // and clear it — the avatar lookup falls back to a monogram badge, and the
-  // menu appends a bare-slug row instead of silently showing Orbital while
+  // menu appends a bare-slug row instead of silently showing keeper while
   // the session is actually still pinned.
   const known = agents.some((a) => a.slug === value);
   const pinnedName = value ? (agents.find((a) => a.slug === value)?.name ?? value) : null;
@@ -631,16 +631,16 @@ function PinTargetSelect({
   const controlDot = value ? dotFor(value) : null;
   const menuCard = open ? card(cardFor) : null;
 
-  const orbitalTrailing = (
+  const keeperTrailing = (
     <span className="ml-auto flex items-center gap-2 text-caption text-secondary whitespace-nowrap">
       {managerReady ? (
         <span>{t('pinAgent.managerRole')}</span>
       ) : (
         <span
-          data-testid="pin-orbital-key-required"
+          data-testid="pin-keeper-key-required"
           className="rounded-full border border-warning/40 bg-warning/10 px-2 py-px text-micro font-medium text-warning-text"
         >
-          {t('pinAgent.orbital.keyRequired')}
+          {t('pinAgent.keeper.keyRequired')}
         </span>
       )}
       <span className="w-3 text-center">{value === null ? '✓' : ''}</span>
@@ -689,7 +689,7 @@ function PinTargetSelect({
               data-testid="pin-name"
               className="max-w-[140px] truncate @max-[520px]/composer:hidden"
             >
-              {pinnedName ?? t('pinAgent.orbital')}
+              {pinnedName ?? t('pinAgent.keeper')}
             </span>
           </>
         )}
@@ -725,8 +725,8 @@ function PinTargetSelect({
               className={MENU_ROW}
             >
               <span aria-hidden className="contents"><MessageAvatar variant="agent" /></span>
-              <span className="font-medium whitespace-nowrap">{t('pinAgent.orbital')}</span>
-              {orbitalTrailing}
+              <span className="font-medium whitespace-nowrap">{t('pinAgent.keeper')}</span>
+              {keeperTrailing}
             </button>
             <div className="h-px bg-border/60" aria-hidden />
             {agents.map((a) => {

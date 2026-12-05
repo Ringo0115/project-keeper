@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,7 +13,7 @@
  * groups of scattered conversations that belong together. A group needs a
  * folder before it can be imported; without one it stays on the list but is
  * neither sent nor counted. One POST /onboarding/import creates them all
- * (link-only: Orbital writes nothing into a folder until it is first used,
+ * (link-only: keeper writes nothing into a folder until it is first used,
  * and starts nothing: batch 1114 removed the background read). Each section
  * heading carries one checkbox that clears or ticks its rows (spec 178).
  *

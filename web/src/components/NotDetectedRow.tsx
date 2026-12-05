@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -15,7 +15,7 @@ interface Props {
   overrideMissing?: boolean;
   /** Refetch the list; after Save the row becomes the installed card. */
   onChanged?: () => void | Promise<void>;
-  /** Spec 127 D3: shown under an Orbital-installed agent's card as the
+  /** Spec 127 D3: shown under a keeper-installed agent's card as the
    *  fallback. Replaces the "copy this into {name}" line, which would
    *  imply the agent itself can answer — an ACP server like dsh cannot. */
   fallbackHint?: string;

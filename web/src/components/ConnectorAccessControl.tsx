@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -6,7 +6,7 @@
  * Who may use one connected connector: a compact trigger on the connector
  * row ("All agents", or the chosen agents' logos) that opens a small menu —
  * All / Selected, then the agents from GET /api/v2/connectors/agents with a
- * tick each. The manager ("Orbital") is one of them.
+ * tick each. The manager ("keeper") is one of them.
  *
  * The control only reports the next access value; ConnectorSettings saves it
  * (optimistic, reverted on failure). Unsupported agents are listed but can

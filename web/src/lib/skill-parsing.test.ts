@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -18,8 +18,8 @@ import {
 describe('buildSkillBlock / parseSkillBlock', () => {
   it('builds the backend pointer block byte for byte', () => {
     // Mirrors tests/unit/test_inject_skill.py::TestFormatter.
-    expect(buildSkillBlock({ name: 'task-planning', path: '/w/orbital/skills/t/SKILL.md' })).toBe(
-      '<use_skill name="task-planning" path="/w/orbital/skills/t/SKILL.md">\n' +
+    expect(buildSkillBlock({ name: 'task-planning', path: '/w/keeper/skills/t/SKILL.md' })).toBe(
+      '<use_skill name="task-planning" path="/w/keeper/skills/t/SKILL.md">\n' +
         'The user chose this skill for this message. Read the file at `path` before acting and follow it.\n' +
         '</use_skill>\n\n',
     );
@@ -124,11 +124,11 @@ describe('slashQuery', () => {
 
 describe('skillAwarePreview', () => {
   it('turns a truncated block head into /name', () => {
-    expect(skillAwarePreview('<use_skill name="Task Planning" path="/Users/k/ws/orbital/skills')).toBe('/Task Planning …');
+    expect(skillAwarePreview('<use_skill name="Task Planning" path="/Users/k/ws/keeper/skills')).toBe('/Task Planning …');
   });
   it('handles the quoted marker form chatTransform hands over, tail kept', () => {
     expect(
-      skillAwarePreview('"<use_skill name="Task Planning" path="/Users/k/ws/orbital/skills". Transcript: /t/x.jsonl'),
+      skillAwarePreview('"<use_skill name="Task Planning" path="/Users/k/ws/keeper/skills". Transcript: /t/x.jsonl'),
     ).toBe('"/Task Planning …". Transcript: /t/x.jsonl');
     expect(skillAwarePreview('"<use_skill name="a&amp;b" path="/x')).toBe('"/a&b …"');
   });
@@ -143,14 +143,14 @@ describe('built-in skills (/automate)', () => {
   const strings = { description: 'Schedule a task or watch a folder', prefill: 'Every weekday at 9am, ' };
 
   it('builds the backend\'s inline block shape, and the chip parses it back', () => {
-    const block = buildInlineSkillBlock('automate', 'orbital:builtin/automate', 'Do the thing.');
+    const block = buildInlineSkillBlock('automate', 'keeper:builtin/automate', 'Do the thing.');
     expect(block).toBe(
-      '<use_skill name="automate" path="orbital:builtin/automate" inline="true">\n' +
+      '<use_skill name="automate" path="keeper:builtin/automate" inline="true">\n' +
         'The user chose this skill for this message. Its SKILL.md is below (the path is outside what you can read); follow it.\n' +
         '<skill_content>\nDo the thing.\n</skill_content>\n</use_skill>\n\n',
     );
     const parsed = parseSkillBlock(block + 'Every weekday at 9am, summarize issues');
-    expect(parsed.skill).toEqual({ name: 'automate', path: 'orbital:builtin/automate', inline: true });
+    expect(parsed.skill).toEqual({ name: 'automate', path: 'keeper:builtin/automate', inline: true });
     expect(parsed.strippedContent).toBe('Every weekday at 9am, summarize issues');
   });
 

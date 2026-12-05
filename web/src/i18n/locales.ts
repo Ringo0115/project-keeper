@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -15,7 +15,7 @@ export const LOCALES: LocaleOption[] = [
 ];
 
 export const DEFAULT_LOCALE: Locale = 'en';
-export const LOCALE_STORAGE_KEY = 'orbital.locale';
+export const LOCALE_STORAGE_KEY = 'keeper.locale';
 
 /** The region a UI language implies: zh → China, en → Global. The one rule
  * for a new card's provider region and the update pill's installer mirror. */

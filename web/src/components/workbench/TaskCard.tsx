@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -32,7 +32,7 @@
  *     Sparkles glyph; the picker has 自动 ticked on top, and a project there
  *     ends the picking and sends to it. ✕ (撤回) returns the text;
  *   - after routing, ✦ (the composer's Sparkles) sits before the name when
- *     Orbital chose it; opening the card or moving it folds ✦ away;
+ *     keeper chose it; opening the card or moving it folds ✦ away;
  *   - on a card with a session, another project moves the session at once
  *     (a running one too): the dot rests, the name changes in place (old
  *     blurs up, new rises), and the work continues there.
@@ -181,9 +181,9 @@ export default function TaskCard({
   const canReply = item.waiting && !approval && !pending;
   const canConfirm = item.waiting && !approval && !pending;
 
-  const slug = (pending ? (pending.agent === 'orbital' ? null : pending.agent) : row?.agent) ?? MAIN_AGENT_HANDLE;
+  const slug = (pending ? (pending.agent === 'keeper' ? null : pending.agent) : row?.agent) ?? MAIN_AGENT_HANDLE;
   const icon = getAgentIcon(slug);
-  const agentLabel = slug === MAIN_AGENT_HANDLE ? 'Orbital' : agentName(slug);
+  const agentLabel = slug === MAIN_AGENT_HANDLE ? 'keeper' : agentName(slug);
   const pid = pending ? pending.project_id : row?.project_id ?? null;
   const project = projectName(pid);
   // Spec 180: 自动 is still picking this send's project.
@@ -484,7 +484,7 @@ export default function TaskCard({
             </div>
           )}
           <span className="wb-meta" data-testid="wb-card-meta">
-            <span className={`wb-lg${slug === MAIN_AGENT_HANDLE ? ' is-orb' : ''}`} title={agentLabel}>
+            <span className={`wb-lg${slug === MAIN_AGENT_HANDLE ? ' is-keeper' : ''}`} title={agentLabel}>
               {icon.src ? <img src={icon.src} alt={agentLabel} /> : null}
             </span>
             {slot}

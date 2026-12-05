@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -33,14 +33,14 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  localStorage.removeItem('orbital.locale');
+  localStorage.removeItem('keeper.locale');
 });
 
-const FOLDED = { agent: 'claude-code', count: 145, folded: true, index_path: 'orbital/imported/claude-code/INDEX.md' };
+const FOLDED = { agent: 'claude-code', count: 145, folded: true, index_path: 'keeper/imported/claude-code/INDEX.md' };
 const TWO = { imported: true, available_workers: ['claude-code', 'codex'] };
 
 function renderCard(project: { imported?: boolean; available_workers?: string[] } = TWO, onOpenPath = vi.fn(), zh = false) {
-  if (zh) localStorage.setItem('orbital.locale', 'zh');
+  if (zh) localStorage.setItem('keeper.locale', 'zh');
   render(
     <LocaleProvider>
       <PrivateNotesCard projectId="p1" project={project} agents={[{ slug: 'claude-code', name: 'Claude Code' }]} onOpenPath={onOpenPath} />
@@ -56,7 +56,7 @@ describe('PrivateNotesCard', () => {
     const card = await screen.findByTestId('private-notes-card');
     expect(card.textContent).toBe('Claude Code has 145 memories of this project. Every agent here can use them now.Open');
     fireEvent.click(card);
-    expect(open).toHaveBeenCalledWith('orbital/imported/claude-code/INDEX.md');
+    expect(open).toHaveBeenCalledWith('keeper/imported/claude-code/INDEX.md');
   });
 
   it('reads the zh copy', async () => {
@@ -89,7 +89,7 @@ describe('PrivateNotesCard', () => {
     renderCard(TWO, open);
     const card = await screen.findByTestId('private-notes-card');
     fireEvent.click(card);
-    await waitFor(() => expect(open).toHaveBeenCalledWith('orbital/imported/claude-code/INDEX.md'));
+    await waitFor(() => expect(open).toHaveBeenCalledWith('keeper/imported/claude-code/INDEX.md'));
     expect(card.getAttribute('data-folded')).toBe('true');
   });
 

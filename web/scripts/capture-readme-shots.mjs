@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -171,21 +171,21 @@ async function openFile(page, name) {
 // captured in the live-run pass, not the static one.
 // ---------------------------------------------------------------------------
 
-const MARKETING = 'Orbital-marketing'
+const MARKETING = 'keeper-marketing'
 
 const SHOTS = {
   'files': async (page) => {
     await home(page)
     await openProject(page, MARKETING)
     await openTab(page, 'files')
-    await expandDir(page, 'orbital')
+    await expandDir(page, 'keeper')
   },
 
   'memory-context': async (page) => {
     await home(page)
     await openProject(page, MARKETING)
     await openTab(page, 'files')
-    await expandDir(page, 'orbital')
+    await expandDir(page, 'keeper')
     await openFile(page, 'CONTEXT.md')
   },
 
@@ -193,7 +193,7 @@ const SHOTS = {
     await home(page)
     await openProject(page, MARKETING)
     await openTab(page, 'files')
-    await expandDir(page, 'orbital')
+    await expandDir(page, 'keeper')
     await openFile(page, 'DECISIONS.md')
   },
 
@@ -201,7 +201,7 @@ const SHOTS = {
     await home(page)
     await openProject(page, MARKETING)
     await openTab(page, 'files')
-    await expandDir(page, 'orbital')
+    await expandDir(page, 'keeper')
     await openFile(page, 'LESSONS.md')
   },
 
@@ -363,7 +363,7 @@ async function run() {
   // The app persists the language choice per-device in localStorage; there is
   // no backend locale, so this is the only way to drive the zh pass.
   await context.addInitScript(
-    (locale) => window.localStorage.setItem('orbital.locale', locale),
+    (locale) => window.localStorage.setItem('keeper.locale', locale),
     LOCALE,
   )
 
@@ -396,7 +396,7 @@ async function run() {
     hasTouch: true,
   })
   await mobileCtx.addInitScript(
-    (locale) => window.localStorage.setItem('orbital.locale', locale),
+    (locale) => window.localStorage.setItem('keeper.locale', locale),
     LOCALE,
   )
   const mobilePage = await mobileCtx.newPage()
@@ -419,7 +419,7 @@ async function run() {
     deviceScaleFactor: 2,
   })
   await wizardCtx.addInitScript(
-    (locale) => window.localStorage.setItem('orbital.locale', locale),
+    (locale) => window.localStorage.setItem('keeper.locale', locale),
     LOCALE,
   )
   const wizardPage = await wizardCtx.newPage()

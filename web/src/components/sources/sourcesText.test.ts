@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -57,8 +57,8 @@ describe('cjkSpacing', () => {
   });
   it('the Calendar permission line names where to set Full Access, spacing intact', () => {
     // 日历 is also the service's name; it is a settings pane here, not {svc}
-    expect(failureText(zh, f('calendar_permission'), 'calendar')).toBe('在系统设置 › 隐私与安全性 › 日历 中，把 Orbital 设为“完全访问”');
-    expect(failureText(en, f('calendar_permission'), 'calendar')).toBe('In System Settings › Privacy & Security › Calendars, set Orbital to Full Access');
+    expect(failureText(zh, f('calendar_permission'), 'calendar')).toBe('在系统设置 › 隐私与安全性 › 日历 中，把 keeper 设为“完全访问”');
+    expect(failureText(en, f('calendar_permission'), 'calendar')).toBe('In System Settings › Privacy & Security › Calendars, set keeper to Full Access');
     const tpl = zh('sources.verify.permission');
     expect(cjkSpacing(tpl, '日历', tpl)).toBe(tpl);
     expect(cjkSpacing('钉钉 不认这个令牌', '钉钉', '{svc} 不认这个令牌')).toBe('钉钉不认这个令牌');

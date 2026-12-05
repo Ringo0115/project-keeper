@@ -1,6 +1,6 @@
 """设置页子 agent：真实检测、安装提示、locate 与参数配置。
 
-前端 ``SubAgentSettings.tsx`` 的 ``SubAgentEntry`` 形状来自 Orbital 的
+前端 ``SubAgentSettings.tsx`` 的 ``SubAgentEntry`` 形状来自 keeper 的
 ``/api/v2/settings/sub-agents``。keeper 这一批把「未安装」卡片做成真的：
 在 PATH（或 locate 覆盖）里找外部 CLI、跑 ``--version``、给出安装命令，
 并提供 locate 的提示词与测试。登录 / 登出 / 安装 / 凭据动作仍由空桩模块
@@ -55,10 +55,11 @@ def _param_schema(slug: str) -> dict[str, dict]:
 
 
 def sub_agents_payload(*, refresh: bool = False) -> list[dict]:
-    """按前端 ``SubAgentEntry`` 返回 keeper 名册的每一项。
+    """按前端 ``SubAgentEntry`` 返回 keeper 的外部 CLI worker。
 
-    外部 CLI 的安装状态是真实的：``detect_all`` 会解析可执行文件并跑
-    ``--version``。登录 / 登出这一批还没接，已安装的卡片用
+    内置 loop 不在这个列表里：它不是可安装 / 可登录的外部 agent，设置页
+    只管理外面的 CLI。外部 CLI 的安装状态是真实的：``detect_all`` 会解析
+    可执行文件并跑 ``--version``；登录 / 登出这一批还没接，已安装的卡片用
     ``credential_state="unknown"`` 如实显示「请在 CLI 中确认登录状态」。
     """
     store = _store()
@@ -66,38 +67,6 @@ def sub_agents_payload(*, refresh: bool = False) -> list[dict]:
     payload: list[dict] = []
     for spec in DEFAULT_WORKER_SPECS:
         if spec.kind == "built-in":
-            payload.append(
-                {
-                    "slug": spec.slug,
-                    "name": spec.name,
-                    "installed": True,
-                    "binary_path": None,
-                    "version": None,
-                    "ready": True,
-                    "dependencies_met": True,
-                    "missing_dependencies": [],
-                    "credentials_configured": True,
-                    "missing_credentials": [],
-                    "supports_login": False,
-                    "supports_logout": False,
-                    "update_needed": False,
-                    "min_version": None,
-                    "supports_update": False,
-                    "override_path": None,
-                    "override_missing": False,
-                    "auth_expired": False,
-                    "credential_state": "configured",
-                    "emits_tool_activity": True,
-                    "setup_actions": [],
-                    "install": {
-                        "supported": False,
-                        "state": "installed",
-                        "platforms": [],
-                    },
-                    "config": resolve_params(spec.slug, store),
-                    "param_schema": _param_schema(spec.slug),
-                }
-            )
             continue
 
         detection = detections[spec.slug]

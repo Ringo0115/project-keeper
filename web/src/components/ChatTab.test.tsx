@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -222,8 +222,8 @@ const PROJECT: Project = {
   instructions: '',
 };
 
-// Quick Tasks keeps the old landing (its most recent session); a desktop
-// project lands on its context page instead (2026-11-29).
+// Quick Tasks is a project like any other in the chat; only its runs skip
+// project memory (the backend side of that lives in keeper/web/scratch.py).
 const SCRATCH: Project = { ...PROJECT, is_scratch: true };
 
 function makeSession(overrides: Partial<SessionListEntry> = {}): SessionListEntry {
@@ -283,8 +283,14 @@ function setViewportWidth(width: number) {
 // §6.2.1 — Route reflects active session
 // ---------------------------------------------------------------------------
 
-describe('ChatTab — route.sessionId undefined (Quick Tasks): resolution + setRoute reflection', () => {
-  beforeEach(() => resetMocks());
+// Resolution only runs with no context page in the way: a phone-width
+// project (desktop lands on the context page instead). Quick Tasks is used
+// here because its project id is convenient — the rule is project-wide.
+describe('ChatTab — route.sessionId undefined: resolution + setRoute reflection', () => {
+  beforeEach(() => {
+    resetMocks();
+    setViewportWidth(390);
+  });
 
   it('calls setRoute with the persisted activeSessionId when it is present in the session list', async () => {
     mockSessions = [
@@ -436,7 +442,10 @@ describe('ChatTab — route.sessionId already set: no override', () => {
 });
 
 describe('ChatTab — persisted session gone: fallback to most-recent existing', () => {
-  beforeEach(() => resetMocks());
+  beforeEach(() => {
+    resetMocks();
+    setViewportWidth(390);
+  });
 
   it('ignores a persisted id that is NOT in the session list and picks most-recent instead', async () => {
     mockSessions = [
@@ -842,10 +851,10 @@ describe('ChatTab — the panel follows the agent (D8)', () => {
       renderChatTab();
     });
     // The call alone does not move the panel any more.
-    emitActivity({ category: 'file_read', tool_name: 'read', tool_call_id: 'c1', arguments: { path: 'orbital/project_goals.md' } });
+    emitActivity({ category: 'file_read', tool_name: 'read', tool_call_id: 'c1', arguments: { path: 'keeper/project_goals.md' } });
     expect(screen.queryByTestId('workspace-panel-column')).toBeNull();
     // It failed: still nothing — no "Unable to load file" preview.
-    emitActivity({ category: 'tool_result', tool_name: 'c1', tool_call_id: 'c1', result_preview: 'Error: file not found: orbital/project_goals.md' });
+    emitActivity({ category: 'tool_result', tool_name: 'c1', tool_call_id: 'c1', result_preview: 'Error: file not found: keeper/project_goals.md' });
     expect(screen.queryByTestId('workspace-panel-column')).toBeNull();
 
     emitActivity({ category: 'file_read', tool_name: 'read', tool_call_id: 'c2', arguments: { path: 'README.md' } });
@@ -1190,7 +1199,10 @@ describe('ChatTab — route.previewPath opens the panel, not the overlay (§9.10
 // skip the cold-start card and the onboarding kickoff).
 // ---------------------------------------------------------------------------
 describe('ChatTab — default resolution skips unmaterialized imports', () => {
-  beforeEach(() => resetMocks());
+  beforeEach(() => {
+    resetMocks();
+    setViewportWidth(390);
+  });
 
   const imported = (id: string, at: string, materialized: boolean) =>
     makeSession({
@@ -1705,10 +1717,10 @@ describe('ChatTab — the project context page (desktop, no session)', () => {
     expect(screen.getByTestId('session-heading-title')).toHaveTextContent('New session');
   });
 
-  it('Quick Tasks gets no context page', async () => {
+  it('Quick Tasks gets the context page like any project', async () => {
     mockSessions = [makeSession({ session_id: 'sess-recent', last_activity_at: '2026-06-01T00:00:00Z' })];
     const { setRoute } = await renderLanding(SCRATCH);
-    expect(lastChatViewProps.landing).toBeUndefined();
-    expect(setRoute).toHaveBeenCalled();
+    expect(lastChatViewProps.landing).toBeTruthy();
+    expect(setRoute).not.toHaveBeenCalled();
   });
 });

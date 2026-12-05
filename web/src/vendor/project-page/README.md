@@ -1,10 +1,10 @@
-# The project page (shared): edit it in the Orbit plugin repo, `web/src/project-page/`
+# The project page (shared): edit it in the upstream plugin repo, `web/src/project-page/`
 
-> The Orbital app carries a byte-identical copy of this folder at `web/src/vendor/project-page/`, written only by the
+> The keeper app carries a byte-identical copy of this folder at `web/src/vendor/project-page/`, written only by the
 > app's `scripts/sync_project_page.py`. **Never edit the copy**: the app's test `tests/unit/test_project_page_vendor.py`
 > fails when a copied file differs from its manifest. Edit here, then run the sync in the app.
 
-One body of code for a project's page: the Orbit plugin's dashboard (`#project=<id>`) and the Orbital app's project
+One body of code for a project's page: the upstream plugin's dashboard (`#project=<id>`) and the keeper app's project
 landing (above the composer) both render `ProjectPage` from this folder. It holds both pictures (the 30° turning tree
 and the orbit, a galaxy of the project's files: `orbit/`) and their switch, the figures, the line of navigation, the artifact sheet, the styles, the data type,
 the pure model, its words, and its tests. It imports nothing from either host.
@@ -17,7 +17,7 @@ the pure model, its words, and its tests. It imports nothing from either host.
 | `name`, `folder`, `folderTitle` | the head, shown before the data arrives |
 | `locale` | `'zh'` or `'en'`; the page has its own catalog (`strings.ts`, zh the source of truth) |
 | `theme` | `'light'` or `'dark'` |
-| `openFile(rel)` | open a file of the project by its path relative to the folder (an artifact, or a memory file such as `orbital/DECISIONS.md`) |
+| `openFile(rel)` | open a file of the project by its path relative to the folder (an artifact, or a memory file such as `keeper/DECISIONS.md`) |
 | `openSession?(id)` | open one of the project's sessions (`PageSession.id`): the orbit's session points; absent (the plugin), they are only pointed at |
 | `agentName(slug)`, `agentMark(slug)` | an agent's name; its mark for the canvas and tooltips (`{src?, color, letter, tile?}`) |
 | `Logo` | an agent's mark as the host's own component, in the figures and rows |
@@ -47,7 +47,7 @@ there (the app does, `:has(.cx[data-night])` in its `projectPageTheme.css`).
 
 Every file in the folder is a star, the files of one main folder (the Tree's `treeUnits`) a swarm, memory the core,
 each recorded edit a grain and each session a point; nothing decorative, no painted fog. Ported from the accepted
-prototype (`~/orbital-wt/run/1201-cosmos-band4/`), numbers unchanged: `galaxyData.ts` (data → facts), `points.ts`
+prototype (`~/keeper-wt/run/1201-cosmos-band4/`), numbers unchanged: `galaxyData.ts` (data → facts), `points.ts`
 (the points), `scale.ts` (the size rule), `layout.ts` (orbits, the size rule applied, the fit; built in slices),
 `view.ts` (where each point is for a view), `paint.ts` (halos and cores), `names.ts`, `strip.ts` (the bottom row and
 the strands), `hit.ts` (a 12 px grid), `choice.ts` (what a click and Esc do), `tip.ts`, `galaxy.ts` (canvases, pointer,
@@ -61,7 +61,7 @@ and JSON types, nothing missing, nothing more than that backend's listed extras.
 fails the other side's test until it follows (change `data.ts`, `sample.json` and both backends together).
 
 - The app: `GET /api/v2/projects/{id}/context` (`agent_os/context_page/`), `tests/unit/test_context_page_shape.py`.
-- The plugin: `GET /api/plugin/projects/{id}` once `status` is `ready` (`src/orbital_plugin/dashboard/project.py`),
+- The plugin: `GET /api/plugin/projects/{id}` once `status` is `ready` (`src/plugin/dashboard/project.py`),
   `tests/test_project_page_shape.py`.
 - `tokens_by_day` is optional: the plugin cannot date its token figures, so it leaves it out and the page shows no
   today figure and no growth line there.
@@ -71,10 +71,10 @@ fails the other side's test until it follows (change `data.ts`, `sample.json` an
 `scripts/sync_project_page.py` in the app repo copies every file of this folder into `web/src/vendor/project-page/`
 and writes `MANIFEST.json` there (the source, its commit, a SHA-256 per file). `--from <plugin checkout>` reads the
 files as they are on disk; `--commit <ref>` reads them from the plugin's git history; `--check` compares and writes
-nothing. The app imports `@orbital/project-page/…`, which Vite and TypeScript point at the copy.
+nothing. The app imports `@keeper/project-page/…`, which Vite and TypeScript point at the copy.
 
 To see one edit in both hosts while working: start the app's Vite with
-`ORBITAL_PROJECT_PAGE_SRC=<plugin checkout>/web/src/project-page`; `@orbital/project-page` then points at the plugin's
+`KEEPER_PROJECT_PAGE_SRC=<plugin checkout>/web/src/project-page`; `@keeper/project-page` then points at the plugin's
 own folder (live reload), and the copy is left alone. Off by default. Run the sync before committing the app.
 
 ## Tests

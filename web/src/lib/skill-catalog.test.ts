@@ -1,10 +1,10 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * Spec 166: the catalog cache is keyed by project AND the composer's pin, so
- * a worker's own commands never show under another pin (or under Orbital).
+ * a worker's own commands never show under another pin (or under keeper).
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -53,7 +53,7 @@ describe('skill catalog cache keyed by pin (spec 166)', () => {
     expect(calls).toHaveLength(2);
   });
 
-  it('null worker is Orbital (the unpinned key)', async () => {
+  it('null worker is keeper (the unpinned key)', async () => {
     await loadSkillCatalog('p1', null);
     expect(calls).toEqual(['/api/v2/projects/p1/skill-catalog']);
     expect(cachedSkillCatalog('p1', null)?.[0].name).toBe('plain');

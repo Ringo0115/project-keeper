@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -927,11 +927,9 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     expect(next).toMatchObject({ sessionId: undefined, page: undefined });
   });
 
-  // 2026-11-29: Quick Tasks is "sessions with no project" on desktop: its
-  // column reads 工作台 (no project name, gear or automations line).
-  // 2026-11-30: and it has no New session row; the Workbench composer is the
-  // one way to start one. 工作台 is the way back to it.
-  it('Quick Tasks: the column reads 工作台, has no New session, and 工作台 goes back to the Workbench', () => {
+  // Quick Tasks is a project page like any other now: same name, settings
+  // gear and New session row; only its runs skip project memory.
+  it('Quick Tasks is a normal project column: name, settings and New session', () => {
     mintMock.newSession.mockClear();
     const setRoute = vi.fn();
     render(
@@ -939,13 +937,10 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
         route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={setRoute} />,
     );
     const column = screen.getByTestId('project-column');
-    expect(within(column).getByTestId('home-column-name')).toHaveTextContent('Workbench');
-    expect(within(column).queryByText('Quick Tasks')).toBeNull();
-    expect(within(column).queryByRole('button', { name: /settings/i })).toBeNull();
-    expect(within(column).queryByTestId('session-new-row')).toBeNull();
-    expect(within(column).queryByRole('button', { name: 'New session' })).toBeNull();
-    fireEvent.click(within(column).getByTestId('home-column-name'));
-    expect(setRoute).toHaveBeenLastCalledWith({ name: 'list' });
+    expect(within(column).getByTestId('project-column-name')).toHaveTextContent('Quick workspace');
+    expect(within(column).queryByTestId('home-column-name')).toBeNull();
+    expect(within(column).getByRole('button', { name: /settings/i })).toBeInTheDocument();
+    expect(within(column).getByRole('button', { name: 'New session' })).toBeInTheDocument();
     expect(mintMock.newSession).not.toHaveBeenCalled();
   });
 
@@ -988,12 +983,12 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     expect(screen.getByTestId('session-overview-row')).not.toHaveAttribute('aria-current');
   });
 
-  it('a session with no project (工作台) has no 概览 row', () => {
+  it('Quick Tasks has the 概览 row like any project', () => {
     render(
       <ProjectDetail project={{ ...mockProject, name: 'Quick Tasks', is_scratch: true }} agentStatus="idle"
         route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={vi.fn()} />,
     );
-    expect(screen.queryByTestId('session-overview-row')).toBeNull();
+    expect(screen.getByTestId('session-overview-row')).toBeInTheDocument();
   });
 });
 
@@ -1060,7 +1055,7 @@ describe('ProjectDetail — links inside the preview drawer', () => {
   function Opener() {
     const open = useContext(OpenPathContext);
     return (
-      <button type="button" onClick={() => open?.('orbital/imported/claude-code/INDEX.md')}>
+      <button type="button" onClick={() => open?.('keeper/imported/claude-code/INDEX.md')}>
         open-index
       </button>
     );
@@ -1070,8 +1065,8 @@ describe('ProjectDetail — links inside the preview drawer', () => {
     setViewportWidth(390);
     filesMock.on = true;
     filesMock.files = {
-      'orbital/imported/claude-code/INDEX.md': '# Notes\n\n- [Deploy rig](deploy-rig.md) — how we ship\n',
-      'orbital/imported/claude-code/deploy-rig.md': '# Deploy rig\n',
+      'keeper/imported/claude-code/INDEX.md': '# Notes\n\n- [Deploy rig](deploy-rig.md) — how we ship\n',
+      'keeper/imported/claude-code/deploy-rig.md': '# Deploy rig\n',
     };
     filesMock.getFileContent.mockImplementation(async (_pid: string, path: string) => {
       const content = filesMock.files[path];
@@ -1089,7 +1084,7 @@ describe('ProjectDetail — links inside the preview drawer', () => {
     await act(async () => {
       fireEvent.click(link);
     });
-    expect(filesMock.getFileContent).toHaveBeenLastCalledWith('proj-42', 'orbital/imported/claude-code/deploy-rig.md');
+    expect(filesMock.getFileContent).toHaveBeenLastCalledWith('proj-42', 'keeper/imported/claude-code/deploy-rig.md');
   });
 });
 
@@ -1112,7 +1107,7 @@ describe('ProjectDetail — the overlay container cannot scroll', () => {
 // header chevron of round 2 is gone); the rail brings it back. Remembered for
 // every project.
 describe('ProjectDetail — collapsing the session column', () => {
-  const KEY = 'orbital:sessionSidebar.collapsed';
+  const KEY = 'keeper:sessionSidebar.collapsed';
   beforeEach(() => localStorage.removeItem(KEY));
   afterEach(() => localStorage.removeItem(KEY));
 
@@ -1251,49 +1246,23 @@ describe('ProjectDetail — collapsing the session column', () => {
     expect(rail.querySelectorAll('[title]')).toHaveLength(0);
   });
 
-  // 2026-11-30: a session with no project always arrives with its column open
-  // (the way between quick tasks). A fold there lasts while the user stays in
-  // project-less chats and never touches the projects' remembered fold.
+  // Quick Tasks is a project page like any other: its column folds and
+  // remembers the fold the same way.
   const scratchProject = { ...mockProject, project_id: 'proj-qt', name: 'Quick Tasks', is_scratch: true };
   const scratchRoute: Route = { name: 'project', projectId: 'proj-qt', sessionId: 'sess-qt' };
 
-  it.each([['1'], ['0']])('a session with no project arrives open; folding it writes nothing (stored %s)', (stored) => {
+  it('Quick Tasks folds like a project and remembers it', () => {
     setViewportWidth(1440);
-    localStorage.setItem(KEY, stored);
+    localStorage.setItem(KEY, '0');
     const first = render(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
     expect(screen.getByTestId('project-column')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Collapse sessions' }));
     expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-    expect(localStorage.getItem(KEY)).toBe(stored);
-    // Another quick task while folded keeps the fold.
-    first.rerender(<ProjectDetail project={scratchProject} agentStatus="idle" route={{ ...scratchRoute, sessionId: 'sess-qt2' }} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Expand sessions' }));
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-    expect(localStorage.getItem(KEY)).toBe(stored);
-    first.unmount();
-    // The next arrival is open again.
-    localStorage.setItem(KEY, '1');
-    render(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-  });
-
-  it('from a folded project to a session with no project and back, without a remount', () => {
-    setViewportWidth(1440);
-    localStorage.setItem(KEY, '1');
-    const view = renderProjectDetail({ sessionId: 'sess-xyz' });
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
-    view.rerender(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse sessions' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Expand sessions' }));
-    view.rerender(<ProjectDetail project={mockProject} agentStatus="idle" route={{ ...baseRoute, sessionId: 'sess-xyz' }} setRoute={vi.fn()} />);
-    // The project keeps what the user set for projects.
-    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
     expect(localStorage.getItem(KEY)).toBe('1');
-    // And back into a project-less chat: open again.
-    view.rerender(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
-    expect(screen.getByTestId('project-column')).toBeInTheDocument();
+    first.unmount();
+    // The next arrival is folded too.
+    render(<ProjectDetail project={scratchProject} agentStatus="idle" route={scratchRoute} setRoute={vi.fn()} />);
+    expect(screen.getByTestId('session-rail')).toBeInTheDocument();
   });
 
   it('a phone has no session column, so there is nothing to collapse', () => {

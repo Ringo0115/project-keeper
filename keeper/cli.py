@@ -937,7 +937,7 @@ def _project_main(argv: list[str]) -> int:
 
 
 # ---------------------------------------------------------------------------
-# per-agent 配置（照搬 Orbital sub_agent_config_store）
+# per-agent 配置（照搬 keeper sub_agent_config_store）
 # ---------------------------------------------------------------------------
 
 
@@ -947,9 +947,9 @@ def _sub_agent_store() -> SubAgentConfigStore:
 
 
 def _request_to_params(args: argparse.Namespace) -> dict[str, str]:
-    """照搬 Orbital api/routes/settings.py 的 _request_to_params：None 跳过。
+    """照搬 upstream api/routes/settings.py 的 _request_to_params：None 跳过。
 
-    Orbital 从 HTTP body 取值，这里从命令行参数取值；字段映射保持一致。
+    keeper 从 HTTP body 取值，这里从命令行参数取值；字段映射保持一致。
     """
     raw = {
         "model": args.model,

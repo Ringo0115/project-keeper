@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -122,7 +122,7 @@ describe('palette', () => {
   it('tints by the writing agent; ambiguous and outside versions are grey and stay out of the legend', () => {
     const base = { v: 1, ts: '', kind: 'tool' as const, session_id: 'S', session_name: null };
     expect(editorColor({ ...base, agents: ['codex'], ambiguous: false, neutral: false })).toContain('codex');
-    expect(editorColor({ ...base, agents: ['orbital', 'claude-code'], ambiguous: false, neutral: false })).toContain('claude-code');
+    expect(editorColor({ ...base, agents: ['keeper', 'claude-code'], ambiguous: false, neutral: false })).toContain('claude-code');
     expect(editorColor({ ...base, agents: ['codex', 'pi'], ambiguous: true, neutral: true })).toContain('you');
     expect(
       legendAgents([
@@ -154,16 +154,16 @@ describe('undo sheet defaults (§5.9, §7)', () => {
   });
 
   it('memory files (Layer-1) are never pre-checked and are split out of the turn', () => {
-    expect(isMemoryFile('orbital/PROJECT_STATE.md')).toBe(true);
-    expect(isMemoryFile('orbital/INDEX.md')).toBe(true);
-    expect(isMemoryFile('orbital/DECISIONS.md')).toBe(true);
-    expect(isMemoryFile('orbital/LESSONS.md')).toBe(true);
+    expect(isMemoryFile('keeper/PROJECT_STATE.md')).toBe(true);
+    expect(isMemoryFile('keeper/INDEX.md')).toBe(true);
+    expect(isMemoryFile('keeper/DECISIONS.md')).toBe(true);
+    expect(isMemoryFile('keeper/LESSONS.md')).toBe(true);
     expect(isMemoryFile('docs/PROJECT_STATE.md')).toBe(false);
-    expect(defaultChecked(tf({ path: 'orbital/PROJECT_STATE.md' }))).toBe(false);
-    const { work, memory } = splitTurnFiles([tf({ path: 'orbital/INDEX.md' }), tf({ path: 'a.md' })]);
+    expect(defaultChecked(tf({ path: 'keeper/PROJECT_STATE.md' }))).toBe(false);
+    const { work, memory } = splitTurnFiles([tf({ path: 'keeper/INDEX.md' }), tf({ path: 'a.md' })]);
     expect(work.map((f) => f.path)).toEqual(['a.md']);
-    expect(memory.map((f) => f.path)).toEqual(['orbital/INDEX.md']);
-    expect(undoneCount([tf({ path: 'orbital/INDEX.md', clean: false, current_sha: 'b' })])).toBe(0);
+    expect(memory.map((f) => f.path)).toEqual(['keeper/INDEX.md']);
+    expect(undoneCount([tf({ path: 'keeper/INDEX.md', clean: false, current_sha: 'b' })])).toBe(0);
   });
 
   it('counts files already back at their pre-turn content as undone', () => {

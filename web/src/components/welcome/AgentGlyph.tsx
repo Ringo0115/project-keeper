@@ -1,10 +1,10 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * An agent's mark at any size, the logo-not-word rule: the name is only the
- * tooltip and the accessible label. Orbital's own mark is the app icon; every
+ * tooltip and the accessible label. keeper's own mark is the app icon; every
  * other mark sits on the same logo tile so black marks stay visible on dark.
  * A missing image falls back to the brand-coloured monogram.
  */
@@ -25,7 +25,7 @@ export default function AgentGlyph({
 }) {
   const [failed, setFailed] = useState(false);
   const icon = getAgentIcon(slug || MAIN_AGENT_HANDLE);
-  const orbital = (slug || MAIN_AGENT_HANDLE) === MAIN_AGENT_HANDLE;
+  const keeper = (slug || MAIN_AGENT_HANDLE) === MAIN_AGENT_HANDLE;
   const a11y = title ? { role: 'img' as const, 'aria-label': title, title } : { 'aria-hidden': true as const };
   const box = { width: size, height: size };
   if (!icon.src || failed) {
@@ -44,8 +44,8 @@ export default function AgentGlyph({
     <span
       {...a11y}
       data-agent={slug}
-      className={`inline-flex shrink-0 overflow-hidden rounded-[4px] ${orbital ? '' : 'bg-logo-tile'} ${dim ? 'opacity-45 grayscale' : ''}`}
-      style={{ ...box, padding: orbital ? 0 : Math.max(1, Math.round(size * 0.12)) }}
+      className={`inline-flex shrink-0 overflow-hidden rounded-[4px] ${keeper ? '' : 'bg-logo-tile'} ${dim ? 'opacity-45 grayscale' : ''}`}
+      style={{ ...box, padding: keeper ? 0 : Math.max(1, Math.round(size * 0.12)) }}
     >
       <img src={icon.src} alt="" onError={() => setFailed(true)} className="block h-full w-full object-contain" />
     </span>

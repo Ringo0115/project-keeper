@@ -4,7 +4,7 @@
 替换旧条目时，旧条目整块原样移入 ``*_ARCHIVE.md``，新条目下写
 ``supersedes: <文件里匹配到的旧 bullet 原行>``，不删除。
 
-Layer-1 文件放在项目根的 ``keeper/``（对齐 Orbital 的 ``orbital/``，只是换成
+Layer-1 文件放在项目根的 ``keeper/``（对齐 keeper 的 ``keeper/``，只是换成
 keeper 自己的名字），tidy 备份在 ``keeper/backups/``。锁、run record、
 checkpoint 标记等 keeper 内部状态仍放在 ``.agent/memory/``，不混进记忆正文。
 旧位置 ``.agent/memory/`` 在读取时兼容：新位置没有文件时回退到旧位置，写入
@@ -90,7 +90,7 @@ FILE_LABEL = {
 # an agent that opens the raw file, and excluded from the file's budget. They
 # are code-owned scaffolding — every write re-asserts the current contract, so
 # a stale or missing header heals itself. The text is keeper's own wording
-# (Orbital's is GPL; only the mechanism is borrowed).
+# (keeper's is GPL; only the mechanism is borrowed).
 # ---------------------------------------------------------------------------
 
 _ONE_ENTRY_SHAPE = (
@@ -817,7 +817,7 @@ def _head_within(text: str, hard_budget: int) -> str:
 def _recency_key(entry: Entry) -> tuple[str, str, int]:
     """最新在前：先比 touched，再比 created，最后按文件位置。
 
-    没有 mem 注释的手写条目按最新处理，同 Orbital 的 ``_recency_key``。
+    没有 mem 注释的手写条目按最新处理，同 upstream 的 ``_recency_key``。
     """
     mem = entry.mem or {}
     return (
@@ -858,7 +858,7 @@ def _detail_view(
     """先保所有 bullet，再按 touched 从新到旧尽量保留细节；pinned 必留。
 
     连 pinned 细节都放不下时返回 None，交给 ``_fold_view`` 按段折叠。
-    规则同 Orbital ``memory_entries._inject`` 的第 1、2 级。
+    规则同 upstream ``memory_entries._inject`` 的第 1、2 级。
     """
     full = _render_entries(text, entries, {entry.start for entry in entries})
     if _tokens(full) <= hard_budget:
@@ -888,7 +888,7 @@ def _fold_view(
 ) -> str:
     """按 ``## `` 分组折叠：每段优先留最新条目，只给 pinned 留细节。
 
-    规则同 Orbital ``memory_entries._fold_view``：每段至少留一条未 pinned
+    规则同 upstream ``memory_entries._fold_view``：每段至少留一条未 pinned
     的最新条目；bullet 本身塞不下时才折叠，折叠后仍尽量把剩余 bullet 加回。
     """
     lines = text.splitlines()

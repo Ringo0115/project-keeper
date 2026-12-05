@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -227,7 +227,7 @@ describe('useAttachments — desktop app attach by path', () => {
   const entry = (name: string, size = 4) => ({
     path: `/Users/me/files/${name}`, name, size, mime: 'text/plain',
   });
-  type Win = { pywebview?: unknown; __orbitalNativeDrop?: boolean };
+  type Win = { pywebview?: unknown; __keeperNativeDrop?: boolean };
 
   function desktop(pick = vi.fn(async () => [entry('a.txt'), entry('big.bin', 50 * 1024 * 1024)])) {
     (window as unknown as Win).pywebview = { api: { pick_folder: vi.fn(), pick_files: pick } };
@@ -236,7 +236,7 @@ describe('useAttachments — desktop app attach by path', () => {
 
   afterEach(() => {
     delete (window as unknown as Win).pywebview;
-    delete (window as unknown as Win).__orbitalNativeDrop;
+    delete (window as unknown as Win).__keeperNativeDrop;
   });
 
   it('the picker adds ready path chips, uploads nothing, no size cap', async () => {
@@ -293,11 +293,11 @@ describe('useAttachments — desktop app attach by path', () => {
 
   it('drop in the desktop app: files the shell sends a path for become path chips, the rest upload', async () => {
     desktop();
-    (window as unknown as Win).__orbitalNativeDrop = true;
+    (window as unknown as Win).__keeperNativeDrop = true;
     const { result } = renderHook(() => useAttachments('p1', { localPaths: true }));
     act(() => result.current.handleDrop(dropEvent([textFile('a.txt'), textFile('web.txt')])));
     act(() => {
-      window.dispatchEvent(new CustomEvent('orbital:native-drop', { detail: [entry('a.txt')] }));
+      window.dispatchEvent(new CustomEvent('keeper:native-drop', { detail: [entry('a.txt')] }));
     });
     await waitFor(() => expect(result.current.attachments).toHaveLength(2));
     const local = result.current.attachments.find((x) => x.localPath);
@@ -316,7 +316,7 @@ describe('useAttachments — desktop app attach by path', () => {
 
   it('paste always uploads, even in the desktop app', async () => {
     desktop();
-    (window as unknown as Win).__orbitalNativeDrop = true;
+    (window as unknown as Win).__keeperNativeDrop = true;
     const { result } = renderHook(() => useAttachments('p1', { localPaths: true }));
     const file = imageFile();
     act(() => result.current.handlePaste({

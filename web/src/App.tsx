@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -34,7 +34,6 @@ import Sidebar from './components/Sidebar';
 import EdgeStrip from './components/EdgeStrip';
 import { effectivePinned, useWindowCovered } from './hooks/useWindowCover';
 import CreateProject from './components/CreateProject';
-import HomeSessionColumn from './components/HomeSessionColumn';
 import ImportProjectsDialog from './components/ImportProjectsDialog';
 import { markFreshSession } from './utils/freshSession';
 import { isFirstRun, needsSetupWizard, wizardLandingProjectId } from './utils/firstRun';
@@ -46,7 +45,6 @@ import PricingEditorPage from './components/PricingEditorPage';
 import ChatTab from './components/ChatTab';
 import ErrorBoundary from './components/ErrorBoundary';
 import GlobalSettings, { requestedSettingsSection } from './components/GlobalSettings';
-import WorkbenchPage from './components/WorkbenchPage';
 import { refreshFeed, useWorkbenchFeed, useWorkbenchFeedSync } from './hooks/useWorkbenchFeed';
 import {
   dismissBackgroundImport, importIndicator, retryBackgroundImport, useBackgroundImport,
@@ -382,7 +380,7 @@ export default function App() {
   // Spec 146: asks changed in a project. The sidebar badge, an open Workbench
   // and the composer's tray all listen for this window event already.
   useEffect(() => {
-    const onChanged = () => window.dispatchEvent(new Event('orbital:workbench-changed'));
+    const onChanged = () => window.dispatchEvent(new Event('keeper:workbench-changed'));
     ws.on('workbench.changed', onChanged);
     return () => ws.off('workbench.changed', onChanged);
   }, [ws]);
@@ -608,10 +606,17 @@ export default function App() {
     setMobileView('content');
   }
 
-  // Spec 154: the Workbench is home. The 工作台 row, the strip glyph, ⌘0 and
-  // the phone header's mark all land here.
+  // 快速工作区 is home: the row under it, the strip's home glyph, ⌘0 and the
+  // phone header's mark all open the Quick Tasks project page (a project with
+  // no project memory). Before the project list loads there is no id yet, so
+  // those land on the pre-load home and the redirect effect below moves on.
   function handleGoHome() {
-    setRoute({ name: 'list' });
+    const scratch = projects.find((p) => p.is_scratch);
+    setRoute(
+      scratch
+        ? { name: 'project', projectId: scratch.project_id, sessionId: undefined }
+        : { name: 'list' },
+    );
     setMobileView('content');
   }
 
@@ -715,6 +720,15 @@ export default function App() {
     : undefined;
   const scratchProject = projects.find((p) => p.is_scratch);
 
+  // There is no separate Workbench page any more: the home route is the
+  // Quick Tasks project. Anything that still lands on 'list' (first load,
+  // deleting a project, cancel) is redirected as soon as the project exists.
+  useEffect(() => {
+    if (route.name === 'list' && scratchProject) {
+      setRoute({ name: 'project', projectId: scratchProject.project_id, sessionId: undefined });
+    }
+  }, [route.name, scratchProject]);
+
   // The tour shows while a replay is asked for and the user is on the chat
   // tab of a project; finishing or skipping turns the replay off.
   const onProjectChat = route.name === 'project' && route.page === undefined;
@@ -740,7 +754,10 @@ export default function App() {
     setMobileView('sidebar');
   }
 
+  // 'list' is the pre-load/empty home; 'create' keeps the modal over that
+  // home. The quick workspace itself is the scratch project's route.
   const onHome = route.name === 'list' || route.name === 'create';
+  const quickWorkspaceActive = onHome || !!selectedProject?.is_scratch;
   const sidebarHidden = isMobile && mobileView !== 'sidebar';
   const contentHidden = isMobile && mobileView !== 'content';
 
@@ -767,8 +784,6 @@ export default function App() {
     onRetryImport: () => { void retryBackgroundImport(); },
     onDismissImportFailure: dismissBackgroundImport,
     onReorderProjects: reorderProjects,
-    // Desktop (2026-11-29): Quick Tasks is no row; its sessions show under 工作台.
-    hideScratch: !isMobile,
     onSettings: () => {
       setGlobalSettingsSection(undefined);
       setRoute({ name: 'settings' });
@@ -793,8 +808,8 @@ export default function App() {
           currentProjectId={route.projectId}
           waiting={anythingWaiting}
           onHome={handleGoHome}
-          // A session with no project is 工作台's (2026-11-29).
-          homeActive={onHome || !!selectedProject?.is_scratch}
+          // The Quick Tasks project is the quick workspace.
+          homeActive={quickWorkspaceActive}
           agentStatuses={agentStatuses}
           pendingApprovals={pendingApprovals}
           subAgentsRunning={subAgentsRunning}
@@ -815,21 +830,6 @@ export default function App() {
         </div>
       )}
 
-      {/* 2026-11-29: on the Workbench the session column lists the sessions
-          with no project (the hidden scratch project's), under 工作台.
-          2026-11-30: folded to its rail on every arrival here. */}
-      {!isMobile && route.name === 'list' && scratchProject && (
-        <HomeSessionColumn
-          scratch={scratchProject}
-          projects={projects}
-          onHome={handleGoHome}
-          onOpenSession={(sessionId) => {
-            setRoute({ name: 'project', projectId: scratchProject.project_id, sessionId });
-            setMobileView('content');
-          }}
-        />
-      )}
-
       {/* NOTE: keep a space before `${` — Tailwind's scanner will not extract a
           class that runs straight into a template-literal interpolation, so
           a class glued to `${...}` silently emits no CSS. */}
@@ -838,7 +838,7 @@ export default function App() {
           The sheet pads its own content past the macOS band, so <main> clears
           the band only on a phone, where there is no sheet. */}
       <main className={`flex-1 min-w-0 overflow-hidden flex flex-col max-md:pt-titlebar max-md:bg-card ${contentHidden ? 'hidden' : ''}`}>
-        {/* Phone header (spec 154 §5.9): the Orbital mark goes home, the
+        {/* Phone header (spec 154 §5.9): the keeper mark goes home, the
             right button opens the project list. Replaces the old Back row. */}
         {isMobile && mobileView === 'content' && (
           <div
@@ -979,23 +979,6 @@ export default function App() {
               )}
             </ProjectDetail>
           </ErrorBoundary>
-        )}
-
-        {/* Spec 154: home is the Workbench — on the first run too (batch
-            1123; the first-run home is gone). 'create' keeps it mounted
-            behind the Create Project dialog's backdrop. */}
-        {onHome && (
-          <WorkbenchPage
-            setRoute={setRoute}
-            projects={projects}
-            agents={agentsAvailable ?? []}
-            phone={isMobile}
-            managerModel={defaultModel}
-            agentStatuses={agentStatuses}
-            statusTicks={statusTicks}
-            sessionStatuses={sessionStatuses}
-            sessionTicks={sessionTicks}
-          />
         )}
 
         {/* 'blocked' route UI (BlockedBadge view) is a later task — minimal stub for now. */}

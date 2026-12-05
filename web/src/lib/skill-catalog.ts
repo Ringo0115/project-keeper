@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -44,7 +44,7 @@ export interface SkillCatalogEntry {
 }
 
 /** The path a built-in carries in its block; never a file. */
-export const BUILTIN_SKILL_PATH_PREFIX = 'orbital:builtin/';
+export const BUILTIN_SKILL_PATH_PREFIX = 'keeper:builtin/';
 
 export interface BuiltinSkillStrings {
   description: string;
@@ -128,7 +128,7 @@ export function __clearSkillCatalogCacheForTests(): void {
   cache.clear();
 }
 
-/** Spec 166: one slot per project and pin (`null` = Orbital, no worker). */
+/** Spec 166: one slot per project and pin (`null` = keeper, no worker). */
 function cacheKey(projectId: string, worker: string | null | undefined): string {
   return worker ? `${projectId}\u0000${worker}` : projectId;
 }

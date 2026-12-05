@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -31,7 +31,7 @@ const DAEMON_PORT = 8348;
 const VITE_PORT = 5274;
 const REPO_ROOT = join(HERE, '..', '..');
 const PYTHON = join(REPO_ROOT, '.venv', 'bin', 'python');
-const PID_FILE = join(homedir(), 'orbital', 'daemon.pid');
+const PID_FILE = join(homedir(), 'keeper', 'daemon.pid');
 const API = `http://127.0.0.1:${DAEMON_PORT}`;
 const SHOTS = join(REPO_ROOT, 'docs', 'screenshots', 'subagent-bubbles');
 
@@ -71,7 +71,7 @@ async function waitForHttp(url: string, timeoutMs: number): Promise<boolean> {
 }
 
 async function createProject(name: string): Promise<string> {
-  const workspace = mkdtempSync(join(tmpdir(), 'orbital-e2e-ws-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'keeper-e2e-ws-'));
   const resp = await fetch(`${API}/api/v2/projects`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -83,7 +83,7 @@ async function createProject(name: string): Promise<string> {
 
 /** Seed a sub-agent transcript with real turn_complete boundary rows; return abs path. */
 function seedTranscript(workspace: string, turns: Array<Record<string, unknown>[]>): string {
-  const dir = join(workspace, 'orbital', 'sub_agents', HANDLE);
+  const dir = join(workspace, 'keeper', 'sub_agents', HANDLE);
   mkdirSync(dir, { recursive: true });
   const path = join(dir, 'run.jsonl');
   const lines: string[] = [];
@@ -98,7 +98,7 @@ function seedTranscript(workspace: string, turns: Array<Record<string, unknown>[
 }
 
 function seedSession(workspace: string, sid: string, messages: Array<Record<string, unknown>>): void {
-  const dir = join(workspace, 'orbital', 'sessions');
+  const dir = join(workspace, 'keeper', 'sessions');
   mkdirSync(dir, { recursive: true });
   const meta = { type: 'session_start', session_id: sid, session_uuid: sid, name: sid, timestamp: T(0) };
   const lines = [meta, ...messages]
@@ -119,11 +119,11 @@ const erroredMarker = (tx: string, ts: string) =>
 
 test.beforeAll(async () => {
   if (singletonHeldByLiveProcess()) {
-    skipReason = `Daemon singleton PID ${PID_FILE} held by a LIVE process (stop Orbital.app to run).`;
+    skipReason = `Daemon singleton PID ${PID_FILE} held by a LIVE process (stop keeper.app to run).`;
     return;
   }
   mkdirSync(SHOTS, { recursive: true });
-  const dataDir = mkdtempSync(join(tmpdir(), 'orbital-e2e-data-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'keeper-e2e-data-'));
   daemon = spawn(
     PYTHON,
     ['-m', 'uvicorn', 'agent_os.api.app:create_app', '--factory', '--port', String(DAEMON_PORT), '--host', '127.0.0.1'],
@@ -179,7 +179,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { vite?.kill('SIGTERM'); daemon?.kill('SIGTERM'); });
 
 async function openProject(page: Page, projectName: string, locale: 'en' | 'zh'): Promise<void> {
-  await page.addInitScript((loc) => { window.localStorage.setItem('orbital.locale', loc); }, locale);
+  await page.addInitScript((loc) => { window.localStorage.setItem('keeper.locale', loc); }, locale);
   await page.goto(`http://127.0.0.1:${VITE_PORT}/`, { waitUntil: 'domcontentloaded' });
   const proj = page.getByText(projectName).first();
   await proj.waitFor({ state: 'visible', timeout: 30_000 });

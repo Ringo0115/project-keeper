@@ -4,7 +4,7 @@
 // of points n (files, edits, memory entries, memory files and sessions). The
 // position t runs from 0 at n0 points to 1 at n1 on a log scale and is eased
 // (smoothstep, so it is flat at both ends); e = ease(t). At and above n1
-// (Orbital-marketing has about 3,000) every factor is exactly 1: the accepted
+// (keeper-marketing has about 3,000) every factor is exactly 1: the accepted
 // look. A tiny project is a small crisp constellation; nothing is invented to
 // fill its space.
 //

@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -29,12 +29,12 @@ function md(content: string, path: string): FileContent {
 }
 
 describe('resolveRelativeLink', () => {
-  const from = 'orbital/imported/claude-code/INDEX.md';
+  const from = 'keeper/imported/claude-code/INDEX.md';
   it('resolves against the file folder', () => {
-    expect(resolveRelativeLink(from, 'a.md')).toBe('orbital/imported/claude-code/a.md');
-    expect(resolveRelativeLink(from, './a.md#part')).toBe('orbital/imported/claude-code/a.md');
-    expect(resolveRelativeLink(from, '../../INDEX.md')).toBe('orbital/INDEX.md');
-    expect(resolveRelativeLink(from, 'my%20note.md')).toBe('orbital/imported/claude-code/my note.md');
+    expect(resolveRelativeLink(from, 'a.md')).toBe('keeper/imported/claude-code/a.md');
+    expect(resolveRelativeLink(from, './a.md#part')).toBe('keeper/imported/claude-code/a.md');
+    expect(resolveRelativeLink(from, '../../INDEX.md')).toBe('keeper/INDEX.md');
+    expect(resolveRelativeLink(from, 'my%20note.md')).toBe('keeper/imported/claude-code/my note.md');
     expect(resolveRelativeLink('README.md', 'docs/x.md')).toBe('docs/x.md');
   });
   it('refuses what is not a plain relative file link', () => {
@@ -49,13 +49,13 @@ describe('FilePreview — relative markdown links', () => {
     const open = vi.fn();
     render(
       <OpenPathContext.Provider value={open}>
-        <FilePreview fileContent={md(INDEX, 'orbital/imported/claude-code/INDEX.md')} loading={false} selectedPath="orbital/imported/claude-code/INDEX.md" />
+        <FilePreview fileContent={md(INDEX, 'keeper/imported/claude-code/INDEX.md')} loading={false} selectedPath="keeper/imported/claude-code/INDEX.md" />
       </OpenPathContext.Provider>,
     );
     fireEvent.click(screen.getByRole('button', { name: 'Coupled steps' }));
-    expect(open).toHaveBeenCalledWith('orbital/imported/claude-code/feedback_coupled_steps.md');
+    expect(open).toHaveBeenCalledWith('keeper/imported/claude-code/feedback_coupled_steps.md');
     fireEvent.click(screen.getByRole('button', { name: 'Up a level' }));
-    expect(open).toHaveBeenLastCalledWith('orbital/imported/README.md');
+    expect(open).toHaveBeenLastCalledWith('keeper/imported/README.md');
     // External stays an external anchor; an escaping path stays inert text.
     expect(screen.getByRole('link', { name: 'Site' }).getAttribute('target')).toBe('_blank');
     expect(screen.queryByRole('button', { name: 'Escape' })).toBeNull();

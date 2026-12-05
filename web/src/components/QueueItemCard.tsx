@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -139,10 +139,10 @@ function SourceChip({ source }: { source: QueueItem['source'] }) {
 
 /**
  * Spec 079 — the worker the user assigned to run this item. Drawn only when
- * one was chosen: an unassigned item is run by Orbital, which is the norm and
+ * one was chosen: an unassigned item is run by keeper, which is the norm and
  * needs no mark. The avatar falls back to a monogram badge for a slug whose
  * agent has since been uninstalled, so a stale choice stays visible rather than
- * silently reading as "Orbital runs it".
+ * silently reading as "keeper runs it".
  */
 function AgentChip({ item }: { item: QueueItem }) {
   const t = useT();

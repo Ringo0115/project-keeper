@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -77,7 +77,7 @@ describe('FirstJourneyTour', () => {
     await waitFor(() => expect(screen.getByTestId('tour-card')).toBeTruthy());
     fireEvent.click(screen.getByTestId('tour-next'));
     expect(stepId()).toBe('agents');
-    expect(screen.getByTestId('tour-card').textContent).toContain('Orbital found Claude Code, Codex on this computer');
+    expect(screen.getByTestId('tour-card').textContent).toContain('keeper found Claude Code, Codex on this computer');
   });
 
   it('skips stops whose anchor is not on screen — no sub-agents, panel not docked — and counts only the rest', async () => {

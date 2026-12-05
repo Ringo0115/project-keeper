@@ -1,4 +1,4 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -12,7 +12,7 @@ About You is read by the agent prompts. The quick-task workspace is stored
 only: keeper's runtime does not consume it.
 
 Unknown fields are ignored rather than rejected: the page only ever sends the
-keys below, and ignoring mirrors ``PUT /projects/{id}`` accepting Orbital-only
+keys below, and ignoring mirrors ``PUT /projects/{id}`` accepting keeper-only
 fields it does not implement.
 """
 

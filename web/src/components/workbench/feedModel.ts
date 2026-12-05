@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -42,7 +42,7 @@ export interface FeedItem {
   waiting: boolean;
   /** The time the card shows (ISO), and the one it sorts by. */
   time: string | null;
-  /** Spec 180: Orbital chose the project — the ✦ before its name (also while
+  /** Spec 180: keeper chose the project — the ✦ before its name (also while
    *  it is still picking). */
   marked: boolean;
   /** Spec 180: being moved from this card (the dot rests). */

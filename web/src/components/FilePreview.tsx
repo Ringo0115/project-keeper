@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -132,7 +132,7 @@ export interface FilePreviewProps {
   onReveal?: (path: string) => void;
   /**
    * Open the previewed HTML file in the browser on the machine running
-   * Orbital. Offered beside `onReveal` (same gating by the parent), and only
+   * keeper. Offered beside `onReveal` (same gating by the parent), and only
    * by an HTML file's preview; omit it and nothing renders.
    */
   onOpenInBrowser?: (path: string) => void;

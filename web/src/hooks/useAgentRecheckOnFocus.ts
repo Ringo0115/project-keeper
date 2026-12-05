@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,7 +7,7 @@
  * back from being away.
  *
  * Since spec 200 nothing re-checks the agents on a timer, and a sign-in
- * changed outside Orbital (`claude auth logout` in a terminal) is invisible to
+ * changed outside keeper (`claude auth logout` in a terminal) is invisible to
  * the daemon's file lookups — the composer kept saying "ready" until Settings
  * was opened. Coming back to the window is the event: the user was somewhere
  * else, which is where such a change happens.

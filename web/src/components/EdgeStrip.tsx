@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -333,13 +333,13 @@ export default function EdgeStrip({
       </button>
 
       {/* Spec 154: the Workbench glyph, a sibling above the rail (a button
-          cannot hold a button). It sits at the height of the list's 工作台
+          cannot hold a button). It sits at the height of the list's 快速工作区
           row icon (2026-11-04), so collapsing or expanding the list keeps the
-          icon in place: brand row 56px + 工作区 header 26px + half the 32px
-          row = 98px below the titlebar band, minus half its own 22px = 87.
+          icon in place: brand row 56px + 8px gap + half the 32px row = 80px
+          below the titlebar band, minus half its own 22px = 69.
           Whenever the list is on screen — docked, or floated by hover — the
-          list's own 工作台 row (with its own blue dot) is right beside it, so
-          the glyph steps aside (2026-11-18: it read as a duplicate). It is
+          list's own 快速工作区 row (with its own blue dot) is right beside it,
+          so the glyph steps aside (2026-11-18: it read as a duplicate). It is
           absolutely placed, so its going moves nothing else on the rail, and
           it is not part of the hover zones, so its going cannot close the
           list. The band itself passes clicks to the rail; only the glyph
@@ -349,11 +349,11 @@ export default function EdgeStrip({
           <button
             type="button"
             data-testid="strip-workbench"
-            aria-label={t('workbench.title')}
+            aria-label={t('workspace.zone.label')}
             aria-current={homeActive ? 'page' : undefined}
             aria-keyshortcuts={homeShortcutLabel() === '⌘0' ? 'Meta+0' : 'Control+0'}
             onClick={onHome}
-            className={`pointer-events-auto relative mt-[87px] flex h-[22px] w-5 items-center justify-center rounded-[5px] focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+            className={`pointer-events-auto relative mt-[69px] flex h-[22px] w-5 items-center justify-center rounded-[5px] focus:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
               homeActive ? 'text-accent' : 'text-secondary hover:text-primary'
             }`}
           >

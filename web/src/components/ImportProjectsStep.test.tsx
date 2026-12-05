@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -34,7 +34,7 @@ const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 const DATA: ImportableResponse = {
   status: 'ready',
   candidates: [
-    { source: 'claude-code', name: 'orbital-test', path: '/Users/x/orbital-test', session_count: 223, last_activity: iso(DAY), already_imported: false, kind: 'folder', minor: false, is_git: true, by_agent: { 'claude-code': 182, codex: 41 } },
+    { source: 'claude-code', name: 'keeper-test', path: '/Users/x/keeper-test', session_count: 223, last_activity: iso(DAY), already_imported: false, kind: 'folder', minor: false, is_git: true, by_agent: { 'claude-code': 182, codex: 41 } },
     { source: 'codex', name: 'website', path: '/Users/x/website', session_count: 9, last_activity: iso(3 * DAY), already_imported: true, kind: 'folder', minor: false, is_git: true, by_agent: { codex: 9 } },
     { source: 'claude-code', name: 'scratch-a', path: '/Users/x/scratch-a', session_count: 2, last_activity: iso(5 * DAY), already_imported: false, kind: 'folder', minor: true, is_git: false, by_agent: { 'claude-code': 2 } },
     { source: 'codex', name: 'scratch-b', path: '/Users/x/scratch-b', session_count: 1, last_activity: iso(6 * DAY), already_imported: false, kind: 'folder', minor: true, is_git: false, by_agent: { codex: 1 } },
@@ -70,7 +70,7 @@ beforeEach(() => {
   apiMock.mockReset();
   importResponse = async () => ({
     created: [
-      { project_id: 'p_orb', name: 'orbital-test', workspace: '/Users/x/orbital-test', from: 'folder' },
+      { project_id: 'p_orb', name: 'keeper-test', workspace: '/Users/x/keeper-test', from: 'folder' },
       { project_id: 'p_decks', name: 'decks', workspace: '/Users/x/Desktop/decks', from: 'group' },
     ],
     skipped: [],
@@ -88,11 +88,11 @@ const check = (testId: string) => screen.getByTestId(testId) as HTMLInputElement
 describe('ImportProjectsStep — what is offered, and checked', () => {
   it('checks the worked-in folders, shows imported ones as imported, and collapses the minor ones', () => {
     render(<ImportProjectsStep scan={scanOf()} onImported={vi.fn()} />);
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(true);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(true);
     expect(screen.queryByTestId('import-check-/Users/x/website')).toBeNull();
     expect(screen.getByTestId('import-imported-/Users/x/website').textContent).toBe('Already imported');
     // per-agent counts, biggest first
-    expect(screen.getByTestId('import-candidate-/Users/x/orbital-test').textContent).toContain('Claude Code 182 · Codex 41');
+    expect(screen.getByTestId('import-candidate-/Users/x/keeper-test').textContent).toContain('Claude Code 182 · Codex 41');
 
     const toggle = screen.getByTestId('import-minor-toggle');
     expect(toggle.textContent).toBe('2 more folders with one or two conversations');
@@ -126,10 +126,10 @@ describe('ImportProjectsStep — what is offered, and checked', () => {
 describe('ImportProjectsStep — the Import count', () => {
   it('counts checked folders plus checked groups that have a folder', () => {
     render(<ImportProjectsStep scan={scanOf()} onImported={vi.fn()} />);
-    // orbital-test + grp_decks; grp_loose has no folder; minor ones unchecked.
+    // keeper-test + grp_decks; grp_loose has no folder; minor ones unchecked.
     expect(submit().textContent).toBe('Import 2 projects');
 
-    fireEvent.click(check('import-check-/Users/x/orbital-test'));
+    fireEvent.click(check('import-check-/Users/x/keeper-test'));
     expect(submit().textContent).toBe('Import 1 project');
 
     fireEvent.click(screen.getByTestId('import-minor-toggle'));
@@ -190,7 +190,7 @@ describe('ImportProjectsStep — section checkboxes (spec 178 §5.1)', () => {
   it('clearing both sections disables Import; ticking folders again restores the non-minor rows only', () => {
     render(<ImportProjectsStep scan={scanOf()} onImported={vi.fn()} />);
     fireEvent.click(folders());
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(false);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(false);
     expect(folders().checked).toBe(false);
     fireEvent.click(groupsToggle());
     expect(check('import-group-check-grp_decks').checked).toBe(false);
@@ -198,7 +198,7 @@ describe('ImportProjectsStep — section checkboxes (spec 178 §5.1)', () => {
     expect(submit().disabled).toBe(true);
     expect(submit().textContent).toBe('Import 0 projects');
     fireEvent.click(folders());
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(true);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(true);
     fireEvent.click(screen.getByTestId('import-minor-toggle'));
     expect(check('import-check-/Users/x/scratch-a').checked).toBe(false);
     expect(check('import-check-/Users/x/scratch-b').checked).toBe(false);
@@ -207,13 +207,13 @@ describe('ImportProjectsStep — section checkboxes (spec 178 §5.1)', () => {
   it('one manual untick shows the indeterminate state; with the minor rows open, a tick takes them too', () => {
     render(<ImportProjectsStep scan={scanOf()} onImported={vi.fn()} />);
     fireEvent.click(screen.getByTestId('import-minor-toggle'));
-    // orbital-test ticked, the two minor rows not: some.
+    // keeper-test ticked, the two minor rows not: some.
     expect(folders().indeterminate).toBe(true);
     expect(folders().checked).toBe(false);
     fireEvent.click(folders()); // something ticked: clears the section
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(false);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(false);
     fireEvent.click(folders()); // nothing ticked: ticks every row on screen
-    for (const p of ['orbital-test', 'scratch-a', 'scratch-b']) {
+    for (const p of ['keeper-test', 'scratch-a', 'scratch-b']) {
       expect(check(`import-check-/Users/x/${p}`).checked).toBe(true);
     }
     expect(folders().checked).toBe(true);
@@ -229,7 +229,7 @@ describe('ImportProjectsStep — section checkboxes (spec 178 §5.1)', () => {
     fireEvent.click(folders());
     fireEvent.click(screen.getByTestId('import-minor-toggle'));
     expect(check('import-check-/Users/x/scratch-a').checked).toBe(false);
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(false);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(false);
   });
 
   it('a groups-only list has its checkbox; a folders section of imported rows only has none', () => {
@@ -248,7 +248,7 @@ describe('ImportProjectsStep — section checkboxes (spec 178 §5.1)', () => {
       already_imported: false, kind: 'folder', minor: false, is_git: true, by_agent: {} };
     rerender(<ImportProjectsStep scan={scanOf({ importable: { ...DATA, candidates: [...DATA.candidates, late] } })} onImported={vi.fn()} />);
     expect(check('import-check-/Users/x/late').checked).toBe(false);
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(true);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(true);
     expect(folders().indeterminate).toBe(true);
   });
 });
@@ -279,12 +279,12 @@ describe('ImportProjectsStep — git repos keep arriving while the list is open 
       rerender(<ImportProjectsStep scan={scanOf({ settled: false, importable: answer(more) })} onImported={vi.fn()} />);
     }
     rerender(<ImportProjectsStep scan={scanOf({ settled: true, importable: answer(['r1', 'r2', 'r3', 'r4', 'r5'], 'ready') })} onImported={vi.fn()} />);
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(true);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(true);
     expect(check('import-check-/Users/x/r1').checked).toBe(false);
     expect(check('import-check-/Users/x/r2').checked).toBe(true);
     for (const late of ['r3', 'r4', 'r5']) expect(check(`import-check-/Users/x/${late}`).checked).toBe(false);
     expect(folders().indeterminate).toBe(true);
-    expect(rows()).toEqual(['orbital-test', 'r1', 'r2', 'r3', 'r4', 'r5']);
+    expect(rows()).toEqual(['keeper-test', 'r1', 'r2', 'r3', 'r4', 'r5']);
     expect(submit().textContent).toBe('Import 2 projects');
   });
 
@@ -316,7 +316,7 @@ describe('ImportProjectsStep — Import', () => {
     render(<ImportProjectsStep scan={scanOf()} onImported={onImported} />);
     fireEvent.click(screen.getByTestId('import-group-choose-grp_loose'));
     fireEvent.click(screen.getByTestId('fake-browser'));
-    fireEvent.click(check('import-check-/Users/x/orbital-test')); // uncheck one
+    fireEvent.click(check('import-check-/Users/x/keeper-test')); // uncheck one
 
     await act(async () => { fireEvent.click(submit()); });
 
@@ -364,7 +364,7 @@ describe('ImportProjectsStep — while the scan runs', () => {
         onImported={vi.fn()}
       />,
     );
-    expect(screen.getByTestId('import-candidate-/Users/x/orbital-test')).toBeTruthy();
+    expect(screen.getByTestId('import-candidate-/Users/x/keeper-test')).toBeTruthy();
     expect(screen.getByTestId('import-groups-scanning').textContent).toBe('Still reading your conversations…');
   });
 
@@ -389,13 +389,13 @@ describe('ImportProjectsStep — rows that arrive after the user started choosin
 
   it('after an uncheck, rows that show up later arrive unchecked, and only what the user kept is imported', async () => {
     const { rerender } = render(<ImportProjectsStep scan={scanOf({ settled: false, importable: FIRST })} onImported={vi.fn()} />);
-    fireEvent.click(check('import-check-/Users/x/orbital-test'));
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(false);
+    fireEvent.click(check('import-check-/Users/x/keeper-test'));
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(false);
 
     rerender(<ImportProjectsStep scan={scanOf({ importable: READY })} onImported={vi.fn()} />);
     // The unchecked row stays unchecked; the two that were not on screen
     // when the user chose come in unchecked too (the "5th row" re-checked).
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(false);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(false);
     expect(check('import-check-/Users/x/later').checked).toBe(false);
     expect(check('import-group-check-grp_decks').checked).toBe(false);
     expect(submit().disabled).toBe(true);
@@ -411,7 +411,7 @@ describe('ImportProjectsStep — rows that arrive after the user started choosin
   it('before the user touches anything, later rows arrive checked (everything offered checked)', () => {
     const { rerender } = render(<ImportProjectsStep scan={scanOf({ settled: false, importable: FIRST })} onImported={vi.fn()} />);
     rerender(<ImportProjectsStep scan={scanOf({ importable: READY })} onImported={vi.fn()} />);
-    expect(check('import-check-/Users/x/orbital-test').checked).toBe(true);
+    expect(check('import-check-/Users/x/keeper-test').checked).toBe(true);
     expect(check('import-check-/Users/x/later').checked).toBe(true);
     expect(check('import-group-check-grp_decks').checked).toBe(true);
   });

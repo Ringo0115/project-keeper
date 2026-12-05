@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -28,7 +28,7 @@ interface TasksStatusLineProps {
   /** The Tasks page is open (row variant): the line shows as the chosen row. */
   selected?: boolean;
   /** Show the `/automate` hint when nothing is scheduled. False on a
-   *  keyless project (2026-11-09): `/automate` needs Orbital's own agent, so
+   *  keyless project (2026-11-09): `/automate` needs keeper's own agent, so
    *  the empty state keeps only its title. */
   teach?: boolean;
 }

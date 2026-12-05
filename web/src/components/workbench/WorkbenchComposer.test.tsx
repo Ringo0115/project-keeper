@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,7 +7,7 @@
 /**
  * The Workbench composer on its own: the Enter that commits an IME candidate
  * (Safari/WKWebView: `isComposing` false, `keyCode` 229) must not send.
- * Keyless, the agent picker's Orbital row is greyed and opens the model
+ * Keyless, the agent picker's keeper row is greyed and opens the model
  * settings; a worker unchecked for the picked project is not offered.
  */
 
@@ -66,32 +66,32 @@ const optionLabels = (pop: HTMLElement) =>
   Array.from(pop.querySelectorAll('[role="option"]')).map((o) => o.querySelector('.wb-n1')?.textContent);
 
 describe('WorkbenchComposer — agent picker', () => {
-  it('keyless: the Orbital row is greyed with the key note, and a click opens the model settings', () => {
+  it('keyless: the keeper row is greyed with the key note, and a click opens the model settings', () => {
     const { onSend, pop } = openAgentPicker({ keyless: true });
-    const orbital = screen.getByTestId('wb-opt-orbital');
-    expect(orbital).toHaveAttribute('aria-disabled', 'true');
-    expect(orbital.className).toMatch(/\bis-off\b/);
-    expect(orbital.textContent).toContain('API');
-    expect(optionLabels(pop).filter((n) => n === 'Orbital')).toHaveLength(1);
+    const keeper = screen.getByTestId('wb-opt-keeper');
+    expect(keeper).toHaveAttribute('aria-disabled', 'true');
+    expect(keeper.className).toMatch(/\bis-off\b/);
+    expect(keeper.textContent).toContain('API');
+    expect(optionLabels(pop).filter((n) => n === 'keeper')).toHaveLength(1);
     const opened = vi.fn();
     window.addEventListener('open-global-settings', opened);
-    fireEvent.click(orbital);
+    fireEvent.click(keeper);
     window.removeEventListener('open-global-settings', opened);
     expect(opened).toHaveBeenCalledTimes(1);
     expect((opened.mock.calls[0][0] as CustomEvent).detail).toEqual({ section: 'llm' });
     expect(screen.queryByTestId('wb-pop-agent')).toBeNull();
-    // Orbital was not picked: the chip still reads 自动 and a send carries no agent.
+    // keeper was not picked: the chip still reads 自动 and a send carries no agent.
     fireEvent.change(screen.getByTestId('wb-composer-input'), { target: { value: 'hi' } });
     fireEvent.keyDown(screen.getByTestId('wb-composer-input'), { key: 'Enter', keyCode: 13 });
     expect(onSend.mock.calls[0][0]).toMatchObject({ agent: null });
   });
 
-  it('keyed: the Orbital row is a plain, selectable row', () => {
+  it('keyed: the keeper row is a plain, selectable row', () => {
     openAgentPicker();
-    expect(screen.queryByTestId('wb-opt-orbital')).toBeNull();
+    expect(screen.queryByTestId('wb-opt-keeper')).toBeNull();
     const pop = screen.getByTestId('wb-pop-agent');
-    const orbital = Array.from(pop.querySelectorAll('[role="option"]')).find((o) => o.textContent?.includes('Orbital'))!;
-    expect(orbital).not.toHaveAttribute('aria-disabled');
+    const keeper = Array.from(pop.querySelectorAll('[role="option"]')).find((o) => o.textContent?.includes('keeper'))!;
+    expect(keeper).not.toHaveAttribute('aria-disabled');
   });
 
   it('a worker unchecked for the picked project is not offered', () => {
@@ -104,7 +104,7 @@ describe('WorkbenchComposer — agent picker', () => {
   it('with no project picked (自动) every worker is offered', () => {
     const projects = [{ ...PROJECTS[0], disabled_sub_agents: ['pi'] } as Project];
     const { pop } = openAgentPicker({ projects });
-    expect(optionLabels(pop)).toEqual(expect.arrayContaining(['Orbital', 'Claude Code', 'Pi']));
+    expect(optionLabels(pop)).toEqual(expect.arrayContaining(['keeper', 'Claude Code', 'Pi']));
   });
 });
 
@@ -124,7 +124,7 @@ describe('WorkbenchComposer — the / picker', () => {
   };
   const TASK = {
     key: 'task planning', name: 'Task Planning', description: 'Plan.', source: 'project',
-    path: '/ws/orbital/skills/task-planning/SKILL.md', dir_name: 'task-planning',
+    path: '/ws/keeper/skills/task-planning/SKILL.md', dir_name: 'task-planning',
   };
   const QT = { project_id: 'qt', name: 'Quick Tasks', workspace: '/ws/qt', is_scratch: true,
     effective_pinned_target: null } as Project;
@@ -205,7 +205,7 @@ describe('WorkbenchComposer — the / picker', () => {
     expect(names()).not.toContain('review');
   });
 
-  it('自动 agent with no pin lists Orbital\'s own entries (skills and /automate), no worker commands', async () => {
+  it('自动 agent with no pin lists keeper\'s own entries (skills and /automate), no worker commands', async () => {
     mount();
     await type('/');
     expect(catalogPaths).toContain('/api/v2/projects/qt/skill-catalog');
@@ -258,7 +258,7 @@ describe('WorkbenchComposer — the / picker', () => {
 describe('WorkbenchComposer — weekly usage ring (2026-11-30)', () => {
   afterEach(() => act(() => __resetAgentAvailability()));
 
-  it('shows beside an explicitly picked worker with a weekly reading; not on 自动 or Orbital', () => {
+  it('shows beside an explicitly picked worker with a weekly reading; not on 自动 or keeper', () => {
     act(() => setAgentAvailability([{
       slug: 'claude-code', name: 'Claude Code', installed: true, ready: true,
       quota: {
@@ -275,7 +275,7 @@ describe('WorkbenchComposer — weekly usage ring (2026-11-30)', () => {
     fireEvent.click(screen.getByRole('option', { name: /Claude Code/ }));
     expect(screen.getByTestId('usage-ring-fill').dataset.pct).toBe('83');
     fireEvent.click(screen.getByTestId('wb-chip-agent'));
-    fireEvent.click(screen.getAllByRole('option').find((o) => o.textContent?.includes('Orbital'))!);
+    fireEvent.click(screen.getAllByRole('option').find((o) => o.textContent?.includes('keeper'))!);
     expect(screen.queryByTestId('usage-ring')).toBeNull();
   });
 });
@@ -318,7 +318,7 @@ describe('WorkbenchComposer — thinking level in the UI language (2026-12-02)',
     param_schema: { effort: { allowed: ['low', 'medium', 'high'] } },
   }];
   async function modelLineOf(locale: 'en' | 'zh') {
-    localStorage.setItem('orbital.locale', locale);
+    localStorage.setItem('keeper.locale', locale);
     vi.mocked(api).mockImplementation(((path: string) =>
       Promise.resolve(path.includes('/settings/sub-agents') ? ENTRY : [])) as never);
     render(
@@ -332,7 +332,7 @@ describe('WorkbenchComposer — thinking level in the UI language (2026-12-02)',
     return row.querySelector('.wb-n2')?.textContent;
   }
   afterEach(() => {
-    localStorage.removeItem('orbital.locale');
+    localStorage.removeItem('keeper.locale');
     vi.mocked(api).mockImplementation((() => Promise.resolve([])) as never);
   });
 

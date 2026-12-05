@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -29,7 +29,7 @@ function routeApi(overrides: {
   apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : undefined;
     if (path.endsWith('/locate-prompt')) {
-      return { slug: 'codex', prompt: 'Orbital (a desktop app) could not find Codex on this machine.' };
+      return { slug: 'codex', prompt: 'keeper (a desktop app) could not find Codex on this machine.' };
     }
     if (path.endsWith('/locate/test')) {
       return overrides.test
@@ -75,10 +75,10 @@ describe('NotDetectedRow (the locate card)', () => {
       <NotDetectedRow
         slug="codex"
         name="Codex"
-        fallbackHint="Or point Orbital at a Codex you installed yourself."
+        fallbackHint="Or point keeper at a Codex you installed yourself."
       />,
     );
-    expect(row()).toHaveTextContent('Or point Orbital at a Codex you installed yourself.');
+    expect(row()).toHaveTextContent('Or point keeper at a Codex you installed yourself.');
     expect(row()).not.toHaveTextContent('Copy a prompt into Codex and paste its answer below.');
     // The prompt is still on offer: the copy button stays.
     expect(screen.getByTestId('sub-agent-locate-copy-codex')).toBeInTheDocument();
@@ -105,7 +105,7 @@ describe('NotDetectedRow (the locate card)', () => {
     render(<NotDetectedRow slug="codex" name="Codex" />);
     fireEvent.click(screen.getByTestId('sub-agent-locate-copy-codex'));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(
-      'Orbital (a desktop app) could not find Codex on this machine.'));
+      'keeper (a desktop app) could not find Codex on this machine.'));
     expect(screen.getByTestId('sub-agent-locate-copy-codex')).toHaveTextContent('Copied');
     fireEvent.click(screen.getByTestId('sub-agent-locate-copy-codex'));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
@@ -195,7 +195,7 @@ describe('NotDetectedRow (the locate card)', () => {
   });
 
   it('renders in Simplified Chinese', () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     render(
       <LocaleProvider>
         <NotDetectedRow slug="codex" name="Codex" overridePath="/x/codex" overrideMissing />

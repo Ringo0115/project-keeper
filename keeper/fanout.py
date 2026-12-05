@@ -1,6 +1,6 @@
 """fanout 批次记录：一次并行派发的落盘状态 + 只收尾一次。
 
-对齐 Orbital 的 ``agent_os/daemon_v2/fanout.py``：一组并行任务由
+对齐 upstream 的 ``agent_os/daemon_v2/fanout.py``：一组并行任务由
 ``FanoutGroup`` 持有，每个任务的状态只有 ``running`` 与非终态之分，
 终止事件经 ``absorb_terminal`` 单一入口吸收，最后一个任务落地时整组
 ``resolve`` 一次。keeper 没有常驻 daemon，所以组状态落盘到
@@ -118,7 +118,7 @@ class FanoutBatch:
                transcript: str | None = None) -> bool:
         """吸收一个任务的终止事件；已经终态的任务重复上报不会翻状态。
 
-        与 Orbital 的 ``absorb_terminal`` 一致：幂等，且最后一个任务落地
+        与 keeper 的 ``absorb_terminal`` 一致：幂等，且最后一个任务落地
         时整组收尾一次（``resolved`` 之后再来的事件一律忽略）。
         """
         with self._lock:

@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -49,8 +49,8 @@ vi.mock('../hooks/useWebSocket', () => ({
 
 const project: Project = {
   project_id: 'project-1',
-  name: 'Orbital',
-  workspace: '/tmp/orbital',
+  name: 'keeper',
+  workspace: '/tmp/keeper',
   model: 'test-model',
   api_key: '',
   base_url: null,
@@ -61,7 +61,7 @@ const project: Project = {
 
 /**
  * Project settings → Skills: a project skill whose name is already in
- * Orbital's global list shows as shared (the check) on load, so the shared
+ * keeper's global list shows as shared (the check) on load, so the shared
  * state survives a reload; the others offer the share action.
  */
 describe('SettingsView skills — shared with all projects', () => {
@@ -82,7 +82,7 @@ describe('SettingsView skills — shared with all projects', () => {
             { source: 'global', path: '/d/skills', editable: true, exists: true, skills: [
               { name: 'weekly-report', description: 'x', source: 'global', path: '/d/skills/weekly-report/SKILL.md', dir_name: 'weekly-report', editable: true },
             ] },
-            // A home-folder skill of the same name is not "shared by Orbital".
+            // A home-folder skill of the same name is not "shared by keeper".
             { source: 'claude', path: '/u/.claude/skills', editable: false, exists: true, skills: [
               { name: 'invoice-flow', description: 'x', source: 'claude', path: '/u/.claude/skills/invoice-flow/SKILL.md', dir_name: 'invoice-flow', editable: false },
             ] },

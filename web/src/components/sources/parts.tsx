@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -145,7 +145,7 @@ export function AgentLogo({ slug, label }: { slug: string | null; label?: string
   const s = slug || MAIN_AGENT_HANDLE;
   const icon = getAgentIcon(s);
   return (
-    <span className={`av${s === MAIN_AGENT_HANDLE ? ' is-orb' : ''}`} title={label}>
+    <span className={`av${s === MAIN_AGENT_HANDLE ? ' is-keeper' : ''}`} title={label}>
       {icon.src ? <img src={icon.src} alt={label ?? s} /> : null}
     </span>
   );

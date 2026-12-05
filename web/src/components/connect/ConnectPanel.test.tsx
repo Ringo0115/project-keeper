@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -120,7 +120,7 @@ beforeEach(() => {
   resetCatalogCache();
   calls = { check: [], save: [] };
   holdCheck = null;
-  localStorage.setItem('orbital.locale', 'en');
+  localStorage.setItem('keeper.locale', 'en');
 });
 afterEach(() => cleanup());
 
@@ -430,7 +430,7 @@ describe('ConnectPanel — editing a saved card', () => {
 
 describe('ConnectPanel — carried over from the old form', () => {
   it('zh UI: a two-region provider opens on China (en opens on Global, above)', async () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     mockApi();
     const { LocaleProvider } = await import('../../i18n/LocaleContext');
     render(

@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -49,7 +49,7 @@ export function revealLabelKey(nav?: NavigatorLike): StringKey {
  * The sub-agent "not detected" row's next step names the PATH fix for the OS
  * the UI runs on — the daemon's machine whenever the row is actionable (the
  * packaged app, a browser on localhost). `~/.zprofile` is macOS-only; Windows
- * reads the user PATH from the environment-variables dialog and Orbital only
+ * reads the user PATH from the environment-variables dialog and keeper only
  * picks a change up after a restart. Anything else gets the OS-neutral line.
  */
 export function notDetectedHintKey(nav?: NavigatorLike): StringKey {

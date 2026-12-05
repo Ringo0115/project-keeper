@@ -1,9 +1,9 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Spec 090 test fixture: a generated, non-confidential Word 97 (.doc) file.
-// Built from a python-docx document ("Orbital preview fixture 预览样例", a red
+// Built from a python-docx document ("keeper preview fixture 预览样例", a red
 // run and a 2x2 table) converted with LibreOffice
 // (soffice --headless --convert-to doc). Base64 so the test needs no Node APIs.
 export const TINY_GENERATED_DOC_BASE64 = [

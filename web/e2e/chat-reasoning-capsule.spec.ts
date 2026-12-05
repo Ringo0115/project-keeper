@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -32,8 +32,8 @@
 //
 // SINGLETON NOTE
 // ─────────────────────────────────────────────────────────────────────────
-// The daemon enforces a process singleton at ~/orbital/daemon.pid
-// (pid_file.py) acquired in create_app. If the packaged Orbital.app is running
+// The daemon enforces a process singleton at ~/.keeper/daemon.pid
+// (pid_file.py) acquired in create_app. If the packaged keeper.app is running
 // it holds that lock; a second daemon can't boot. This spec detects a LIVE
 // holder up front and skips cleanly (never fakes a pass). A *stale* lock (dead
 // PID) is ignored — the daemon overwrites it on boot.
@@ -50,7 +50,7 @@ const DAEMON_PORT = 8347;
 const VITE_PORT = 5273;
 const REPO_ROOT = join(HERE, '..', '..');
 const PYTHON = join(REPO_ROOT, '.venv', 'bin', 'python');
-const PID_FILE = join(homedir(), 'orbital', 'daemon.pid');
+const PID_FILE = join(homedir(), 'keeper', 'daemon.pid');
 const API = `http://127.0.0.1:${DAEMON_PORT}`;
 
 const TS = '2026-06-03T10:00:00Z';
@@ -97,13 +97,13 @@ async function waitForHttp(url: string, timeoutMs: number): Promise<boolean> {
   return false;
 }
 
-/** Seed a session JSONL under {workspace}/orbital/sessions/{sid}.jsonl. */
+/** Seed a session JSONL under {workspace}/keeper/sessions/{sid}.jsonl. */
 function seedSession(
   workspace: string,
   sid: string,
   messages: Array<Record<string, unknown>>,
 ): void {
-  const dir = join(workspace, 'orbital', 'sessions');
+  const dir = join(workspace, 'keeper', 'sessions');
   mkdirSync(dir, { recursive: true });
   const meta = { type: 'session_start', session_id: sid, session_uuid: sid, name: sid, timestamp: TS };
   const lines = [meta, ...messages]
@@ -114,7 +114,7 @@ function seedSession(
 
 /** Create a project pointing at a fresh workspace; returns the workspace path. */
 async function createProject(name: string): Promise<string> {
-  const workspace = mkdtempSync(join(tmpdir(), 'orbital-e2e-ws-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'keeper-e2e-ws-'));
   const resp = await fetch(`${API}/api/v2/projects`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -130,14 +130,14 @@ test.beforeAll(async () => {
   if (singletonHeldByLiveProcess()) {
     skipReason =
       `Daemon singleton PID file ${PID_FILE} is held by a LIVE process ` +
-      `(likely the packaged Orbital.app on :8000). Stop it to run this spec.`;
+      `(likely the packaged keeper.app on :8000). Stop it to run this spec.`;
     return;
   }
 
-  const dataDir = mkdtempSync(join(tmpdir(), 'orbital-e2e-data-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'keeper-e2e-data-'));
 
   // Boot isolated daemon. uvicorn --factory calls create_app() with no arg, so
-  // persisted state defaults to CWD-relative ./orbital-data; we isolate by
+  // persisted state defaults to CWD-relative ./keeper-data; we isolate by
   // running with CWD = throwaway temp dir and PYTHONPATH = repo root.
   daemon = spawn(
     PYTHON,

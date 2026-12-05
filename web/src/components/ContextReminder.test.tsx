@@ -47,7 +47,7 @@ describe('ContextReminder', () => {
 
     rerender(
       <LocaleProvider>
-        <ContextReminder stats={makeStats(699)} sessionId="s1" />
+        <ContextReminder stats={makeStats(690)} sessionId="s1" />
       </LocaleProvider>,
     );
     expect(screen.queryByTestId('context-reminder')).toBeNull();

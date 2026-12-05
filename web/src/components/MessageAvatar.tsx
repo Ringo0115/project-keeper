@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -16,7 +16,7 @@ interface MessageAvatarProps {
   /**
    * For the agent variant: a sub-agent handle (e.g. "claude-code"), which
    * selects that vendor's mark. Omitted/empty means the row belongs to
-   * Orbital's own management agent, which resolves to the Orbital logo through
+   * keeper's own management agent, which resolves to the keeper logo through
    * the same lookup — every agent row gets its identity from one mechanism.
    */
   agentHandle?: string;
@@ -34,7 +34,7 @@ const AVATAR_BOX = 'shrink-0 w-[26px] h-[26px] rounded-md flex items-center just
 /**
  * The 26×26 avatar box that leads each message row in the flat avatar-log
  * layout (Design §5). User avatars are a solid primary square with initials;
- * every agent — Orbital itself included — shows its own mark, falling back to a
+ * every agent — keeper itself included — shows its own mark, falling back to a
  * brand-coloured monogram badge of the same size and shape if the image is
  * missing or fails to load.
  */
@@ -64,13 +64,13 @@ export default function MessageAvatar({ variant, label, agentHandle }: MessageAv
         data-variant="agent"
         data-agent-handle={agentHandle}
         // On Graphite every mark sits on a white tile, app-icon style, in its
-        // vendor colours — Orbital's PNG already carries one, and black marks
+        // vendor colours — keeper's PNG already carries one, and black marks
         // (Codex, Cursor, Kimi, Pi) and dark blues would sink into the card.
         className={`${AVATAR_BOX} bg-card border border-border/60 p-[3px] overflow-hidden dark:bg-logo-tile dark:border-transparent`}
       >
         <img
           src={icon.src}
-          alt={agentHandle ?? 'Orbital'}
+          alt={agentHandle ?? 'keeper'}
           onError={() => setImageFailed(true)}
           className="w-full h-full object-contain"
         />

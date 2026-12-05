@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -7,18 +7,18 @@
  * the rules can be tested without a DOM.
  *
  * Three bands: Agents, Projects (only when the history scan found something),
- * the Orbital Agent. Everything starts open. Folded, a band is one line that
+ * the keeper Agent. Everything starts open. Folded, a band is one line that
  * says its value; the Projects band's line is the import line itself, so it
  * has no folded form of its own — "查看全部 / Review" turns it into the
  * working area instead.
  *
- *  - Review takes the room: Agents and the Orbital Agent fold while it is
+ *  - Review takes the room: Agents and the keeper Agent fold while it is
  *    open, and closing it (完成, its header, Esc) puts back what was there.
- *  - Starting to work in the Orbital band (focusing the key field, picking a
- *    tile) folds Agents. A passing key never folds the Orbital band.
+ *  - Starting to work in the keeper band (focusing the key field, picking a
+ *    tile) folds Agents. A passing key never folds the keeper band.
  *  - A band folded by hand stays folded until it is opened by hand. Opening
  *    a band by hand ends the focus that pushed it aside.
- *  - With nothing ready (no signed-in agent, the Orbital Agent not
+ *  - With nothing ready (no signed-in agent, the keeper Agent not
  *    connected) the bands that hold the way in never fold by themselves.
  */
 
@@ -36,7 +36,7 @@ export interface FoldState {
 export interface FoldInputs {
   /** Agents installed AND signed in. */
   ready: number;
-  /** The Orbital Agent passed its test or signed in. */
+  /** The keeper Agent passed its test or signed in. */
   connected: boolean;
   /** The Projects band is on screen. */
   hasProjects: boolean;
@@ -77,7 +77,7 @@ export function toggleBand(s: FoldState, band: FoldBand, inp: FoldInputs): FoldS
   return { col: { ...s.col, [band]: false }, focus, prevFocus };
 }
 
-/** The user started working in the Orbital band (key field, a tile). */
+/** The user started working in the keeper band (key field, a tile). */
 export function engageOrb(s: FoldState): FoldState {
   return s.focus === null ? { ...s, focus: 'orb' } : s;
 }
@@ -95,7 +95,7 @@ export function closeReview(s: FoldState): FoldState {
 }
 
 /**
- * The Start gate: at least one agent installed AND signed in, or the Orbital
+ * The Start gate: at least one agent installed AND signed in, or the keeper
  * Agent connected (a passing key or a sign-in). A signed-out agent does not
  * count: it could not answer the first message.
  */

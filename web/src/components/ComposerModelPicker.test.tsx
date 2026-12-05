@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -9,11 +9,11 @@
  * composer's control row. It is the spec 149 model + thinking choice moved
  * out of the pin menu onto its own control:
  *
- *  - Orbital is the target: the project's credential card (the same project
+ *  - keeper is the target: the project's credential card (the same project
  *    PUT Project Settings makes), Default following the global card;
  *  - a worker is the target: that worker's model and thinking for this
  *    conversation, from the existing worker model data;
- *  - a worker with no model choice in Orbital (DSH) shows no picker at all.
+ *  - a worker with no model choice in keeper (DSH) shows no picker at all.
  */
 
 import { render, screen, cleanup, fireEvent, act, within } from '@testing-library/react';
@@ -29,7 +29,7 @@ import { LocaleProvider } from '../i18n/LocaleContext';
 
 afterEach(() => {
   cleanup();
-  localStorage.removeItem('orbital.locale');
+  localStorage.removeItem('keeper.locale');
 });
 
 const CLAUDE: WorkerModelInfo = {
@@ -104,12 +104,12 @@ describe('model line helpers', () => {
       settingsModel: 'opus', model: null, effort: 'high',
     });
     expect(workerModelInfo({ slug: 'x', param_schema: { model: { allowed: null } } }, undefined)?.models).toBeNull();
-    // DSH: no model and no thinking in Orbital → no picker data at all.
+    // DSH: no model and no thinking in keeper → no picker data at all.
     expect(workerModelInfo({ slug: 'dsh', param_schema: {} }, undefined)).toBeNull();
   });
 });
 
-describe('ComposerModelPicker — Orbital is the target', () => {
+describe('ComposerModelPicker — keeper is the target', () => {
   it('shows the project card with its provider mark', () => {
     renderPicker(null);
     expect(trigger().textContent).toContain('DeepSeek v4.1 · OpenCode Go');
@@ -169,7 +169,7 @@ describe('ComposerModelPicker — a worker is the target', () => {
     expect(trigger().textContent).toContain('gpt-5.6 · low');
   });
 
-  it('a worker with no model choice in Orbital shows no picker', () => {
+  it('a worker with no model choice in keeper shows no picker', () => {
     const { container } = renderPicker('dsh');
     expect(container.innerHTML).toBe('');
   });
@@ -254,7 +254,7 @@ describe('ComposerModelPicker — closing', () => {
 
 describe('ComposerModelPicker in Chinese', () => {
   it('renders the section labels in zh', () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     render(
       <LocaleProvider>
         <ComposerModelPicker target="claude-code" models={models()} />
@@ -266,7 +266,7 @@ describe('ComposerModelPicker in Chinese', () => {
   });
 
   it('thinking levels read 低 / 中 / 高 / 极高 / 最高 in zh, in the menu and on the pill', () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     render(
       <LocaleProvider>
         <ComposerModelPicker target="claude-code" models={models({ workers: { 'claude-code': { ...CLAUDE, effort: 'xhigh' } } })} />
@@ -281,7 +281,7 @@ describe('ComposerModelPicker in Chinese', () => {
   });
 
   it('a level with no translation shows its own word', () => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
     render(
       <LocaleProvider>
         <ComposerModelPicker target="codex" models={models({ workers: { codex: { ...CODEX, levels: ['minimal', 'low'], effort: 'minimal' } } })} />

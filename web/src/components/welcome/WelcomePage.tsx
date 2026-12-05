@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -13,11 +13,11 @@
  *  - Projects: only when the history scan found something. One line,
  *    "导入 N 个项目", with a live checkbox; 查看全部 opens the existing
  *    checklist (ImportProjectsStep, embedded) as the working area.
- *  - The Orbital Agent: open by default, optional. The connect screen
+ *  - The keeper Agent: open by default, optional. The connect screen
  *    (ConnectPanel, embedded) with DeepSeek preselected.
  *
  * Start is enabled when an agent is ready (installed AND signed in) or the
- * Orbital Agent is connected. It saves a passing key (making it the default
+ * keeper Agent is connected. It saves a passing key (making it the default
  * card), or else persists `setup_api_key_skipped` so this page does not come
  * back; then fires the import of what is ticked WITHOUT waiting for it
  * (utils/backgroundImport) and hands over to App, which lands on the
@@ -56,7 +56,7 @@ import {
   defaultImportCount, importAgents, importCount, importLineTick, importRequestOf, readyAgentCount, toggleImportLine,
 } from './welcomeModel';
 
-/** The provider the Orbital band opens on (the prototype's, both languages). */
+/** The provider the keeper band opens on (the prototype's, both languages). */
 const DEFAULT_PROVIDER = 'deepseek';
 
 interface WelcomePageProps {
@@ -152,7 +152,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
   /** The panel reported done for this Start: its busy ending is not a failure
    *  (the panel leaves busy right after onDone, before the checks below). */
   const doneSeenRef = useRef(false);
-  /** The key (or sign-in) is saved and is what Orbital runs on. */
+  /** The key (or sign-in) is saved and is what keeper runs on. */
   const keySavedRef = useRef(false);
 
   const onReport = useCallback((ctx: ConnectFooterCtx) => {
@@ -208,7 +208,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
   }, [data, choices, onComplete, t]);
 
   // The panel saved the key (or finished a sign-in): make it the card
-  // Orbital runs on, then carry on with Start.
+  // keeper runs on, then carry on with Start.
   const handleConnected = useCallback(async (card: CredentialCard) => {
     void refreshCards();
     let ok = false;
@@ -391,7 +391,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
           onClick={() => setFold((s) => toggleBand(s, 'orb', inputs))}
           aria-expanded={false}
         >
-          <AgentGlyph slug="orbital" size={20} />
+          <AgentGlyph slug="keeper" size={20} />
           <span className="shrink-0 text-body font-medium text-primary">{t('wizard.steps.key')}</span>
           {optionalTag}
           <span className="flex-1" />
@@ -406,7 +406,7 @@ export default function WelcomePage({ onComplete }: WelcomePageProps) {
             onClick={() => setFold((s) => toggleBand(s, 'orb', inputs))}
             aria-expanded={true}
           >
-            <AgentGlyph slug="orbital" size={20} />
+            <AgentGlyph slug="keeper" size={20} />
             <span className="truncate text-body font-medium text-primary">{t('wizard.steps.key')}</span>
             {optionalTag}
           </button>

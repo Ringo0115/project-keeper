@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -108,7 +108,13 @@ export default function GlobalSettings({ onBack, scrollToSection }: GlobalSettin
       .then(r => r.json())
       .then(data => {
         setUserPreferences(data.user_preferences_content || '');
-        setScratchWorkspace(data.scratch_workspace || '');
+        // Empty means "use the default": show the effective default path
+        // (the daemon reports it), never keeper's placeholder.
+        setScratchWorkspace(
+          data.scratch_workspace
+            || (data as { scratch_workspace_default?: string }).scratch_workspace_default
+            || '',
+        );
         setLoading(false);
       })
       .catch(() => setLoading(false));
@@ -279,7 +285,7 @@ export default function GlobalSettings({ onBack, scrollToSection }: GlobalSettin
                 <ConnectorSettings />
               </SettingsSection>
 
-              {/* Global skills: Orbital's own (every project), then the ones
+              {/* Global skills: keeper's own (every project), then the ones
                   already in the user's home folders, read-only. */}
               <SettingsSection
                 id="skills"

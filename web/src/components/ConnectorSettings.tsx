@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -420,7 +420,7 @@ export default function ConnectorSettings() {
         </ul>
       )}
 
-      {/* The connectors each agent holds itself: read-only, below Orbital's. */}
+      {/* The connectors each agent holds itself: read-only, below keeper's. */}
       <AgentHeldConnectors />
 
       {/* Custom MCP server (Tier-0, Spec 011 §3): a power-user escape hatch —

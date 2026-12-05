@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -308,7 +308,7 @@ export default function SourcesPanel({ phone, projects, focus, onClose, onOpenSe
                 </div>
                 <span className="garr"><ChevronRight size={14} strokeWidth={2} aria-hidden="true" /></span>
                 <div className="gb">
-                  <div className="gpic"><span className="gproj"><Folder size={12} strokeWidth={1.9} aria-hidden="true" /><span className="t">{(() => { const pr = projects.find((p) => !p.is_scratch) ?? projects[0]; return pr ? projectDisplayName(pr, t) : 'Orbital'; })()}</span></span></div>
+                  <div className="gpic"><span className="gproj"><Folder size={12} strokeWidth={1.9} aria-hidden="true" /><span className="t">{(() => { const pr = projects.find((p) => !p.is_scratch) ?? projects[0]; return pr ? projectDisplayName(pr, t) : 'keeper'; })()}</span></span></div>
                   <div className="gl">{t('sources.guide.3')}</div>
                 </div>
               </div>

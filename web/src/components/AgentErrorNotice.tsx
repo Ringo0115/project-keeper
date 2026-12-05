@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -8,13 +8,13 @@
  * agent loop errors (agent.status error broadcast) or when hydration finds a
  * last_terminal_event error on run-status. Previously these errors were
  * dropped (red status dot only), so users with a missing/wrong API key saw
- * the agent silently do nothing and blamed Orbital.
+ * the agent silently do nothing and blamed keeper.
  *
  * The headline is the translated, actionable message for the classifier
  * `code`; the raw backend `message` is shown untranslated as secondary detail
  * (dynamic provider strings are not UI chrome — see i18n rules).
  *
- * Spec 141: `internal_error` is Orbital's own crash, so there is nothing to
+ * Spec 141: `internal_error` is keeper's own crash, so there is nothing to
  * fix in Settings — the notice offers Send feedback (the spec-113 dialog,
  * prefilled with the raw detail) instead of Open settings.
  *

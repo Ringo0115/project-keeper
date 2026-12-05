@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -62,7 +62,6 @@ import {
   viewForEvent,
 } from '../utils/panelSelectors';
 import ChatView from './ChatView';
-import ScopeChip from './ScopeChip';
 import FilePreviewDrawer from './FilePreviewDrawer';
 import WorkspacePanel, { WorkspacePanelBar } from './panel/WorkspacePanel';
 import FilesView from './panel/FilesView';
@@ -157,7 +156,6 @@ export default function ChatTab({
   route,
   setRoute,
   onRefreshProject,
-  projects,
 }: ChatTabProps) {
   const projectId = project.project_id;
   const t = useT();
@@ -177,7 +175,7 @@ export default function ChatTab({
   // a bottom sheet on a phone.
   const docked = usePanelDockable();
   const mobile = usePanelMobile();
-  const landing = routeSessionId === undefined && !project.is_scratch && !mobile;
+  const landing = routeSessionId === undefined && !mobile;
   const {
     expanded: panelExpanded,
     view: panelView,
@@ -733,17 +731,6 @@ export default function ChatTab({
               pendingName={landingName && landingName.sessionId === routeSessionId ? landingName.name : undefined}
             />
           )
-        )}
-        {/* Quick Tasks scope chip (Spec 012 §2c) — chat-header area, scratch
-            project only. ScopeChip also self-gates on is_scratch. */}
-        {project.is_scratch && (
-          <div className="shrink-0 flex items-center px-4 pt-2">
-            <ScopeChip
-              project={project}
-              projects={projects ?? []}
-              sessionId={routeSessionId}
-            />
-          </div>
         )}
         <div className="flex-1 min-w-0 min-h-0">
           <ChatView

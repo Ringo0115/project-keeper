@@ -1,11 +1,11 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * PrivateNotesCard — spec 153's first-screen fact in an imported project:
  * "Claude Code has 145 memories of this project. Every agent here can use
- * them now." The notes were folded into `orbital/imported/claude-code/` by
+ * them now." The notes were folded into `keeper/imported/claude-code/` by
  * the deferred seed before this screen rendered, so there is no button to
  * share them and no consent step; the card is a fact from disk.
  *

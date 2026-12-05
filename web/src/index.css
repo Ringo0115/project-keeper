@@ -201,7 +201,7 @@
 /* ------------------------------------------------------------ dark: Graphite
    The theme is `data-theme="dark"` on <html>, stamped before first paint by
    the inline script in index.html and kept in step by hooks/useTheme.ts
-   (System / Light / Dark, per device in localStorage['orbital.theme']).
+   (System / Light / Dark, per device in localStorage['keeper.theme']).
 
    Dark mode is only a re-definition of the tokens above — every `bg-card`,
    `text-primary`, `border-border` themes itself. EVERY dark colour lives in the

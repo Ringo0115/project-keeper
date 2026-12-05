@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -39,11 +39,11 @@ const KEY_BY_CODE: Record<string, StringKey> = {
   model_not_found: 'agentError.model_not_found',
   provider_unreachable: 'agentError.provider_unreachable',
   provider_error: 'agentError.provider_error',
-  // Spec 141: an Orbital-side crash, not a provider failure.
+  // Spec 141: a keeper-side crash, not a provider failure.
   internal_error: 'agentError.internal_error',
 };
 
-/** Codes that are Orbital's own failure: the fix is not in Settings, so the
+/** Codes that are keeper's own failure: the fix is not in Settings, so the
  * notice offers Send feedback instead of Open settings (spec 141). */
 export function isInternalError(code: string | undefined): boolean {
   return code === 'internal_error';

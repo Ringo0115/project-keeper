@@ -52,7 +52,7 @@ export interface PageSession {
   /** last activity, ISO */
   at: string | null;
   tokens: number | null;
-  /** files outside orbital/ it wrote */
+  /** files outside keeper/ it wrote */
   artifacts: number;
   unfinished: boolean;
 }

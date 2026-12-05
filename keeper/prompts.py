@@ -11,13 +11,13 @@ from keeper.projects import Project, keeper_home
 from keeper.text_io import read_text_lenient
 from keeper.workers import WorkerSpec, render_roster
 
-# 照搬 Orbital agent_os/agent/prompt_builder.py:140 的截断上限。
+# 照搬 upstream agent_os/agent/prompt_builder.py:140 的截断上限。
 _BOOTSTRAP_TRUNCATE = 20_000
 
 
 def _read_truncated(filepath: str) -> str | None:
     """Read a file, truncating at _BOOTSTRAP_TRUNCATE chars. Returns None if missing."""
-    # 照搬 Orbital agent_os/agent/prompt_builder.py:878-885。
+    # 照搬 upstream agent_os/agent/prompt_builder.py:878-885。
     content = read_text_lenient(filepath, limit=_BOOTSTRAP_TRUNCATE + 1)
     if content is None:
         return None
@@ -29,7 +29,7 @@ def _read_truncated(filepath: str) -> str | None:
 def _global_preferences() -> str | None:
     """用户级个人偏好：``keeper_home()/user_preferences.md``。
 
-    段落格式照搬 Orbital agent_os/agent/prompt_builder.py:484-490。
+    段落格式照搬 upstream agent_os/agent/prompt_builder.py:484-490。
     """
     content = _read_truncated(str(keeper_home() / "user_preferences.md"))
     if content is None:
@@ -116,15 +116,22 @@ def context_sections(
     root: Path,
     task: TaskContext | None = None,
     context_window: int | None = None,
+    *,
+    include_project_memory: bool = True,
 ) -> dict[str, str]:
-    """按固定顺序返回所有动态段；空段不出现。"""
+    """按固定顺序返回所有动态段；空段不出现。
+
+    ``include_project_memory=False`` is the Quick Tasks session: global
+    preferences still go in, project memory does not.
+    """
     sections: dict[str, str] = {}
     preferences = _global_preferences()
     if preferences:
         sections["preferences"] = preferences
-    memory = render_memory(root, context_window=context_window)
-    if memory:
-        sections["memory"] = memory
+    if include_project_memory:
+        memory = render_memory(root, context_window=context_window)
+        if memory:
+            sections["memory"] = memory
     if task is not None:
         sections["task"] = _task_block(task)
     return sections
@@ -134,10 +141,17 @@ def system_prompt_plan(
     root: Path,
     task: TaskContext | None = None,
     context_window: int | None = None,
+    *,
+    include_project_memory: bool = True,
 ) -> PromptPlan:
     return PromptPlan(
         static=_static_base(root),
-        sections=context_sections(root, task, context_window),
+        sections=context_sections(
+            root,
+            task,
+            context_window,
+            include_project_memory=include_project_memory,
+        ),
     )
 
 
@@ -205,7 +219,7 @@ def manager_system_prompt(
     ]
 
     instructions = project.instructions.strip()
-    # 全局个人偏好放在部署指令之前：Orbital 把它排在 semi-stable 段首位。
+    # 全局个人偏好放在部署指令之前：keeper 把它排在 semi-stable 段首位。
     preferences = _global_preferences()
     if preferences:
         parts.append(preferences)

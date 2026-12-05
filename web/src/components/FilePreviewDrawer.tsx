@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -11,9 +11,9 @@ import { useT } from '../i18n/useT';
 import { useCoverWindow } from '../hooks/useWindowCover';
 import { useScrollHairline } from '../hooks/useScrollHairline';
 
-const FILE_PREVIEW_DRAWER_WIDTH_KEY = 'orbital:filePreviewDrawerWidth';
+const FILE_PREVIEW_DRAWER_WIDTH_KEY = 'keeper:filePreviewDrawerWidth';
 /** Docked panel width is remembered separately from the overlay drawer's. */
-const WORKSPACE_PANEL_WIDTH_KEY = 'orbital:workspacePanelWidth';
+const WORKSPACE_PANEL_WIDTH_KEY = 'keeper:workspacePanelWidth';
 /** Reserved for what sits left of the docked panel: strip 20 + sessions 260 + chat 520. */
 const DOCKED_RESERVED_WIDTH = 800;
 const DEFAULT_DRAWER_WIDTH = 420;

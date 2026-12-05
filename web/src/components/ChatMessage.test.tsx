@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -91,7 +91,7 @@ describe('ChatMessage — user_message with <attached_files> block', () => {
 
 describe('ChatMessage — user_message with a <use_skill> block (spec 132)', () => {
   const SKILL =
-    '<use_skill name="task-planning" path="/w/orbital/skills/task-planning/SKILL.md">\n' +
+    '<use_skill name="task-planning" path="/w/keeper/skills/task-planning/SKILL.md">\n' +
     'The user chose this skill for this message. Read the file at `path` before acting and follow it.\n' +
     '</use_skill>\n\n';
 
@@ -99,7 +99,7 @@ describe('ChatMessage — user_message with a <use_skill> block (spec 132)', () 
     const { container } = render(<ChatMessage message={userMsg(SKILL + 'plan my week')} />);
     const chip = container.querySelector('[data-testid="message-skill-chip"]');
     expect(chip?.textContent).toBe('task-planning');
-    expect(chip?.getAttribute('title')).toBe('/w/orbital/skills/task-planning/SKILL.md');
+    expect(chip?.getAttribute('title')).toBe('/w/keeper/skills/task-planning/SKILL.md');
     expect(screen.getByText('plan my week')).toBeInTheDocument();
     expect(container.textContent ?? '').not.toContain('use_skill');
     expect(container.textContent ?? '').not.toContain('Read the file');
@@ -170,7 +170,7 @@ describe('ChatMessage — flat avatar-log layout (Design §5)', () => {
     expect(screen.getByText('you → @researcher')).toBeInTheDocument();
   });
 
-  it('agent message renders the Orbital avatar, "agent" sender·time, and content with NO bubble', () => {
+  it('agent message renders the keeper avatar, "agent" sender·time, and content with NO bubble', () => {
     const { container } = render(<ChatMessage message={agentMsg('agent reply here')} />);
 
     const avatar = container.querySelector('[data-testid="message-avatar"]');
@@ -574,10 +574,10 @@ describe('ChatMessage — a routed task from a source', () => {
   };
 
   beforeEach(() => {
-    localStorage.setItem('orbital.locale', 'zh');
+    localStorage.setItem('keeper.locale', 'zh');
   });
   afterEach(() => {
-    localStorage.removeItem('orbital.locale');
+    localStorage.removeItem('keeper.locale');
   });
 
   const renderZh = (content: string, props: Partial<Parameters<typeof ChatMessage>[0]> = {}) =>
@@ -656,7 +656,7 @@ describe('ChatMessage — a routed task from a source', () => {
   });
 
   it('English follows the UI language', () => {
-    localStorage.setItem('orbital.locale', 'en');
+    localStorage.setItem('keeper.locale', 'en');
     renderZh(sample('calendar_before_zh'));
     expect(screen.getByTestId('source-task-label').textContent).toContain('Calendar · Starting soon');
   });

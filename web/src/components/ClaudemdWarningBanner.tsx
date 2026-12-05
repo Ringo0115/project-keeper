@@ -1,10 +1,10 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * Banner shown when the project's workspace CLAUDE.md contains tokens
- * that may conflict with Orbital's project-state inheritance for sub-agents.
+ * that may conflict with keeper's project-state inheritance for sub-agents.
  *
  * Triggered by the `workspace_claudemd_warning` WebSocket event. Dismiss
  * is session-scoped (server-side state in daemon memory) — the daemon

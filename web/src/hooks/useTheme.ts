@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -22,8 +22,8 @@ import { useCallback, useSyncExternalStore } from 'react';
 export type ThemePreference = 'system' | 'light' | 'dark';
 export type ResolvedTheme = 'light' | 'dark';
 
-/** Mirrors `orbital.locale` — per-device, no backend. */
-export const THEME_STORAGE_KEY = 'orbital.theme';
+/** Mirrors `keeper.locale` — per-device, no backend. */
+export const THEME_STORAGE_KEY = 'keeper.theme';
 
 const DARK_QUERY = '(prefers-color-scheme: dark)';
 

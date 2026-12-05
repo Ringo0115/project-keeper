@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -229,7 +229,7 @@ export async function run() {
     // The app persists the language choice per-device in localStorage; there is
     // no backend locale, so this is the only way to drive the zh pass.
     await context.addInitScript(
-      (locale) => window.localStorage.setItem('orbital.locale', locale),
+      (locale) => window.localStorage.setItem('keeper.locale', locale),
       LOCALE,
     )
 

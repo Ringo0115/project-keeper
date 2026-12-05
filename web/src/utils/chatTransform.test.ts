@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -940,14 +940,14 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
     }
   });
 
-  it('the Orbital agent\'s own stop marker renders the same neutral stopped row (I4, E33)', () => {
+  it('the keeper agent\'s own stop marker renders the same neutral stopped row (I4, E33)', () => {
     const items = transformChatHistory([sys('[cancelled by user]', TS)]);
     expect(items.length).toBe(1);
     const a = items[0];
     expect(a.type).toBe('sub_agent_activity');
     if (a.type === 'sub_agent_activity') {
       expect(a.action).toBe('stopped');
-      expect(a.handle).toBe('orbital');
+      expect(a.handle).toBe('keeper');
       expect(a.count).toBeUndefined();
     }
   });
@@ -956,7 +956,7 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
   // which was dropped — a failed background read (no user message) rendered
   // "No messages yet", and an ordinary failed run showed nothing once the
   // in-memory error banner was gone. The persisted row is now the failed row.
-  it('a non-recoverable LLM error row renders the Orbital agent\'s failed row', () => {
+  it('a non-recoverable LLM error row renders the keeper agent\'s failed row', () => {
     const items = transformChatHistory([
       sys('LLM error (non-recoverable): invalid x-api-key. Stopping.', TS),
     ]);
@@ -965,7 +965,7 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
     expect(a.type).toBe('sub_agent_activity');
     if (a.type === 'sub_agent_activity') {
       expect(a.action).toBe('failed');
-      expect(a.handle).toBe('orbital');
+      expect(a.handle).toBe('keeper');
       expect(a.error).toBe('invalid x-api-key');
     }
   });
@@ -991,8 +991,8 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
       sys('Run failed (KeyError): \'x\'. Stopping.', TS2),
     ]);
     expect(items.map((i) => i.type === 'sub_agent_activity' && [i.action, i.handle, i.error])).toEqual([
-      ['failed', 'orbital', 'rate limited'],
-      ['failed', 'orbital', "KeyError: 'x'"],
+      ['failed', 'keeper', 'rate limited'],
+      ['failed', 'keeper', "KeyError: 'x'"],
     ]);
   });
 
@@ -1013,7 +1013,7 @@ describe('transformChatHistory — FE-A2 sub-agent lifecycle markers', () => {
     expect(a.type).toBe('sub_agent_activity');
     if (a.type === 'sub_agent_activity') {
       expect(a.action).toBe('failed');
-      expect(a.handle).toBe('orbital');
+      expect(a.handle).toBe('keeper');
       expect(a.error).toBe('RuntimeError: no provider');
     }
   });
@@ -2540,8 +2540,8 @@ describe('describeWorkerTool', () => {
 
   it('falls back to the main argument, then to "Used X"', () => {
     expect(describeWorkerTool('fs.list', { path: '/w/src' }, '/w', en)).toBe('/w/src');
-    expect(describeWorkerTool('webSearch', { query: 'orbital agents' }, '/w', en)).toBe(
-      translate('en', 'activity.searched', { query: 'orbital agents' }),
+    expect(describeWorkerTool('webSearch', { query: 'keeper agents' }, '/w', en)).toBe(
+      translate('en', 'activity.searched', { query: 'keeper agents' }),
     );
     expect(describeWorkerTool('imageView', { path: '/tmp/x.png' }, '/w', en)).toBe('/tmp/x.png');
     expect(describeWorkerTool('Terminal', undefined, '/w', en)).toBe(
@@ -2590,7 +2590,7 @@ describe('transformChatHistory — sub_agent_dispatch_failed rows (spec 116)', (
       event: 'sub_agent_dispatch_failed', handle: 'claude-code',
       reason: 'update_needed', version: '2.1.100', min_version: '2.1.114',
     })]));
-    expect(item.error).toBe('claude-code v2.1.100 is too old; Orbital needs 2.1.114 or newer. Open Settings → Sub-agents and click Update.');
+    expect(item.error).toBe('claude-code v2.1.100 is too old; keeper needs 2.1.114 or newer. Open Settings → Sub-agents and click Update.');
   });
 
   it('any other reason keeps the raw content', () => {
@@ -2609,7 +2609,7 @@ describe('transformChatHistory — sub_agent_dispatch_failed rows (spec 116)', (
 
 describe('transformChatHistory — region_unavailable error rows (spec 193)', () => {
   const VENDOR = '⚠ You do not have a valid license of this product. Please contact your administrator to request a license. (#3501)';
-  const RAW = `[Sub-agent] antigravity stopped with error: ${VENDOR}. Transcript: /ws/orbital/sub_agents/antigravity.jsonl`;
+  const RAW = `[Sub-agent] antigravity stopped with error: ${VENDOR}. Transcript: /ws/keeper/sub_agents/antigravity.jsonl`;
   const row = (meta?: Record<string, unknown>): ChatMessage => ({
     role: 'system', source: 'daemon', content: RAW, timestamp: TS,
     ...(meta ? { _meta: meta } : {}),
@@ -2964,7 +2964,7 @@ describe('transformChatHistory — worker onboarding hides its setup-instruction
   } as ChatMessage;
   const marker = (handle: string, timestamp = TS2): ChatMessage => ({
     role: 'system', source: 'daemon', timestamp,
-    content: `[Sub-agent] Message sent to ${handle}: "You are ${handle} working directly with the user in Orbital project /tmp/ws. Orbital's own agent is not configured…"`,
+    content: `[Sub-agent] Message sent to ${handle}: "You are ${handle} working directly with the user in keeper project /tmp/ws. keeper's own agent is not configured…"`,
     _meta: { dispatch_id: 'd-1', handle, transcript_path: '/tmp/t.jsonl' },
   } as ChatMessage);
   const opener: ChatMessage = {
@@ -3026,7 +3026,7 @@ describe('transformChatHistory — the tidy pass row (_kind: memory_tidy)', () =
       user('plan it', TS),
       asst({ content: 'Here is the plan.', timestamp: TS2 }),
       tidyRow(
-        { outcome: 'restored', archived: 3, restored: 7, files: ['orbital/PROJECT_STATE.md', 'orbital/INDEX.md'], llm_calls: 4, ended: 'text' },
+        { outcome: 'restored', archived: 3, restored: 7, files: ['keeper/PROJECT_STATE.md', 'keeper/INDEX.md'], llm_calls: 4, ended: 'text' },
         'Memory tidied: 3 archived, 7 restored',
       ),
       user('now the copy', TS4),
@@ -3044,10 +3044,10 @@ describe('transformChatHistory — the tidy pass row (_kind: memory_tidy)', () =
       const [a, b] = capsule.items;
       if (a.type === 'tool_call_row' && b.type === 'tool_call_row') {
         expect(a.tool_name).toBe('edit');
-        expect(a.target_description).toBe('orbital/PROJECT_STATE.md');
+        expect(a.target_description).toBe('keeper/PROJECT_STATE.md');
         expect(a.category).toBe('file_edit');
         expect(a.result_status).toBe('received');
-        expect(b.target_description).toBe('orbital/INDEX.md');
+        expect(b.target_description).toBe('keeper/INDEX.md');
       }
       expect(capsule.tool_call_count_by_name).toEqual({ edit: 2 });
       expect(capsule.started_at).toBe(Date.parse(TS3));
@@ -3080,7 +3080,7 @@ describe('transformChatHistory — the tidy pass row (_kind: memory_tidy)', () =
       user('go', TS),
       asst({ content: null, tool_calls: [tc('r1', 'read', '{"path":"README.md"}')], timestamp: TS2 }),
       tool('r1', 'readme text', TS2),
-      tidyRow({ outcome: 'edited', archived: 1, restored: 0, files: ['orbital/DECISIONS.md'] }, 'Memory tidied: 1 archived, 0 restored', TS3),
+      tidyRow({ outcome: 'edited', archived: 1, restored: 0, files: ['keeper/DECISIONS.md'] }, 'Memory tidied: 1 archived, 0 restored', TS3),
       asst({ content: 'Done.', timestamp: TS4 }),
     ]);
     const types = items.map((i) => i.type);
@@ -3113,11 +3113,11 @@ describe('transformChatHistory — spec 112 memory record turn (_kind: memory_re
       memoryAsk(TS3),
       asst({
         content: null,
-        tool_calls: [tc('m1', 'edit', '{"path":"orbital/PROJECT_STATE.md"}')],
+        tool_calls: [tc('m1', 'edit', '{"path":"keeper/PROJECT_STATE.md"}')],
         timestamp: TS4,
         _kind: 'memory_record',
       }),
-      { ...tool('m1', 'Edited orbital/PROJECT_STATE.md', TS5), _kind: 'memory_record' },
+      { ...tool('m1', 'Edited keeper/PROJECT_STATE.md', TS5), _kind: 'memory_record' },
       asst({ content: 'Done, updated state.', timestamp: TS6, _kind: 'memory_record' }),
     ]);
     expect(items.map((i) => i.type)).toEqual(['user_message', 'agent_message', 'agent_run']);
@@ -3132,7 +3132,7 @@ describe('transformChatHistory — spec 112 memory record turn (_kind: memory_re
       if (row.type === 'tool_call_row') {
         expect(row.tool_name).toBe('edit');
         expect(row.result_status).toBe('received');
-        expect(row.result_content).toBe('Edited orbital/PROJECT_STATE.md');
+        expect(row.result_content).toBe('Edited keeper/PROJECT_STATE.md');
       }
       expect(capsule.defaultExpanded).toBeUndefined();
     }
@@ -3153,9 +3153,9 @@ describe('transformChatHistory — spec 112 memory record turn (_kind: memory_re
       user('go', TS),
       asst({ content: 'Shipped.', timestamp: TS2 }),
       memoryAsk(TS3),
-      asst({ content: null, tool_calls: [tc('r1', 'read', '{"path":"orbital/INDEX.md"}')], timestamp: TS4, _kind: 'memory_record' }),
+      asst({ content: null, tool_calls: [tc('r1', 'read', '{"path":"keeper/INDEX.md"}')], timestamp: TS4, _kind: 'memory_record' }),
       { ...tool('r1', 'index text', TS4), _kind: 'memory_record' },
-      asst({ content: null, tool_calls: [tc('e1', 'edit', '{"path":"orbital/INDEX.md"}')], timestamp: TS5, _kind: 'memory_record' }),
+      asst({ content: null, tool_calls: [tc('e1', 'edit', '{"path":"keeper/INDEX.md"}')], timestamp: TS5, _kind: 'memory_record' }),
       { ...tool('e1', 'Edited', TS5), _kind: 'memory_record' },
       asst({ content: 'Done.', timestamp: TS6, _kind: 'memory_record' }),
     ]);
@@ -3170,17 +3170,17 @@ describe('transformChatHistory — spec 112 memory record turn (_kind: memory_re
   it('a pinned worker record turn renders its edits as a memory capsule under the worker, never its reminder or reply', () => {
     const items = transformChatHistory([
       user('fix the route', TS, ),
-      { ...user('[Orbital memory] Your last turn is ending.', TS3), target: 'codex', source: 'daemon', _kind: 'memory_record' },
+      { ...user('[keeper memory] Your last turn is ending.', TS3), target: 'codex', source: 'daemon', _kind: 'memory_record' },
       {
         role: 'system', source: 'daemon', timestamp: TS3, _kind: 'memory_record',
-        content: '[Sub-agent] Message sent to codex: "[Orbital memory] …". Transcript: /t.jsonl',
+        content: '[Sub-agent] Message sent to codex: "[keeper memory] …". Transcript: /t.jsonl',
         _meta: { dispatch_id: 'd9', handle: 'codex', transcript_path: '/t.jsonl' },
       },
       {
         role: 'assistant', source: 'sub_agent', timestamp: TS4, _kind: 'memory_record',
         content: 'Updated PROJECT_STATE.md.',
         sub_agent_handle: 'codex',
-        sub_agent_tool_rows: [{ name: 'Edit', timestamp: TS4, duration_seconds: 0.4, arguments: { file_path: 'orbital/PROJECT_STATE.md' } }],
+        sub_agent_tool_rows: [{ name: 'Edit', timestamp: TS4, duration_seconds: 0.4, arguments: { file_path: 'keeper/PROJECT_STATE.md' } }],
         sub_agent_duration: 1.2,
       } as ChatMessage,
       {
@@ -3201,7 +3201,7 @@ describe('transformChatHistory — spec 112 memory record turn (_kind: memory_re
   it('a pinned worker record turn with no tool rows renders nothing', () => {
     const items = transformChatHistory([
       user('hi', TS),
-      { ...user('[Orbital memory] Your last turn is ending.', TS3), target: 'codex', source: 'daemon', _kind: 'memory_record' },
+      { ...user('[keeper memory] Your last turn is ending.', TS3), target: 'codex', source: 'daemon', _kind: 'memory_record' },
       {
         role: 'assistant', source: 'sub_agent', timestamp: TS4, _kind: 'memory_record',
         content: 'nothing to record', sub_agent_handle: 'codex', sub_agent_tool_rows: [], sub_agent_duration: 0.3,
@@ -3339,7 +3339,7 @@ describe('transformChatHistory — spec 161 worker result delivery (_kind: worke
 
 describe('transformChatHistory — usage_limit error rows (spec 197)', () => {
   const VENDOR = "Error: You've hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro) or try again at 5:23 PM.";
-  const RAW = `[Sub-agent] codex stopped with error: Usage limit reached; back at 17:23 local time (2026-11-24). ${VENDOR}. Transcript: /ws/orbital/sub_agents/codex.jsonl`;
+  const RAW = `[Sub-agent] codex stopped with error: Usage limit reached; back at 17:23 local time (2026-11-24). ${VENDOR}. Transcript: /ws/keeper/sub_agents/codex.jsonl`;
   const RESET = '2026-11-24T09:24:00+00:00';
   const row = (meta: Record<string, unknown>, content = RAW): ChatMessage => ({
     role: 'system', source: 'daemon', content, timestamp: TS, _meta: meta,

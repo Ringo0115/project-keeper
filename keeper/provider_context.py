@@ -1,10 +1,10 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Runtime-marker constants used by the Anthropic adapter.
 
-Copied verbatim from Orbital agent_os/agent/context.py: only the two
+Copied verbatim from upstream agent_os/agent/context.py: only the two
 constants anthropic_adapter imports are carried over.
 """
 

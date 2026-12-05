@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -18,7 +18,7 @@ export interface TriggerDraft {
   patterns?: string[];
   recursive?: boolean;
   debounce_seconds?: number;
-  /** Spec 079 — worker slug that runs this automation; null = Orbital. */
+  /** Spec 079 — worker slug that runs this automation; null = keeper. */
   agent?: string | null;
 }
 

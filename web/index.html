@@ -9,7 +9,7 @@
          No Google Fonts CDN dependency. -->
     <link rel="manifest" href="/manifest.json">
     <!-- Theme stamp, before first paint, so a dark user never sees a white
-         frame. Mirrors src/hooks/useTheme.ts: localStorage['orbital.theme'] is
+         frame. Mirrors src/hooks/useTheme.ts: localStorage['keeper.theme'] is
          'system' | 'light' | 'dark' (default 'system'). While 'system', it
          also follows live OS appearance changes. -->
     <script>
@@ -19,7 +19,7 @@
         try { mql = window.matchMedia('(prefers-color-scheme: dark)'); } catch (e) {}
         function apply() {
           var pref = 'system';
-          try { pref = localStorage.getItem('orbital.theme') || 'system'; } catch (e) {}
+          try { pref = localStorage.getItem('keeper.theme') || 'system'; } catch (e) {}
           var dark = pref === 'dark' || (pref !== 'light' && !!(mql && mql.matches));
           root.dataset.theme = dark ? 'dark' : 'light';
         }

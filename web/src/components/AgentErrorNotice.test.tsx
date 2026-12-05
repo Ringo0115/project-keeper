@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -110,7 +110,7 @@ describe('AgentErrorNotice', () => {
         />,
       );
       const notice = screen.getByTestId('agent-error-notice');
-      expect(notice.textContent).toMatch(/Something went wrong inside Orbital/);
+      expect(notice.textContent).toMatch(/Something went wrong inside keeper/);
       expect(notice.textContent).not.toMatch(/provider error/i);
       expect(screen.getByText(detail)).toBeTruthy();
       expect(screen.queryByTestId('agent-error-notice-settings')).toBeNull();
@@ -193,7 +193,7 @@ describe('AgentErrorNotice — a signed-in agent that is not ready (2026-11-25)'
     render(
       <AgentErrorNotice
         code="agent_not_ready"
-        message="Orbital's agent has no API key, and Antigravity is not ready (region_unavailable): x"
+        message="keeper's agent has no API key, and Antigravity is not ready (region_unavailable): x"
         agent="antigravity"
         agentName="Antigravity"
         onOpenSettings={vi.fn()}

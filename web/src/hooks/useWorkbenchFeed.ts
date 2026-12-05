@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -42,7 +42,7 @@ export interface PendingTask {
   project_id: string | null;
   /** Known once minted. */
   session_id: string | null;
-  /** The picked agent ('orbital' for Orbital), or null for 自动. */
+  /** The picked agent ('keeper' for keeper), or null for 自动. */
   agent: string | null;
   created_at: number;
   /** Spec 180: 自动 is still picking (the card shows a shimmering 自动). */
@@ -317,7 +317,7 @@ function followHold(
 }
 
 /**
- * Spec 180 §5.1: the user opened a card Orbital routed — its ✦ goes at once
+ * Spec 180 §5.1: the user opened a card keeper routed — its ✦ goes at once
  * (optimistic, like a checked reply) and the session PATCH clears
  * `routed_by` for every device. A session with no file yet answers 404:
  * the mark stays hidden here, nothing else to do.
@@ -402,13 +402,13 @@ export function setActivity(
   set({ activity: { ...state.activity, [key]: { ...cur, [kind]: text } } });
 }
 
-// Orbital's own memory under a project's orbital/ folder: the Layer-1 files
+// keeper's own memory under a project's keeper/ folder: the Layer-1 files
 // and their archives, ASKS.md, instructions/ and the workers' sub_agents/.
-// Named files only, so a user's README.md in a folder called orbital stays.
-const MEMORY_PATH = /(?:^|[\\/])orbital[\\/](?:(?:PROJECT_STATE|DECISIONS|LESSONS|INDEX)(?:_ARCHIVE)?\.md|ASKS\.md|(?:instructions|sub_agents)[\\/].+)$/;
+// Named files only, so a user's README.md in a folder called keeper stays.
+const MEMORY_PATH = /(?:^|[\\/])keeper[\\/](?:(?:PROJECT_STATE|DECISIONS|LESSONS|INDEX)(?:_ARCHIVE)?\.md|ASKS\.md|(?:instructions|sub_agents)[\\/].+)$/;
 const READ_TOOLS = new Set(['read', 'read_file']);
 
-/** A read of Orbital's own memory files: bookkeeping, not the user's work. */
+/** A read of keeper's own memory files: bookkeeping, not the user's work. */
 function isBookkeepingRead(e: Partial<ActivityEvent>): boolean {
   if (!READ_TOOLS.has((e.tool_name ?? '').toLowerCase())) return false;
   const path = e.arguments?.path ?? e.arguments?.file_path;

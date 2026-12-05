@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -24,15 +24,15 @@ export interface AgentIcon {
 }
 
 /**
- * The handle used for Orbital's own management agent. It has no sub-agent
+ * The handle used for keeper's own management agent. It has no sub-agent
  * handle of its own on the wire, so `MessageAvatar` substitutes this to route
  * the main agent through the same lookup as its peers.
  */
-export const MAIN_AGENT_HANDLE = 'orbital';
+export const MAIN_AGENT_HANDLE = 'keeper';
 
 const ICONS: Record<string, AgentIcon> = {
-  // Orbital's own mark — the app icon, already shipped for the PWA manifest.
-  [MAIN_AGENT_HANDLE]: { src: '/icon-192.png', monogram: 'OR', color: '#D9694A' },
+  // keeper's own mark — the app icon, already shipped for the PWA manifest.
+  [MAIN_AGENT_HANDLE]: { src: '/icon-192.png', monogram: 'KP', color: '#D9694A' },
   // Google's successor to Gemini CLI (spec 193). No Antigravity mark ships
   // yet, so it wears the Gemini one.
   antigravity: { src: '/agents/gemini.svg', monogram: 'AG', color: '#4285F4' },

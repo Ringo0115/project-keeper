@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -29,7 +29,7 @@ const DAEMON_PORT = 8348;
 const VITE_PORT = 5274;
 const REPO_ROOT = join(HERE, '..', '..');
 const PYTHON = join(REPO_ROOT, '.venv', 'bin', 'python');
-const PID_FILE = join(homedir(), 'orbital', 'daemon.pid');
+const PID_FILE = join(homedir(), 'keeper', 'daemon.pid');
 const API = `http://127.0.0.1:${DAEMON_PORT}`;
 
 // Names must stay <=20 chars: the Sidebar truncates project names to 20
@@ -72,7 +72,7 @@ async function waitForHttp(url: string, timeoutMs: number): Promise<boolean> {
 
 /** Create a project pointing at a fresh workspace; returns the workspace path. */
 async function createProject(name: string): Promise<string> {
-  const workspace = mkdtempSync(join(tmpdir(), 'orbital-e2e-cs-ws-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'keeper-e2e-cs-ws-'));
   const resp = await fetch(`${API}/api/v2/projects`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -86,11 +86,11 @@ test.beforeAll(async () => {
   if (singletonHeldByLiveProcess()) {
     skipReason =
       `Daemon singleton PID file ${PID_FILE} is held by a LIVE process ` +
-      `(likely the packaged Orbital.app on :8000). Stop it to run this spec.`;
+      `(likely the packaged keeper.app on :8000). Stop it to run this spec.`;
     return;
   }
 
-  const dataDir = mkdtempSync(join(tmpdir(), 'orbital-e2e-cs-data-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'keeper-e2e-cs-data-'));
   daemon = spawn(
     PYTHON,
     ['-m', 'uvicorn', 'agent_os.api.app:create_app', '--factory', '--port', String(DAEMON_PORT), '--host', '127.0.0.1'],

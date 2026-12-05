@@ -13,7 +13,7 @@ from typing import Any
 from keeper.tasks import Attempt, Task, TaskStore
 
 # keeper 的 attempt outcome 只有 done / blocked / interrupted 能一一对应
-# Orbital 前端的 completed / blocked / interrupted；incomplete 与 failed
+# keeper 前端的 completed / blocked / interrupted；incomplete 与 failed
 # 在前端没有对应值，按 null 展示，由 summary / block_reason 说明经过。
 _ATTEMPT_OUTCOMES = {
     "done": "completed",
@@ -37,7 +37,7 @@ def queue_item(task: Task) -> dict[str, Any]:
     """把一条持久 Task 转成前端 QueueItem。
 
     keeper 的 Task 没有 file_refs / priority / idempotency_key 这些
-    Orbital 概念，统一给前端稳定的空值；interrupted_count 由 attempt
+    keeper 概念，统一给前端稳定的空值；interrupted_count 由 attempt
     历史实时算出，供面板展示「中断过几次」。
     """
     return {

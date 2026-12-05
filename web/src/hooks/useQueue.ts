@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -70,7 +70,7 @@ export function useQueue(projectId: string | null) {
         priority?: number;
         review?: boolean;
         fileRefs?: string[];
-        /** Spec 079 — worker slug to run this item; null/omitted = Orbital. */
+        /** Spec 079 — worker slug to run this item; null/omitted = keeper. */
         agent?: string | null;
       },
     ) => {
@@ -119,7 +119,7 @@ export function useQueue(projectId: string | null) {
         priority?: number;
         review_before_advance?: boolean;
         /** Spec 079. Send it to reassign, send null to hand the item back to
-         *  Orbital, omit it to leave the current choice alone — the backend
+         *  keeper, omit it to leave the current choice alone — the backend
          *  reads presence, not nullness. */
         agent?: string | null;
       },

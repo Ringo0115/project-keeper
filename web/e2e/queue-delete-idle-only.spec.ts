@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -11,7 +11,7 @@
 // Mobile viewport 375x667 (playwright.config.ts).
 //
 // Harness: same isolated-daemon + Vite pattern as sub-agent-status-stop.spec.ts
-// (skips cleanly when the packaged Orbital.app holds the singleton PID file —
+// (skips cleanly when the packaged keeper.app holds the singleton PID file —
 // see that spec's header / playwright.config.ts SINGLETON NOTE). The queue
 // snapshot endpoint is page.route-mocked so a real RUNNING item renders
 // deterministically without spawning a live agent (a live spawn is a
@@ -29,7 +29,7 @@ const DAEMON_PORT = 8351;
 const VITE_PORT = 5281;
 const REPO_ROOT = join(HERE, '..', '..');
 const PYTHON = join(REPO_ROOT, '.venv', 'bin', 'python');
-const PID_FILE = join(homedir(), 'orbital', 'daemon.pid');
+const PID_FILE = join(homedir(), 'keeper', 'daemon.pid');
 const API = `http://127.0.0.1:${DAEMON_PORT}`;
 
 const TS = '2026-06-06T10:00:00Z';
@@ -64,7 +64,7 @@ async function waitForHttp(url: string, timeoutMs: number): Promise<boolean> {
 }
 
 function seedSession(workspace: string, sid: string): void {
-  const dir = join(workspace, 'orbital', 'sessions');
+  const dir = join(workspace, 'keeper', 'sessions');
   mkdirSync(dir, { recursive: true });
   const meta = { type: 'session_start', session_id: sid, session_uuid: sid, name: sid, timestamp: TS };
   const msg = { role: 'user', content: 'kick off the queue', source: 'user', timestamp: TS };
@@ -75,7 +75,7 @@ function seedSession(workspace: string, sid: string): void {
 }
 
 async function createProject(name: string): Promise<string> {
-  const workspace = mkdtempSync(join(tmpdir(), 'orbital-e2e-ws-'));
+  const workspace = mkdtempSync(join(tmpdir(), 'keeper-e2e-ws-'));
   const resp = await fetch(`${API}/api/v2/projects`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -89,11 +89,11 @@ test.beforeAll(async () => {
   if (singletonHeldByLiveProcess()) {
     skipReason =
       `Daemon singleton PID file ${PID_FILE} is held by a LIVE process ` +
-      `(likely the packaged Orbital.app). Stop it to run this spec.`;
+      `(likely the packaged keeper.app). Stop it to run this spec.`;
     return;
   }
 
-  const dataDir = mkdtempSync(join(tmpdir(), 'orbital-e2e-data-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'keeper-e2e-data-'));
   daemon = spawn(
     PYTHON,
     ['-m', 'uvicorn', 'agent_os.api.app:create_app', '--factory', '--port', String(DAEMON_PORT), '--host', '127.0.0.1'],

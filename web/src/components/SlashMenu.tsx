@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -33,7 +33,7 @@ import {
 export interface SlashPickerOptions {
   /** The project whose catalog is listed; null = no picker. */
   projectId: string | null;
-  /** Who receives the message: a worker slug, or null = Orbital. */
+  /** Who receives the message: a worker slug, or null = keeper. */
   worker: string | null;
   /** The project has no manager to run a built-in (keyless). */
   managerMissing: boolean;
@@ -99,7 +99,7 @@ export function useSlashPicker({ projectId, worker, managerMissing, text, probeE
   // Spec 166: warm a worker's list as soon as the recipient is known, so the
   // first `/` doesn't wait on its cold probe and a recipient switch
   // re-renders an open menu with the new list.
-  // With nothing built-in (keyless) and `probeEmpty`, Orbital's own list is
+  // With nothing built-in (keyless) and `probeEmpty`, keeper's own list is
   // read up front too, for `empty`.
   const warm = !!worker || (probeEmpty && builtins.length === 0);
   useEffect(() => {
@@ -190,7 +190,7 @@ export function useSlashPicker({ projectId, worker, managerMissing, text, probeE
 }
 
 /** Batch 1110 item 12: Claude Code's own `/schedule` creates a cloud routine
- *  on the user's Claude account, which Orbital can neither see nor stop; the
+ *  on the user's Claude account, which keeper can neither see nor stop; the
  *  picker says so beside it (hiding it would only hide the danger). */
 function isCloudRoutineCommand(entry: SkillCatalogEntry): boolean {
   return entry.source === 'worker' && entry.key === 'schedule';
@@ -244,7 +244,7 @@ export default function SlashMenu({ picker, onPick, className }: SlashMenuProps)
             )}
             {isCloudRoutineCommand(skill) && (
               // Batch 1110 item 12: a worker command that creates a routine
-              // on the user's own account, outside Orbital.
+              // on the user's own account, outside keeper.
               <span data-testid="skill-option-warning" className="shrink-0 truncate text-caption text-warning">
                 {t('skills.worker.cloudRoutine')}
               </span>

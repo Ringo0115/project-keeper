@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -39,7 +39,7 @@ export default function SetupGate({ setupIssues, onComplete }: SetupGateProps) {
     <div className="min-h-screen flex items-center justify-center bg-background px-4 pt-titlebar">
       <div className="w-full max-w-md">
         {/* No standalone wordmark above the card: the heading below already
-            names the app, and stacking both put "Orbital" on screen twice in
+            names the app, and stacking both put "keeper" on screen twice in
             the same eyeful. bg-card (not bg-background) so the dialog lifts
             off the canvas instead of relying on a 1px border — see the surface
             ladder in index.css. Kept in step with SetupWizard, which users can

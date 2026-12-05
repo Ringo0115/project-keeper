@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
@@ -69,7 +69,7 @@ function terminal(handle: string, kind: string, ts: string, extra: Record<string
 const cards = (items: DisplayItem[]) => items.filter((i): i is Card => i.type === 'dispatch_card');
 
 describe('spec 195 — dispatch cards on reload', () => {
-  it('an Orbital dispatch is one card, its reply a bubble right under it, no lifecycle lines', () => {
+  it('a keeper dispatch is one card, its reply a bubble right under it, no lifecycle lines', () => {
     const items = transformChatHistory([
       { role: 'user', content: 'compare prices', source: 'user', timestamp: T0 },
       { role: 'assistant', content: '交给 Claude Code。', source: 'management', timestamp: T1 },
@@ -95,7 +95,7 @@ describe('spec 195 — dispatch cards on reload', () => {
     expect(items.some((i) => i.type === 'sub_agent_activity')).toBe(false);
   });
 
-  it('Orbital\'s agent_message sends leave its capsule: each card stands for its send', () => {
+  it('keeper\'s agent_message sends leave its capsule: each card stands for its send', () => {
     const items = transformChatHistory([
       { role: 'user', content: 'two at once', source: 'user', timestamp: T0 },
       {

@@ -1,10 +1,10 @@
-# Orbital — An operating system for AI agents
+# keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Folder browsing for the New Project workspace picker.
 
-keeper has no sandbox provider, so unlike Orbital's ``platform.py`` this
+keeper has no sandbox provider, so unlike keeper's ``platform.py`` this
 module serves only the three routes the picker needs: browse, folder
 shortcuts and "New folder". Sandbox setup/grant/revoke stay as 501 stubs.
 """
@@ -66,7 +66,7 @@ def _available_folders() -> list[dict]:
 
     Only existing directories are returned; keeper runs unsandboxed, so every
     one is accessible (``accessible`` / ``access_note`` are kept for shape
-    parity with Orbital's FolderInfo).
+    parity with keeper's FolderInfo).
     """
     home = Path.home()
     candidates = (

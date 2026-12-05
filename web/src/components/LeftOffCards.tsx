@@ -1,11 +1,11 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
  * LeftOffCards — "pick up where you left off" in a project's new-session empty
  * chat (spec 138). They replace the example prompts once the project has any
- * sessions, Orbital's own or imported from another agent's history:
+ * sessions, keeper's own or imported from another agent's history:
  *
  *   - Last time: your last message verbatim, which agent it went to and when,
  *     plus the branch / uncommitted / commits-since chips that are non-zero.

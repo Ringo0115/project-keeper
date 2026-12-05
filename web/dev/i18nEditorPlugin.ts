@@ -1,4 +1,4 @@
-// Orbital — An operating system for AI agents
+// keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
@@ -131,7 +131,7 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolea
 
 export default function i18nEditor(): Plugin {
   return {
-    name: 'orbital-i18n-editor',
+    name: 'keeper-i18n-editor',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {

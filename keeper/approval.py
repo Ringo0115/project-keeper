@@ -67,7 +67,7 @@ class ApprovalDecision:
     """审批回复的分类结果。
 
     ``interruption`` 非空表示审批等待期间用户输入了一整行非审批文本；
-    按 Orbital ``agent_manager.py:3784-3882`` Case 1b 的语义，这行是用户
+    按 upstream ``agent_manager.py:3784-3882`` Case 1b 的语义，这行是用户
     插话：当前审批按拒绝处理，整行交回 loop 作为 steering 消息送达。
     """
 
@@ -386,7 +386,7 @@ class StdioApprover:
                 return ApprovalDecision(True)
             if lowered in {"n", "no", ""}:
                 return ApprovalDecision(False)
-            # Orbital agent_manager.py:3784-3882 Case 1b：审批等待期间收到
+            # upstream agent_manager.py:3784-3882 Case 1b：审批等待期间收到
             # 非审批文本 = 用户插话，驳回当前审批并把整行交回 loop。
             return ApprovalDecision(False, interruption=text)
         finally:
