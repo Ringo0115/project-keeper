@@ -4205,6 +4205,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   }
 
+  // Reused by the context reminder's "compact" action.
+  async function executeCompact() {
+    try {
+      await api(`/api/v2/agents/${encodeURIComponent(projectId)}/compact`, {
+        method: 'POST',
+        body: JSON.stringify({ session_id: sessionId }),
+      });
+    } catch (err) {
+      console.error('[ChatView] /compact failed:', err);
+      throw err;
+    }
+  }
+
   // Reused by the context strip's "new session" offer.
   async function executeNewSession() {
     setInputText('');
@@ -5856,6 +5869,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             projectId={projectId}
             sessionId={sessionId}
             onNewSession={executeNewSession}
+            onCompact={executeCompact}
           />
         )}
         {/* Keyless onboarding: an empty chat on a project whose own agent

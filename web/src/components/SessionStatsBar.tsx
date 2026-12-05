@@ -20,11 +20,13 @@ import {
   formatTokensPerSecond,
 } from '../lib/statsFormat';
 import { isSessionStats } from '../lib/sessionStats';
+import ContextReminder from './ContextReminder';
 
 export interface SessionStatsBarProps {
   projectId: string | null;
   sessionId: string | undefined;
   onNewSession?: () => void;
+  onCompact?: () => Promise<unknown> | unknown;
 }
 
 export interface StatsBarViewProps {
@@ -389,8 +391,18 @@ export function StatsBarView({ stats, mode, onNewSession }: StatsBarViewProps) {
   );
 }
 
-export default function SessionStatsBar({ projectId, sessionId, onNewSession }: SessionStatsBarProps) {
+export default function SessionStatsBar({ projectId, sessionId, onNewSession, onCompact }: SessionStatsBarProps) {
   const stats = useSessionStats(projectId, sessionId);
   const mode = usePerformanceUsage();
-  return <StatsBarView stats={stats} mode={mode} onNewSession={onNewSession} />;
+  return (
+    <>
+      <ContextReminder
+        stats={stats}
+        sessionId={sessionId}
+        onNewSession={onNewSession}
+        onCompact={onCompact}
+      />
+      <StatsBarView stats={stats} mode={mode} onNewSession={onNewSession} />
+    </>
+  );
 }
