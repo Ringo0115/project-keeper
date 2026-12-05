@@ -13,6 +13,12 @@ from typing import Iterable
 
 from keeper import __version__
 from keeper.approval import StdioApprover, SyncApproverAdapter
+from keeper.permissions import (
+    DEFAULT_PERMISSION_MODE,
+    PermissionMode,
+    allows_outside_workspace,
+    extra_writable_roots,
+)
 from keeper.config import Config, load_config
 from keeper.events import (
     ApprovalRequest,
@@ -182,13 +188,18 @@ def _resolve_root(explicit: Path | None) -> Path:
     return Path.cwd().resolve()
 
 
-def _build_registry(root: Path) -> Registry:
+def _build_registry(
+    root: Path, permission_mode: PermissionMode | None = None
+) -> Registry:
+    mode = permission_mode or DEFAULT_PERMISSION_MODE
+    allow_outside = allows_outside_workspace(mode)
+    extra_roots = extra_writable_roots(mode)
     return Registry(
         [
-            ReadFileTool(root),
-            ListDirTool(root),
-            WriteFileTool(root),
-            SearchTool(root),
+            ReadFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+            ListDirTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+            WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+            SearchTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
             UpdateMemoryTool(root),
             RequestCheckpointTool(root),
             ShellTool(root),
@@ -230,7 +241,12 @@ def _manager_main(argv: list[str]) -> int:
         input_pause=input_pause,
         keyboard_lock=keyboard_lock,
     )
-    tools = [ReadFileTool(root), ListDirTool(root), WriteFileTool(root), SearchTool(root),
+    allow_outside = allows_outside_workspace(config.permission_mode)
+    extra_roots = extra_writable_roots(config.permission_mode)
+    tools = [ReadFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+             ListDirTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+             WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+             SearchTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              UpdateMemoryTool(root), RequestCheckpointTool(root), ShellTool(root),
              *manager_dispatch_tools(
                  project,
@@ -240,6 +256,7 @@ def _manager_main(argv: list[str]) -> int:
              )]
     loop = AgentLoop(llm=llm, registry=Registry(tools), session=session, root=root,
                      max_steps=config.max_steps, approver=approver,
+                     permission_mode=config.permission_mode,
                      context_window=config.context_window, reserve_tokens=config.reserve_tokens,
                      keep_tokens=config.keep_tokens,
                      system_override=manager_system_prompt(root, project, roster_for(project), config.context_window))
@@ -451,13 +468,26 @@ def _task_events(changes: Iterable) -> list[TaskEvent]:
 
 
 def _make_llm(config: Config) -> ChatClient:
+    # A keyless local endpoint (Ollama, LM Studio) is a valid custom card;
+    # the SDKs still want a non-empty string, so send a conventional dummy.
+    # The provider answers 401 if it really wanted a key, which is a clearer
+    # failure than the client refusing to construct.
     return create_client(
         provider=config.provider,
         base_url=config.base_url,
-        api_key=config.api_key,
+        api_key=config.api_key or "not-needed",
         model=config.model,
         temperature=config.temperature,
         max_tokens=config.max_tokens,
+        cache_retention=config.cache_retention,
+        prompt_cache_key_mode=config.prompt_cache_key_mode,
+        supports_long_cache_retention=config.supports_long_cache_retention,
+        cache_control_format=config.cache_control_format,
+        supports_cache_control_on_tools=config.supports_cache_control_on_tools,
+        supports_explicit_prompt_cache_mode=(
+            config.supports_explicit_prompt_cache_mode
+        ),
+        session_affinity_format=config.session_affinity_format,
     )
 
 
@@ -519,9 +549,10 @@ def _execute_task(
             run_task_once(
                 prepared,
                 llm=llm,
-                registry=_build_registry(root),
+                registry=_build_registry(root, config.permission_mode),
                 approver=StdioApprover(timeout=config.approval_timeout),
                 max_steps=config.max_steps,
+                permission_mode=config.permission_mode,
                 context_window=config.context_window,
                 reserve_tokens=config.reserve_tokens,
                 keep_tokens=config.keep_tokens,
@@ -1182,6 +1213,15 @@ def _chat_main(argv: list[str]) -> int:
         action="store_true",
         help="本次会话结束后不自动整理项目记忆",
     )
+    parser.add_argument(
+        "--permission-mode",
+        choices=[mode.value for mode in PermissionMode],
+        default=None,
+        help=(
+            "权限模式：read-only 只读 / workspace-write 项目内写（默认）"
+            " / full-access 全盘免审批"
+        ),
+    )
     parser.add_argument("--version", action="version", version=f"keeper {__version__}")
     args = parser.parse_args(argv)
 
@@ -1190,7 +1230,11 @@ def _chat_main(argv: list[str]) -> int:
         print(f"error: root is not a directory: {root}", file=sys.stderr)
         return 2
 
-    config = load_config(model=args.model, max_steps=args.max_steps)
+    config = load_config(
+        model=args.model,
+        max_steps=args.max_steps,
+        permission_mode=args.permission_mode,
+    )
     if not config.api_key:
         print(_api_key_error(), file=sys.stderr)
         return 2
@@ -1223,7 +1267,7 @@ def _chat_main(argv: list[str]) -> int:
         )
 
     llm = _make_llm(config)
-    registry = _build_registry(root)
+    registry = _build_registry(root, config.permission_mode)
     input_pause = threading.Event()
     keyboard_lock = threading.Lock()
     approver = StdioApprover(
@@ -1238,6 +1282,7 @@ def _chat_main(argv: list[str]) -> int:
         root=root,
         max_steps=config.max_steps,
         approver=approver,
+        permission_mode=config.permission_mode,
         context_window=config.context_window,
         reserve_tokens=config.reserve_tokens,
         keep_tokens=config.keep_tokens,
@@ -1320,7 +1365,7 @@ def main(argv: list[str] | None = None) -> int:
         except KeyboardInterrupt:
             print(
                 "\ninterrupted; memory files may be partially written; "
-                "a backup exists under .agent/memory/backups/.",
+                "a backup exists under keeper/backups/.",
                 file=sys.stderr,
             )
             return 130

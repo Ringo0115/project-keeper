@@ -1,7 +1,9 @@
+import asyncio
 import json
 from pathlib import Path
 
 import keeper.memory as memory
+from keeper.approval import Decision, review
 from keeper.events import (
     ApprovalRequest,
     ApprovalResult,
@@ -27,11 +29,29 @@ class FakeLLM:
         self._responses = list(responses)
         self.calls: list[list[dict]] = []
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> LLMResponse:
+    async def chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        temperature: float | None = None,
+        *,
+        cache: bool = False,
+        session_id: str | None = None,
+        max_tokens: int | None = None,
+        max_retries: int | None = None,
+        stream: bool = False,
+    ) -> LLMResponse:
         self.calls.append(messages)
         if not self._responses:
             raise AssertionError("FakeLLM ran out of responses")
         return LLMResponse(message=self._responses.pop(0), usage={})
+
+
+def _collect(loop: AgentLoop, text: str):
+    async def run():
+        return [event async for event in loop.run(text)]
+
+    return asyncio.run(run())
 
 
 class AutoApprover:
@@ -39,7 +59,7 @@ class AutoApprover:
         self.answer = answer
         self.requests: list = []
 
-    def confirm(self, request) -> bool:
+    async def confirm(self, request) -> bool:
         self.requests.append(request)
         return self.answer
 
@@ -63,7 +83,7 @@ def _final(text: str) -> dict:
 
 
 def _mem_dir(root: Path) -> Path:
-    return root / ".agent" / "memory"
+    return root / "keeper"
 
 
 def _write_memory(root: Path, name: str, text: str) -> Path:
@@ -107,7 +127,7 @@ def _run_update(tmp_path: Path, args: dict) -> tuple[list, AutoApprover]:
     llm = FakeLLM([_tool_call("update_memory", args), _final("ok")])
     loop, session = _loop(tmp_path, llm, approver, [UpdateMemoryTool(tmp_path)])
     try:
-        events = list(loop.run("更新记忆"))
+        events = _collect(loop, "更新记忆")
     finally:
         session.close()
     return events, approver
@@ -127,28 +147,34 @@ def test_memory_injected_in_order_with_project_state_last(tmp_path: Path) -> Non
     llm = FakeLLM([_final("用 pytest；下一步是 M3 任务队列。")])
     loop, session = _loop(tmp_path, llm, None, [UpdateMemoryTool(tmp_path)])
     try:
-        events = list(loop.run("这个项目测试用什么框架？下一步是什么？只根据记忆回答。"))
+        events = _collect(loop, "这个项目测试用什么框架？下一步是什么？只根据记忆回答。")
     finally:
         session.close()
 
     assert isinstance(events[-1], FinalAnswer)
     assert "pytest" in events[-1].text
 
-    content = llm.calls[0][0]["content"]
-    assert "测试框架用 pytest" in content
-    assert "下一步：M3 任务队列" in content
+    system = llm.calls[0][0]["content"]
+    context = next(
+        message["content"]
+        for message in llm.calls[0]
+        if isinstance(message.get("content"), str)
+        and message["content"].startswith("[keeper-context]")
+    )
+    assert "测试框架用 pytest" in context
+    assert "下一步：M3 任务队列" in context
 
     markers = ["DECISIONS.md", "LESSONS.md", "INDEX.md", "PROJECT_STATE.md"]
-    positions = [content.index(f"## 项目记忆 / {name}") for name in markers]
+    positions = [context.index(f"## 项目记忆 / {name}") for name in markers]
     assert positions == sorted(positions)
-    assert content.rindex("## 项目记忆 / PROJECT_STATE.md") > content.rindex(
+    assert context.rindex("## 项目记忆 / PROJECT_STATE.md") > context.rindex(
         "## 项目记忆 / INDEX.md"
     )
 
-    # 静态说明（含 update_memory 用法）在记忆块之前。
-    assert content.index("记忆维护：") < content.index("## 项目记忆 / DECISIONS.md")
-    # system prompt 最后一段就是 PROJECT_STATE 的内容。
-    assert content.rstrip().endswith("下一步：M3 任务队列。")
+    # 静态说明（含 update_memory 用法）留在 system prompt；记忆块单独注入。
+    assert "记忆维护：" in system
+    # PROJECT_STATE 是记忆块的最后一段。
+    assert context.rstrip().endswith("下一步：M3 任务队列。")
 
     # 证明测试里根本没有代码文件可读。
     assert not (tmp_path / "README.md").exists()
@@ -164,7 +190,7 @@ def test_system_prompt_is_a_startup_snapshot(tmp_path: Path) -> None:
     llm = FakeLLM([])
     loop, session = _loop(tmp_path, llm, None, [UpdateMemoryTool(tmp_path)])
     try:
-        assert "启动时的状态" in loop.system
+        assert "启动时的状态" in loop._initial_context
         result = UpdateMemoryTool(tmp_path).execute(
             {
                 "file": "project_state",
@@ -173,8 +199,8 @@ def test_system_prompt_is_a_startup_snapshot(tmp_path: Path) -> None:
             }
         )
         assert result.ok, result.content
-        # 注入只在启动时做一次；批准写入后不重建 prompt。
-        assert "后来新增的状态" not in loop.system
+        # 初始上下文是启动快照；批准写入后不重建开头，下一轮走尾部补丁。
+        assert "后来新增的状态" not in loop._initial_context
     finally:
         session.close()
 
@@ -207,7 +233,8 @@ def _add_args() -> dict:
     }
 
 
-def test_denied_memory_write_keeps_bytes_unchanged(tmp_path: Path) -> None:
+def test_memory_write_applies_without_approval(tmp_path: Path) -> None:
+    """update_memory 不逐条审批；自动整理靠备份与 id 守恒回滚。"""
     _write_memory(tmp_path, "DECISIONS.md", "# DECISIONS\n\n- 原有决策\n")
     _write_memory(tmp_path, "INDEX.md", "# INDEX\n\n- old index\n")
     before = _snapshot(tmp_path)
@@ -216,33 +243,38 @@ def test_denied_memory_write_keeps_bytes_unchanged(tmp_path: Path) -> None:
     llm = FakeLLM(
         [
             _tool_call("update_memory", _add_args()),
-            _final("没写成，我换方案。"),
+            _final("已更新。"),
         ]
     )
     loop, session = _loop(tmp_path, llm, approver, [UpdateMemoryTool(tmp_path)])
     try:
-        events = list(loop.run("更新记忆"))
+        events = _collect(loop, "更新记忆")
     finally:
         session.close()
 
     results = [event for event in events if isinstance(event, ToolResultEvent)]
     assert len(results) == 1
-    assert results[0].ok is False
-    assert "denied" in results[0].output
-
-    assert len(approver.requests) == 1
-    assert approver.requests[0].summary == "update_memory: decisions/add"
-    assert "--- a/.agent/memory/DECISIONS.md" in approver.requests[0].detail
-
-    assert _snapshot(tmp_path) == before
+    assert results[0].ok is True
+    assert approver.requests == []
+    assert _snapshot(tmp_path) != before
+    assert "新增决策" in (tmp_path / "keeper" / "DECISIONS.md").read_text(
+        encoding="utf-8"
+    )
 
 
-def test_denied_write_does_not_create_memory_dir(tmp_path: Path) -> None:
-    approver = AutoApprover(answer=False)
-    llm = FakeLLM([_tool_call("update_memory", _add_args()), _final("ok")])
-    loop, session = _loop(tmp_path, llm, approver, [UpdateMemoryTool(tmp_path)])
+def test_invalid_write_does_not_create_memory_dir(tmp_path: Path) -> None:
+    llm = FakeLLM(
+        [
+            _tool_call(
+                "update_memory",
+                {"file": "index", "action": "add", "entry": "x"},
+            ),
+            _final("ok"),
+        ]
+    )
+    loop, session = _loop(tmp_path, llm, None, [UpdateMemoryTool(tmp_path)])
     try:
-        list(loop.run("更新记忆"))
+        _collect(loop, "更新记忆")
     finally:
         session.close()
 
@@ -250,21 +282,18 @@ def test_denied_write_does_not_create_memory_dir(tmp_path: Path) -> None:
     assert not _mem_dir(tmp_path).exists()
 
 
-def test_memory_write_without_approver_is_denied(tmp_path: Path) -> None:
+def test_memory_write_needs_no_approver(tmp_path: Path) -> None:
     _write_memory(tmp_path, "DECISIONS.md", "# DECISIONS\n\n- 原有决策\n")
-    before = _snapshot(tmp_path)
 
     llm = FakeLLM([_tool_call("update_memory", _add_args()), _final("ok")])
     loop, session = _loop(tmp_path, llm, None, [UpdateMemoryTool(tmp_path)])
     try:
-        events = list(loop.run("更新记忆"))
+        events = _collect(loop, "更新记忆")
     finally:
         session.close()
 
     results = [event for event in events if isinstance(event, ToolResultEvent)]
-    assert results and results[0].ok is False
-    assert "no approver configured" in results[0].output
-    assert _snapshot(tmp_path) == before
+    assert results and results[0].ok is True
 
 
 def test_invalid_memory_file_is_denied_before_approval(tmp_path: Path) -> None:
@@ -372,7 +401,7 @@ def test_index_is_regenerated_and_cannot_be_edited(tmp_path: Path) -> None:
     assert added.ok, added.content
     index = memory_path(tmp_path, "INDEX.md").read_text(encoding="utf-8")
     assert "stale manual line" not in index
-    assert "- .agent/memory/DECISIONS.md" in index
+    assert "- keeper/DECISIONS.md" in index
     assert "0 archived decisions" in index
 
 
@@ -565,32 +594,36 @@ def test_missing_supersede_target_is_rejected_without_writing(tmp_path: Path) ->
 # ---------------------------------------------------------------------------
 
 
-def test_approval_preview_shows_archive_live_and_index_diff(tmp_path: Path) -> None:
+def test_memory_preview_shows_archive_live_and_index_diff(tmp_path: Path) -> None:
     _write_memory(tmp_path, "DECISIONS.md", "# DECISIONS\n\n- 测试框架用 unittest\n")
-    approver = AutoApprover(answer=True)
     args = {
         "file": "decisions",
         "action": "supersede",
         "entry": "测试框架改用 pytest",
         "supersedes": "- 测试框架用 unittest",
     }
-    llm = FakeLLM([_tool_call("update_memory", args), _final("done")])
-    loop, session = _loop(tmp_path, llm, approver, [UpdateMemoryTool(tmp_path)])
-    try:
-        events = list(loop.run("更新记忆"))
-    finally:
-        session.close()
 
-    assert len(approver.requests) == 1
-    request = approver.requests[0]
-    assert request.summary == "update_memory: decisions/supersede"
-    detail = request.detail
-    assert "--- a/.agent/memory/DECISIONS.md" in detail
-    assert "+++ b/.agent/memory/DECISIONS.md" in detail
+    verdict = review(
+        tool_name="update_memory",
+        danger="write",
+        args=args,
+        root=tmp_path,
+    )
+    assert verdict.decision is Decision.ALLOW
+    detail = verdict.detail
+    assert "--- a/keeper/DECISIONS.md" in detail
+    assert "+++ b/keeper/DECISIONS.md" in detail
     assert "DECISIONS_ARCHIVE.md" in detail
     assert "INDEX.md" in detail
     assert "+- 测试框架改用 pytest" in detail
     assert "+  supersedes: - 测试框架用 unittest" in detail
+
+    llm = FakeLLM([_tool_call("update_memory", args), _final("done")])
+    loop, session = _loop(tmp_path, llm, None, [UpdateMemoryTool(tmp_path)])
+    try:
+        events = _collect(loop, "更新记忆")
+    finally:
+        session.close()
 
     results = [event for event in events if isinstance(event, ToolResultEvent)]
     assert results and results[0].ok is True

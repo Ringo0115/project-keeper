@@ -39,10 +39,21 @@ def _patch_fake_llm(monkeypatch) -> None:
                 {"role": "assistant", "content": "完成了"},
             ]
 
-        def chat(self, messages, tools=None) -> LLMResponse:
+        async def chat(
+            self,
+            messages,
+            tools=None,
+            temperature=None,
+            *,
+            cache=False,
+            session_id=None,
+            max_tokens=None,
+            max_retries=None,
+            stream=False,
+        ) -> LLMResponse:
             return LLMResponse(message=self.responses.pop(0), usage={})
 
-        def close(self) -> None:
+        async def close(self) -> None:
             pass
 
     monkeypatch.setattr("keeper.cli.create_client", lambda **kwargs: FakeClient(**kwargs))

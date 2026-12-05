@@ -11,7 +11,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from keeper.session_stats import (
+    STATE_VERSION,
+    fold,
+    initial_state,
+    validate_state,
+    view as stats_view,
+)
+
 SESSIONS_DIR = Path(".agent") / "sessions"
+
+# 每写这么多条 stat_event 落一个 checkpoint；turn_end 也会强制落一个。
+_STATS_CHECKPOINT_EVERY = 32
 
 # 压缩后放进有效消息列表的第一条；和 compaction 记录回放共用。
 SUMMARY_PREFIX = "[历史摘要]\n"
@@ -37,11 +48,21 @@ def _summary_message(summary: str) -> dict[str, Any]:
 class Session:
     """一个项目下的一段对话。文件只追加，不重写。"""
 
-    def __init__(self, path: Path, root: Path, session_id: str, messages: list[dict[str, Any]]):
+    def __init__(
+        self,
+        path: Path,
+        root: Path,
+        session_id: str,
+        messages: list[dict[str, Any]],
+        stats_state: dict[str, Any] | None = None,
+    ):
         self.path = path
         self.root = root
         self.session_id = session_id
         self.messages = messages
+        # 状态栏的折叠状态：纯 JSON、O(1) 大小，和消息日志写在同一个文件里。
+        self.stats_state = stats_state if stats_state is not None else initial_state()
+        self._stat_events_since_checkpoint = 0
         self._fh = path.open("a", encoding="utf-8")
 
     # ---------- 创建 / 加载 ----------
@@ -54,7 +75,7 @@ class Session:
         now = datetime.now()
         session_id = f"{now:%Y%m%d-%H%M%S-%f}-{uuid.uuid4().hex[:6]}"
         path = sessions_dir / f"{session_id}.jsonl"
-        session = cls(path, root, session_id, [])
+        session = cls(path, root, session_id, [], initial_state())
         session._write(
             {
                 "type": "meta",
@@ -74,6 +95,8 @@ class Session:
             raise FileNotFoundError(path)
         meta: dict[str, Any] = {}
         messages: list[dict[str, Any]] = []
+        stats_state = initial_state()
+        last_event_seq = 0
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
@@ -90,7 +113,36 @@ class Session:
                     messages.append(record["message"])
                 elif record.get("type") == "compaction":
                     messages = cls._apply_compaction(record, messages)
-        return cls(path, Path(root).resolve(), meta.get("session_id") or path.stem, messages)
+                elif record.get("type") == "stat_state":
+                    candidate = validate_state(record.get("state"))
+                    # A checkpoint is written immediately after its last event,
+                    # so a seq beyond anything we have seen is corrupt and must
+                    # not be allowed to shadow the real event log.
+                    if (
+                        candidate is not None
+                        and candidate["seq"] <= last_event_seq
+                        and candidate["seq"] >= stats_state["seq"]
+                    ):
+                        stats_state = candidate
+                elif record.get("type") == "stat_event":
+                    seq = record.get("seq")
+                    event = record.get("event")
+                    if isinstance(seq, int) and not isinstance(seq, bool):
+                        last_event_seq = max(last_event_seq, seq)
+                    if (
+                        isinstance(seq, int)
+                        and not isinstance(seq, bool)
+                        and seq > stats_state["seq"]
+                        and isinstance(event, dict)
+                    ):
+                        stats_state = fold(stats_state, seq, event)
+        return cls(
+            path,
+            Path(root).resolve(),
+            meta.get("session_id") or path.stem,
+            messages,
+            stats_state,
+        )
 
     @staticmethod
     def _apply_compaction(
@@ -123,6 +175,10 @@ class Session:
     def append(self, message: dict[str, Any]) -> None:
         self._write({"type": "message", "ts": time.time(), "message": message})
         self.messages.append(message)
+        # 状态栏的 surface 只在 baseline 建立之后按增量记；legacy session 由
+        # AgentLoop 在启动时一次性 baseline，避免重复计数。
+        if self.stats_state.get("baseline"):
+            self._record_surface_append(message)
 
     def note(self, text: str) -> None:
         self._write({"type": "note", "ts": time.time(), "text": text})
@@ -157,12 +213,118 @@ class Session:
             record["tokens_after"] = tokens_after
         if degraded:
             record["degraded"] = True
+        prefix = self.messages[:cut_index]
         self._write(record)
         self.messages = [_summary_message(summary), *self.messages[cut_index:]]
+        if self.stats_state.get("baseline"):
+            try:
+                # 同一个固定估算器给被替换区间和摘要定价，增量才是可比的。
+                from keeper.compaction import estimate_tokens
+
+                delta = estimate_tokens([_summary_message(summary)]) - estimate_tokens(prefix)
+            except Exception:
+                delta = 0
+            self.record_stat({
+                "type": "surface_replace",
+                "deltaTokens": delta,
+                "tokensBefore": int(tokens_before),
+                **({"tokensAfter": int(tokens_after)} if tokens_after is not None else {}),
+            })
 
     def _write(self, record: dict[str, Any]) -> None:
         self._fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         self._fh.flush()
+
+    # ---------- 状态栏事件日志 ----------
+
+    def record_stat(self, event: dict[str, Any]) -> bool:
+        """追加一条 stat_event 并折叠；返回状态是否变化。
+
+        事件带 ``seq``，加载时遇到 ``seq <= state.seq`` 会跳过，所以同一段
+        日志重放两次不会重复计数。``turn_end`` 和每 32 条事件会落一个
+        checkpoint，把重放范围限制在有界区间。
+        """
+        if not isinstance(event, dict) or not event.get("type"):
+            return False
+        seq = int(self.stats_state.get("seq", 0)) + 1
+        next_state = fold(self.stats_state, seq, event)
+        if next_state is self.stats_state:
+            return False
+        self.stats_state = next_state
+        self._write({
+            "type": "stat_event",
+            "seq": seq,
+            "ts": time.time(),
+            "event": event,
+        })
+        self._stat_events_since_checkpoint += 1
+        if event.get("type") == "turn_end" or (
+            self._stat_events_since_checkpoint >= _STATS_CHECKPOINT_EVERY
+        ):
+            self.write_stats_checkpoint()
+        return True
+
+    def write_stats_checkpoint(self) -> None:
+        """把当前折叠状态写成一行 checkpoint；O(1) 大小。"""
+        self._write({
+            "type": "stat_state",
+            "state_version": STATE_VERSION,
+            "seq": int(self.stats_state.get("seq", 0)),
+            "state": self.stats_state,
+        })
+        self._stat_events_since_checkpoint = 0
+
+    def stats_view(self) -> dict[str, Any]:
+        return stats_view(self.stats_state)
+
+    def ensure_stats_baseline(
+        self,
+        *,
+        system_tokens: int,
+        tools_tokens: int,
+        message_tokens: int,
+    ) -> None:
+        """为 legacy / 新会话建立 surface 基线。
+
+        - 没有 stat 事件（legacy）：基线 = system + tools + 当前消息。
+        - 已有 surface 增量（mid-version）：只标记 baseline，不重复加。
+        """
+        if self.stats_state.get("baseline"):
+            return
+        system_tokens = max(0, int(system_tokens))
+        tools_tokens = max(0, int(tools_tokens))
+        message_tokens = max(0, int(message_tokens))
+        current_surface = max(0, int(self.stats_state.get("surfaceTokens", 0)))
+        if current_surface > 0:
+            self.record_stat({
+                "type": "surface_baseline",
+                "tokens": current_surface,
+                "systemTokens": system_tokens,
+                "toolsTokens": tools_tokens,
+                "messageTokens": max(
+                    message_tokens,
+                    int(self.stats_state.get("messageTokens", 0)),
+                ),
+            })
+            return
+        self.record_stat({
+            "type": "surface_baseline",
+            "tokens": system_tokens + tools_tokens + message_tokens,
+            "systemTokens": system_tokens,
+            "toolsTokens": tools_tokens,
+            "messageTokens": message_tokens,
+        })
+
+    def _record_surface_append(self, message: dict[str, Any]) -> None:
+        try:
+            # 延迟 import：compaction 反向 import 本模块，不能在顶层互相引用。
+            from keeper.compaction import estimate_tokens
+
+            tokens = estimate_tokens([message])
+        except Exception:
+            return
+        if tokens > 0:
+            self.record_stat({"type": "surface_append", "tokens": tokens})
 
     # ---------- 续跑修复 ----------
 

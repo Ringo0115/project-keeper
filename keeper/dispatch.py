@@ -23,7 +23,13 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from keeper.events import ApprovalRequest
 from keeper.fanout import FanoutBatch
-from keeper.memory import FILE_NAMES, INJECTION_ORDER, memory_path
+from keeper.memory import (
+    FILE_NAMES,
+    INJECTION_ORDER,
+    INTERNAL_DIR,
+    MEMORY_DIR,
+    memory_path,
+)
 from keeper.projects import Project, keeper_home
 from keeper.sub_agent_config import SubAgentConfigStore
 from keeper.tools.base import Tool, ToolResult, error
@@ -141,8 +147,8 @@ def _approval(project: Project, assignments: list[tuple[WorkerSpec, WorkerBrief]
 
 
 def _snapshot(root: Path) -> dict[Path, bytes | None]:
-    return {memory_path(root, FILE_NAMES[key]): memory_path(root, FILE_NAMES[key]).read_bytes()
-            if memory_path(root, FILE_NAMES[key]).is_file() else None for key in INJECTION_ORDER}
+    paths = {memory_path(root, FILE_NAMES[key]) for key in INJECTION_ORDER}
+    return {path: path.read_bytes() if path.is_file() else None for path in paths}
 
 
 def _restore_changed(snapshot: dict[Path, bytes | None]) -> list[Path]:
@@ -264,11 +270,18 @@ def _safe_target(root: Path, raw: str) -> Path:
 
 
 def _inside_memory(target: Path, root: Path) -> bool:
-    memory_root = (root / ".agent" / "memory").resolve()
-    try:
-        return os.path.normcase(str(target)).startswith(os.path.normcase(str(memory_root)) + os.sep)
-    except OSError:
-        return False
+    # Both the current keeper/ memory directory and the pre-move location are
+    # off-limits to workers.
+    for base in (MEMORY_DIR, INTERNAL_DIR):
+        memory_root = (root / base).resolve()
+        try:
+            if os.path.normcase(str(target)).startswith(
+                os.path.normcase(str(memory_root)) + os.sep
+            ):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _protected_memory_target(target: Path, root: Path) -> bool:

@@ -1,4 +1,4 @@
-"""update_memory 工具：提议更新目标项目的 .agent/memory/。
+"""update_memory 工具：提议更新目标项目的 keeper/。
 
 工具本身不做审批；loop 的审批门会在执行前调用 memory.plan_update 生成
 diff。execute 永不抛异常，失败返回 ``ERROR:`` 文本。
@@ -18,13 +18,13 @@ from keeper.tools.base import Tool, ToolResult, error
 
 
 def _label(path: Path) -> str:
-    return f".agent/memory/{path.name}"
+    return f"keeper/{path.name}"
 
 
 class UpdateMemoryTool(Tool):
     name: ClassVar[str] = "update_memory"
     description: ClassVar[str] = (
-        "提议更新项目记忆（.agent/memory/）。一次只改一个文件："
+        "提议更新项目记忆（keeper/）。一次只改一个文件："
         "decisions（决策）、lessons（教训）或 project_state（当前状态）。"
         "action='add' 追加一条 entry（不给 section 时追加到文件末尾，"
         "即落在最后一个分组下）；action='supersede' 用新条目替换旧条目，"

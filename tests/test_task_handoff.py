@@ -33,7 +33,18 @@ class FakeLLM:
         self.submit = submit
         self.calls: list[list[dict]] = []
 
-    def chat(self, messages, tools=None) -> LLMResponse:
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ) -> LLMResponse:
         self.calls.append(messages)
         if self.submit and len(self.calls) == 1:
             return LLMResponse(message={"role": "assistant", "content": "", "tool_calls": [
@@ -411,10 +422,21 @@ def test_cli_run_unassigned_task_still_uses_manager_loop(
                 {"role": "assistant", "content": "完成"},
             ]
 
-        def chat(self, messages, tools=None) -> LLMResponse:
+        async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ) -> LLMResponse:
             return LLMResponse(message=self.responses.pop(0), usage={})
 
-        def close(self) -> None:
+        async def close(self) -> None:
             pass
 
     monkeypatch.setattr(

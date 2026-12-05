@@ -1,5 +1,6 @@
 """M5.1b：自适应冷却（连续 no-change 只延长、不缩短基础闸门）。"""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -25,7 +26,7 @@ NOW = datetime(2026, 11, 23, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def _mem(root):
-    return root / ".agent" / "memory"
+    return root / "keeper"
 
 
 def _write(root, name: str, text: str) -> None:
@@ -60,7 +61,18 @@ class FakeLLM:
         self.responses = list(responses or [])
         self.calls = 0
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         self.calls += 1
         if not self.responses:
             raise AssertionError("FakeLLM ran out of responses")
@@ -195,7 +207,9 @@ def test_force_tidy_still_runs_under_long_cooldown(tmp_path, monkeypatch) -> Non
     )
     llm = FakeLLM([_final("no change")])
 
-    report = run_tidy(tmp_path, llm, force=True, now=NOW + timedelta(minutes=1))
+    report = asyncio.run(
+        run_tidy(tmp_path, llm, force=True, now=NOW + timedelta(minutes=1))
+    )
 
     assert report.outcome in {"no_change", "index_only"}
     assert llm.calls == 1

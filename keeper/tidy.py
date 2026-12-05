@@ -40,6 +40,7 @@ from keeper.memory import (
     entry_ids,
     insert_block_at,
     is_pinned,
+    legacy_memory_path,
     memory_path,
     memory_tokens,
     over_soft_budget,
@@ -119,7 +120,7 @@ class BackupResult:
 
 
 def backup_memory(root: Path, *, now: datetime | None = None) -> BackupResult:
-    """把 live + archive + INDEX 复制到 ``.agent/memory/backups/tidy-<ts>/``。
+    """把 live + archive + INDEX 复制到 ``keeper/backups/tidy-<ts>/``。
 
     保留最新 ``BACKUP_KEEP`` 份；任一副本失败则清理本次目录并返回 error，
     调用方不得继续编辑。没有任何记忆文件时返回空结果（不是失败）。
@@ -130,18 +131,27 @@ def backup_memory(root: Path, *, now: datetime | None = None) -> BackupResult:
         *[ARCHIVE_NAMES[key] for key in LIVE_KEYS],
         FILE_NAMES["index"],
     ]
-    existing = [name for name in names if (memory_dir / name).is_file()]
+    # Read from keeper/ first, falling back to the pre-move location, so the
+    # migration's first tidy pass backs up the old files before rewriting.
+    existing = {
+        name: (memory_dir / name)
+        if (memory_dir / name).is_file()
+        else legacy_memory_path(root, name)
+        for name in names
+    }
+    existing = {name: path for name, path in existing.items() if path.is_file()}
     if not existing:
         return BackupResult()
 
     stamp = (now or datetime.now()).strftime("%Y%m%dT%H%M%S%f")
+    # Backups sit beside the memory they protect, like Orbital's backups/.
     root_dir = memory_dir / BACKUP_DIRNAME
     dest = root_dir / f"{BACKUP_PREFIX}{stamp}"
     try:
         dest.mkdir(parents=True, exist_ok=True)
         copied = 0
-        for name in existing:
-            shutil.copy2(memory_dir / name, dest / name)
+        for name, source in existing.items():
+            shutil.copy2(source, dest / name)
             copied += 1
     except OSError as exc:
         shutil.rmtree(dest, ignore_errors=True)
@@ -986,7 +996,7 @@ class TidyLLM(Protocol):
 TIDY_SYSTEM_PROMPT = """你是 keeper 的项目记忆整理员。你的任务是让项目记忆保持精简、准确、可读。
 
 硬规则：
-1. 只通过 memory_read / memory_write 操作 .agent/memory/ 下的文件；不要写 INDEX.md，keeper 会自动重建。
+1. 只通过 memory_read / memory_write 操作 keeper/ 下的文件；不要写 INDEX.md，keeper 会自动重建。
 2. 只归档“不再为真 / 不再有效”的条目；不按年龄归档，也绝不因为文件超预算就归档。
 3. 不删除：把 live 条目整块搬到对应的 *_ARCHIVE.md，放在 `## Superseded` 下；live 文件里移除该块。
 4. 搬移时连同 bullet、紧随的 `<!--mem ...-->` 注释和缩进细节一起搬；不要改 id，不要发明新 id。
@@ -1101,7 +1111,7 @@ def build_tidy_message(
     for key in LIVE_KEYS:
         text = before.live[key]
         lines.append("")
-        lines.append(f"--- .agent/memory/{FILE_NAMES[key]} ---")
+        lines.append(f"--- keeper/{FILE_NAMES[key]} ---")
         lines.append(text.strip("\r\n") if text else "(missing)")
     lines.extend(
         [
@@ -1319,7 +1329,7 @@ async def run_tidy_pass(
                     if not approved:
                         result = tool_error(
                             "denied: the memory tidy approver only allows "
-                            "writes to .agent/memory/*.md (and never INDEX.md)"
+                            "writes to keeper/*.md (and never INDEX.md)"
                         )
                     else:
                         result = registry.dispatch(name, args)
@@ -1798,10 +1808,12 @@ def _record_path(root: Path, raw: Any) -> Path:
     if candidate.is_absolute() or win.is_absolute() or win.drive or ".." in win.parts:
         raise ValueError("absolute paths and traversal are not allowed")
     allowed = {name: key for key, name in FILE_NAMES.items()}
-    if raw.startswith(".agent/memory/"):
-        name = raw[len(".agent/memory/"):]
-    elif raw.startswith(".agent\\memory\\"):
-        name = raw[len(".agent\\memory\\"):]
+    # The model may write the current relative path, the bare filename, or the
+    # pre-move location (sessions started before the keeper/ migration).
+    for prefix in ("keeper/", "keeper\\", ".agent/memory/", ".agent\\memory\\"):
+        if raw.startswith(prefix):
+            name = raw[len(prefix):]
+            break
     else:
         name = raw
     if name not in allowed or "/" in name or "\\" in name:

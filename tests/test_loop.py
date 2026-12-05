@@ -1,3 +1,4 @@
+import asyncio
 import json
 from pathlib import Path
 
@@ -21,7 +22,18 @@ class FakeLLM:
         self._responses = list(responses)
         self.calls: list[list[dict]] = []
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> LLMResponse:
+    async def chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        temperature: float | None = None,
+        *,
+        cache: bool = False,
+        session_id: str | None = None,
+        max_tokens: int | None = None,
+        max_retries: int | None = None,
+        stream: bool = False,
+    ) -> LLMResponse:
         self.calls.append(messages)
         if not self._responses:
             raise AssertionError("FakeLLM ran out of responses")
@@ -46,18 +58,25 @@ def _tool_call(
     }
 
 
+def _collect(loop: AgentLoop, text: str):
+    async def run():
+        return [event async for event in loop.run(text)]
+
+    return asyncio.run(run())
+
+
 class AutoApprover:
     def __init__(self, answer: bool = True) -> None:
         self.answer = answer
         self.requests: list[ApprovalRequest] = []
 
-    def confirm(self, request: ApprovalRequest) -> bool:
+    async def confirm(self, request: ApprovalRequest) -> bool:
         self.requests.append(request)
         return self.answer
 
 
 class BoomApprover:
-    def confirm(self, request: ApprovalRequest) -> bool:
+    async def confirm(self, request: ApprovalRequest) -> bool:
         raise RuntimeError("approval terminal exploded")
 
 
@@ -89,7 +108,7 @@ def test_one_tool_then_final(tmp_path: Path) -> None:
         [_tool_call(), {"role": "assistant", "content": "done"}],
     )
     try:
-        events = list(loop.run("summarize readme"))
+        events = _collect(loop, "summarize readme")
         kinds = [event.type for event in events]
         assert "tool_call" in kinds
         assert "tool_result" in kinds
@@ -115,7 +134,7 @@ def test_invalid_arguments_do_not_crash(tmp_path: Path) -> None:
         [_tool_call(arguments="{not json"), {"role": "assistant", "content": "fixed"}],
     )
     try:
-        events = list(loop.run("x"))
+        events = _collect(loop, "x")
         results = [event for event in events if isinstance(event, ToolResultEvent)]
         assert len(results) == 1
         assert not results[0].ok
@@ -135,7 +154,7 @@ def test_max_steps(tmp_path: Path) -> None:
         max_steps=2,
     )
     try:
-        events = list(loop.run("loop forever"))
+        events = _collect(loop, "loop forever")
         assert isinstance(events[-1], Stop)
         assert events[-1].reason == "max_steps"
         assert [message["role"] for message in session.messages] == [
@@ -164,7 +183,7 @@ def test_llm_error_yields_stop(tmp_path: Path) -> None:
         root=tmp_path,
     )
     try:
-        events = list(loop.run("x"))
+        events = _collect(loop, "x")
         assert any(event.type == "error" for event in events)
         assert isinstance(events[-1], Stop)
         assert events[-1].reason == "llm_error"
@@ -172,6 +191,11 @@ def test_llm_error_yields_stop(tmp_path: Path) -> None:
         session.close()
 
 # ---------- M1 审批 ----------
+
+
+def _outside_target(tmp_path: Path, name: str = "new.txt") -> Path:
+    """A path outside the workspace: only out-of-root writes still ask."""
+    return tmp_path.parent / f"{tmp_path.name}-{name}"
 
 
 def _write_call(
@@ -186,35 +210,45 @@ def _write_call(
     )
 
 
-def test_write_approved_by_user(tmp_path: Path) -> None:
+def test_write_approved_by_user(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("keeper.loop.extra_writable_roots", lambda mode: ())
     approver = AutoApprover(True)
+    target = _outside_target(tmp_path)
     loop, _, session = _make_loop(
         tmp_path,
-        [_write_call(), {"role": "assistant", "content": "done"}],
+        [
+            _write_call(path=f"../{target.name}"),
+            {"role": "assistant", "content": "done"},
+        ],
         approver=approver,
     )
     try:
-        events = list(loop.run("write a file"))
+        events = _collect(loop, "write a file")
         assert len(approver.requests) == 1
         assert approver.requests[0].tool == "write_file"
         assert any(isinstance(event, ApprovalResult) and event.approved for event in events)
         result = next(event for event in events if isinstance(event, ToolResultEvent))
         assert result.ok
-        assert (tmp_path / "new.txt").read_text(encoding="utf-8") == "hello\n"
+        assert target.read_text(encoding="utf-8") == "hello\n"
     finally:
         session.close()
 
 
-def test_write_denied_lets_model_continue(tmp_path: Path) -> None:
+def test_write_denied_lets_model_continue(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("keeper.loop.extra_writable_roots", lambda mode: ())
     approver = AutoApprover(False)
+    target = _outside_target(tmp_path)
     loop, llm, session = _make_loop(
         tmp_path,
-        [_write_call(), {"role": "assistant", "content": "ok, gave up"}],
+        [
+            _write_call(path=f"../{target.name}"),
+            {"role": "assistant", "content": "ok, gave up"},
+        ],
         approver=approver,
     )
     try:
-        events = list(loop.run("write a file"))
-        assert not (tmp_path / "new.txt").exists()
+        events = _collect(loop, "write a file")
+        assert not target.exists()
         assert not next(
             event for event in events if isinstance(event, ApprovalResult)
         ).approved
@@ -230,14 +264,19 @@ def test_write_denied_lets_model_continue(tmp_path: Path) -> None:
         session.close()
 
 
-def test_write_without_approver_is_denied(tmp_path: Path) -> None:
+def test_write_without_approver_is_denied(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("keeper.loop.extra_writable_roots", lambda mode: ())
+    target = _outside_target(tmp_path)
     loop, _, session = _make_loop(
         tmp_path,
-        [_write_call(), {"role": "assistant", "content": "done"}],
+        [
+            _write_call(path=f"../{target.name}"),
+            {"role": "assistant", "content": "done"},
+        ],
     )
     try:
-        events = list(loop.run("write a file"))
-        assert not (tmp_path / "new.txt").exists()
+        events = _collect(loop, "write a file")
+        assert not target.exists()
         result = next(event for event in events if isinstance(event, ToolResultEvent))
         assert not result.ok
         assert "no approver" in result.output
@@ -245,15 +284,20 @@ def test_write_without_approver_is_denied(tmp_path: Path) -> None:
         session.close()
 
 
-def test_approver_crash_is_denied(tmp_path: Path) -> None:
+def test_approver_crash_is_denied(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("keeper.loop.extra_writable_roots", lambda mode: ())
+    target = _outside_target(tmp_path)
     loop, _, session = _make_loop(
         tmp_path,
-        [_write_call(), {"role": "assistant", "content": "done"}],
+        [
+            _write_call(path=f"../{target.name}"),
+            {"role": "assistant", "content": "done"},
+        ],
         approver=BoomApprover(),
     )
     try:
-        events = list(loop.run("write a file"))
-        assert not (tmp_path / "new.txt").exists()
+        events = _collect(loop, "write a file")
+        assert not target.exists()
         result = next(event for event in events if isinstance(event, ToolResultEvent))
         assert not result.ok
         assert "approval failed" in result.output
@@ -278,7 +322,7 @@ def test_dangerous_shell_denied_without_prompt(tmp_path: Path) -> None:
         registry=Registry([ShellTool(tmp_path)]),
     )
     try:
-        events = list(loop.run("delete everything"))
+        events = _collect(loop, "delete everything")
         assert approver.requests == []
         assert not any(isinstance(event, ApprovalRequest) for event in events)
         approval = next(event for event in events if isinstance(event, ApprovalResult))
@@ -300,7 +344,7 @@ def test_read_never_asks_for_approval(tmp_path: Path) -> None:
         approver=approver,
     )
     try:
-        events = list(loop.run("read it"))
+        events = _collect(loop, "read it")
         assert approver.requests == []
         result = next(event for event in events if isinstance(event, ToolResultEvent))
         assert result.ok
@@ -308,21 +352,24 @@ def test_read_never_asks_for_approval(tmp_path: Path) -> None:
         session.close()
 
 
-def test_write_preview_contains_diff(tmp_path: Path) -> None:
+def test_write_preview_contains_diff(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr("keeper.loop.extra_writable_roots", lambda mode: ())
     approver = AutoApprover(True)
+    target = _outside_target(tmp_path, "README.md")
+    target.write_text("# demo\nhello\n", encoding="utf-8")
     loop, _, session = _make_loop(
         tmp_path,
         [
-            _write_call(path="README.md", content="# demo\nbye\n"),
+            _write_call(path=f"../{target.name}", content="# demo\nbye\n"),
             {"role": "assistant", "content": "done"},
         ],
         approver=approver,
     )
     try:
-        list(loop.run("update readme"))
+        _collect(loop, "update readme")
         request = approver.requests[0]
         assert "-hello" in request.detail
         assert "+bye" in request.detail
-        assert (tmp_path / "README.md").read_text(encoding="utf-8") == "# demo\nbye\n"
+        assert target.read_text(encoding="utf-8") == "# demo\nbye\n"
     finally:
         session.close()

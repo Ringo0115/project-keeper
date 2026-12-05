@@ -1,0 +1,177 @@
+// Orbital — An operating system for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// @vitest-environment jsdom
+
+/**
+ * 1125 — the pin menu's model picks, with and without a session.
+ *
+ * A fresh install lands in Quick Tasks with no session (no route session
+ * id). The picks then read and write the project's own (item 158), which the
+ * first send's new session starts on; inside a session they stay that
+ * conversation's.
+ */
+
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const apiMock = vi.hoisted(() => vi.fn());
+vi.mock('../config', () => ({ api: apiMock }));
+
+import { __resetConversationModels, useConversationModels } from './useConversationModels';
+
+const ENTRIES = [{
+  slug: 'claude-code',
+  config: {},
+  param_schema: {
+    model: { allowed: ['sonnet', 'opus'], labels: { sonnet: 'Sonnet', opus: 'Opus' }, default: 'opus' },
+    effort: { allowed: ['low', 'high'] },
+  },
+}];
+
+let projectParams: Record<string, { model?: string; effort?: string }> = {};
+
+beforeEach(() => {
+  projectParams = {};
+  apiMock.mockReset();
+  apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+    if (path === '/api/v2/settings/sub-agents') return ENTRIES;
+    if (path === '/api/v2/settings') return { credential_cards: [], default_card_id: null };
+    if (path === '/api/v2/agents/p1/sub-agent-params') {
+      if (init?.method === 'PATCH') {
+        const { slug, ...patch } = JSON.parse(init.body ?? '{}');
+        const next = { ...(projectParams[slug] ?? {}) } as Record<string, string>;
+        for (const [k, v] of Object.entries(patch)) {
+          if (v) next[k] = v as string; else delete next[k];
+        }
+        projectParams = { ...projectParams, [slug]: next };
+        return { slug, params: next };
+      }
+      return { params: projectParams };
+    }
+    if (path.startsWith('/api/v2/agents/p1/sessions/s1/sub-agent-params')) {
+      if (init?.method === 'PATCH') return { params: { model: 'sonnet' } };
+      return { params: {} };
+    }
+    throw new Error(`unexpected ${path}`);
+  });
+});
+
+afterEach(() => __resetConversationModels());
+
+describe('useConversationModels', () => {
+  it('with no session, reads and writes the project pick', async () => {
+    projectParams = { 'claude-code': { effort: 'high' } };
+    const { result } = renderHook(() => useConversationModels('p1', undefined));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.workers['claude-code']?.effort).toBe('high'));
+    expect(result.current.workers['claude-code'].settingsModel).toBe('opus');
+
+    let ok = false;
+    await act(async () => {
+      ok = await result.current.setWorkerParams('claude-code', { model: 'sonnet' });
+    });
+    expect(ok).toBe(true);
+    expect(apiMock).toHaveBeenCalledWith('/api/v2/agents/p1/sub-agent-params', {
+      method: 'PATCH', body: JSON.stringify({ slug: 'claude-code', model: 'sonnet' }),
+    });
+    expect(result.current.workers['claude-code']).toMatchObject({ model: 'sonnet', effort: 'high' });
+  });
+
+  it('inside a session, the conversation route as before', async () => {
+    const { result } = renderHook(() => useConversationModels('p1', 's1'));
+    act(() => result.current.refresh());
+    await waitFor(() => expect(result.current.workers['claude-code']).toBeTruthy());
+    await act(async () => {
+      await result.current.setWorkerParams('claude-code', { model: 'sonnet' });
+    });
+    expect(apiMock).toHaveBeenCalledWith('/api/v2/agents/p1/sessions/s1/sub-agent-params', {
+      method: 'PATCH', body: JSON.stringify({ slug: 'claude-code', model: 'sonnet' }),
+    });
+    expect(apiMock).not.toHaveBeenCalledWith('/api/v2/agents/p1/sub-agent-params', expect.anything());
+    expect(result.current.workers['claude-code'].model).toBe('sonnet');
+  });
+});
+
+describe('useConversationModels — a session opened from the project pick (2026-12-02)', () => {
+  /** Session routes answer when released; everything else as in the suite. */
+  function holdSessionParams(answers: Record<string, Record<string, { model?: string; effort?: string }>>) {
+    const release: Record<string, () => void> = {};
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, init?: { method?: string; body?: string }) => {
+      const m = /^\/api\/v2\/agents\/p1\/sessions\/([^/]+)\/sub-agent-params$/.exec(path);
+      if (m && !init?.method) {
+        await new Promise<void>((resolve) => { release[m[1]] = resolve; });
+        return { params: answers[m[1]] ?? {} };
+      }
+      return base(path, init);
+    });
+    return release;
+  }
+
+  it('the first send keeps the project pick on screen until the new session answers: no frame without it', async () => {
+    projectParams = { 'claude-code': { effort: 'high' } };
+    const release = holdSessionParams({ s9: { 'claude-code': { effort: 'high' } } });
+    const seen: Array<string | null | undefined> = [];
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string | undefined }) => {
+        const models = useConversationModels('p1', sid);
+        seen.push(models.workers['claude-code']?.effort);
+        return models;
+      },
+      { initialProps: { sid: undefined as string | undefined } },
+    );
+    await waitFor(() => expect(result.current.workers['claude-code']?.effort).toBe('high'));
+    seen.length = 0;
+    rerender({ sid: 's9' });
+    await waitFor(() => expect(release.s9).toBeTruthy());
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((e) => e === 'high')).toBe(true);
+    await act(async () => { release.s9(); });
+    expect(result.current.workers['claude-code'].effort).toBe('high');
+    expect(seen.every((e) => e === 'high')).toBe(true);
+  });
+
+  it('the session’s own answer then replaces the seed', async () => {
+    projectParams = { 'claude-code': { effort: 'high' } };
+    const release = holdSessionParams({ s9: { 'claude-code': { effort: 'low' } } });
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string | undefined }) => useConversationModels('p1', sid),
+      { initialProps: { sid: undefined as string | undefined } },
+    );
+    await waitFor(() => expect(result.current.workers['claude-code']?.effort).toBe('high'));
+    rerender({ sid: 's9' });
+    await waitFor(() => expect(release.s9).toBeTruthy());
+    await act(async () => { release.s9(); });
+    await waitFor(() => expect(result.current.workers['claude-code'].effort).toBe('low'));
+  });
+
+  it('another session never shows the previous session’s pick while its own loads', async () => {
+    const release = holdSessionParams({
+      sA: { 'claude-code': { effort: 'high', model: 'sonnet' } },
+      sB: {},
+    });
+    const seen: Array<string | null | undefined> = [];
+    const { result, rerender } = renderHook(
+      ({ sid }: { sid: string | undefined }) => {
+        const models = useConversationModels('p1', sid);
+        seen.push(models.workers['claude-code']?.effort);
+        return models;
+      },
+      { initialProps: { sid: 'sA' as string | undefined } },
+    );
+    act(() => result.current.refresh());
+    await waitFor(() => expect(release.sA).toBeTruthy());
+    await act(async () => { release.sA(); });
+    await waitFor(() => expect(result.current.workers['claude-code']?.effort).toBe('high'));
+    seen.length = 0;
+    rerender({ sid: 'sB' });
+    await waitFor(() => expect(release.sB).toBeTruthy());
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen.every((e) => e === null)).toBe(true);
+    expect(result.current.workers['claude-code'].model).toBeNull();
+    await act(async () => { release.sB(); });
+    expect(result.current.workers['claude-code'].effort).toBeNull();
+  });
+});

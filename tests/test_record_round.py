@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from pathlib import Path
 
 from keeper.llm import LLMResponse
@@ -36,7 +38,18 @@ class FakeLLM:
         self.messages = []
         self.schemas = []
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         self.messages.append([dict(item) for item in messages])
         self.schemas.append(tools)
         response = self.responses.pop(0)
@@ -46,7 +59,7 @@ class FakeLLM:
 
 
 def _seed(root: Path) -> Path:
-    memory = root / ".agent" / "memory"
+    memory = root / "keeper"
     memory.mkdir(parents=True)
     (memory / "DECISIONS.md").write_bytes(
         b"# Decisions\n\n- Keep the boundary\n  <!--mem id:boundary created:2026-01-01 touched:2026-01-01-->\n"
@@ -61,7 +74,7 @@ def test_record_round_is_labeled_backed_up_and_conserves_ids(tmp_path):
         {"role": "assistant", "content": "recorded"},
     ])
 
-    report = run_record_round(tmp_path, llm, trigger="chat")
+    report = asyncio.run(run_record_round(tmp_path, llm, trigger="chat"))
 
     assert report.kind == "record"
     assert report.outcome == "restored", llm.messages
@@ -85,7 +98,7 @@ def test_bad_path_is_rejected_and_model_can_continue(tmp_path):
         {"role": "assistant", "content": "no change"},
     ])
 
-    result = run_record_round(tmp_path, llm, trigger="manager")
+    result = asyncio.run(run_record_round(tmp_path, llm, trigger="manager"))
 
     assert result.kind == "record"
     assert len(llm.messages) == 2
@@ -94,7 +107,7 @@ def test_bad_path_is_rejected_and_model_can_continue(tmp_path):
 
 def test_paths_reject_absolute_case_variants_and_symlinks(tmp_path):
     _seed(tmp_path)
-    for bad in ("../DECISIONS.md", str(tmp_path / ".agent/memory/DECISIONS.md"),
+    for bad in ("../DECISIONS.md", str(tmp_path / "keeper/DECISIONS.md"),
                 "decisions.md", ".agent/MEMORY/DECISIONS.md"):
         try:
             _record_path(tmp_path, bad)
@@ -105,7 +118,7 @@ def test_paths_reject_absolute_case_variants_and_symlinks(tmp_path):
     outside = tmp_path / "outside.md"
     outside.write_text("outside", encoding="utf-8")
     try:
-        (tmp_path / ".agent" / "memory" / "LESSONS.md").symlink_to(outside)
+        (tmp_path / "keeper" / "LESSONS.md").symlink_to(outside)
     except (OSError, NotImplementedError):
         return
     tool = RecordMemoryTool(tmp_path, write=True)
@@ -122,7 +135,7 @@ def test_failed_round_restores_exact_original_bytes(tmp_path):
         RuntimeError("provider failed"),
     ])
 
-    report = run_record_round(tmp_path, llm, trigger="chat")
+    report = asyncio.run(run_record_round(tmp_path, llm, trigger="chat"))
 
     assert report.outcome == "failed"
     assert path.read_bytes() == original
@@ -136,7 +149,7 @@ def test_busy_lock_skips_without_touching_memory(tmp_path):
     assert lock.acquire()
     try:
         llm = FakeLLM([])
-        report = run_record_round(tmp_path, llm, trigger="task")
+        report = asyncio.run(run_record_round(tmp_path, llm, trigger="task"))
     finally:
         lock.release()
     assert report.outcome == "locked"
@@ -150,6 +163,6 @@ def test_unapproved_tool_name_is_rejected_without_crashing(tmp_path):
         _call("shell", {"command": "echo nope"}),
         {"role": "assistant", "content": "done"},
     ])
-    report = run_record_round(tmp_path, llm, trigger="chat")
+    report = asyncio.run(run_record_round(tmp_path, llm, trigger="chat"))
     assert report.outcome == "no_change"
     assert llm.messages[1][-1]["content"].startswith("ERROR:")

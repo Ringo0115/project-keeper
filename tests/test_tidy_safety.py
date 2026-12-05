@@ -3,7 +3,13 @@
 from datetime import datetime, timedelta
 
 import keeper.tidy as tidy
-from keeper.memory import ARCHIVE_NAMES, FILE_NAMES, memory_path, parse_entries
+from keeper.memory import (
+    ARCHIVE_NAMES,
+    FILE_NAMES,
+    atomic_write,
+    memory_path,
+    parse_entries,
+)
 from keeper.tidy import (
     backup_memory,
     conserve_ids,
@@ -14,13 +20,13 @@ from keeper.tidy import (
 
 
 def _mem(root):
-    return root / ".agent" / "memory"
+    return root / "keeper"
 
 
 def _write(root, name: str, text: str) -> None:
     path = _mem(root) / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
+    atomic_write(path, text)
 
 
 def _entry(title: str, entry_id: str, detail: str) -> str:

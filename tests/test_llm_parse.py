@@ -2,20 +2,26 @@
 
 from __future__ import annotations
 
-import httpx
+from types import SimpleNamespace
 
-from keeper.llm import LLMClient
+from keeper.llm import _parse_chat_response
 
 
-def _response(choice: dict) -> httpx.Response:
-    return httpx.Response(
-        200,
-        json={"choices": [choice], "usage": {"total_tokens": 5}},
+def _response(choice: dict) -> SimpleNamespace:
+    message = SimpleNamespace(model_dump=lambda **_: choice["message"])
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=message,
+                finish_reason=choice.get("finish_reason"),
+            )
+        ],
+        usage={"total_tokens": 5},
     )
 
 
 def test_parse_keeps_finish_reason() -> None:
-    parsed = LLMClient._parse(
+    parsed = _parse_chat_response(
         _response(
             {
                 "message": {"role": "assistant", "content": "partial"},
@@ -29,7 +35,7 @@ def test_parse_keeps_finish_reason() -> None:
 
 
 def test_parse_missing_finish_reason_is_none() -> None:
-    parsed = LLMClient._parse(
+    parsed = _parse_chat_response(
         _response({"message": {"role": "assistant", "content": "ok"}})
     )
 

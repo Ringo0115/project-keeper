@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -57,7 +58,18 @@ class FakeLLM:
         self.summary_prompts: list[str] = []
         self.order: list[str] = []
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         if tools is None:
             self.order.append("summary")
             self.summary_prompts.append(messages[0]["content"])
@@ -83,6 +95,20 @@ class FakeLLM:
             raise AssertionError("FakeLLM ran out of responses")
         message, usage = self.responses.pop(0)
         return LLMResponse(message=message, usage=usage)
+
+
+def _collect(loop: AgentLoop, text: str):
+    async def run():
+        return [event async for event in loop.run(text)]
+
+    return asyncio.run(run())
+
+
+def _collect_events(agen):
+    async def run():
+        return [event async for event in agen]
+
+    return asyncio.run(run())
 
 
 def _tool_call(
@@ -151,7 +177,7 @@ def test_usage_below_threshold_changes_nothing(tmp_path: Path) -> None:
         reserve_tokens=100,
     )
     try:
-        events = list(loop.run("read it"))
+        events = _collect(loop, "read it")
 
         assert isinstance(events[-1], FinalAnswer)
         assert llm.summary_prompts == []
@@ -189,7 +215,7 @@ def test_usage_over_threshold_summarizes_then_uses_summary(tmp_path: Path) -> No
         reserve_tokens=100,
     )
     try:
-        events = list(loop.run("read it"))
+        events = _collect(loop, "read it")
 
         assert llm.order == ["chat", "summary", "chat"]
         assert isinstance(events[-1], FinalAnswer)
@@ -232,7 +258,7 @@ def test_usage_missing_falls_back_to_estimate(tmp_path: Path) -> None:
         reserve_tokens=0,
     )
     try:
-        list(loop.run("read it"))
+        _collect(loop, "read it")
         assert len(llm.summary_prompts) == 1
         assert any(
             record["type"] == "compaction" for record in _records(session)
@@ -256,7 +282,7 @@ def test_jsonl_keeps_old_messages_and_resume_matches(tmp_path: Path) -> None:
     )
     path = session.path
     try:
-        events = list(loop.run("read it"))
+        events = _collect(loop, "read it")
         effective = list(session.messages)
     finally:
         session.close()
@@ -311,7 +337,7 @@ def test_resume_after_compaction_still_repairs_dangling_tool_call(
     )
     path = session.path
     try:
-        list(loop.run("read it"))
+        _collect(loop, "read it")
         # 模拟压缩之后进程在工具执行前被杀。
         session.append(_tool_call(call_id="call_interrupted"))
     finally:
@@ -343,7 +369,7 @@ def test_consecutive_compactions_use_effective_message_list(tmp_path: Path) -> N
     loop, session = _make_loop(tmp_path, llm)
     path = session.path
     try:
-        events = list(loop.run("read it"))
+        events = _collect(loop, "read it")
         effective = list(session.messages)
     finally:
         session.close()
@@ -399,7 +425,7 @@ def test_summary_failure_degrades_instead_of_stopping(
         max_steps=2,
     )
     try:
-        events = list(loop.run("read it"))
+        events = _collect(loop, "read it")
 
         dones = [event for event in events if isinstance(event, CompactionDone)]
         assert len(dones) == 1
@@ -436,7 +462,7 @@ def test_only_summary_prefix_is_not_recompacted(tmp_path: Path) -> None:
             {"role": "tool", "tool_call_id": "call_1", "content": "x" * 2_000}
         )
 
-        assert list(loop._compact()) == []
+        assert _collect_events(loop._compact()) == []
         assert llm.summary_prompts == []
     finally:
         session.close()
@@ -465,7 +491,7 @@ def test_summary_missing_critical_facts_is_salvaged(
         tools=[HugeOutputTool(), ReadFileTool(tmp_path)],
     )
     try:
-        events = list(loop.run("修复导入错误"))
+        events = _collect(loop, "修复导入错误")
 
         dones = [event for event in events if isinstance(event, CompactionDone)]
         assert len(dones) == 1
@@ -529,7 +555,7 @@ def test_tool_output_after_response_triggers_compaction(tmp_path: Path) -> None:
         tools=[HugeOutputTool()],
     )
     try:
-        events = list(loop.run("修复导入错误"))
+        events = _collect(loop, "修复导入错误")
 
         # 5000 行输出把当前上下文推过阈值，第二次请求前必须先摘要。
         assert llm.order == ["chat", "summary", "chat"]
@@ -565,7 +591,7 @@ def test_oversized_tail_tool_output_is_dropped(tmp_path: Path) -> None:
         tools=[HugeOutputTool()],
     )
     try:
-        events = list(loop.run("修复导入错误"))
+        events = _collect(loop, "修复导入错误")
 
         # 单组输出约 22k tokens > 阈值 9k：整段交给摘要，下一请求只剩摘要。
         assert llm.order == ["chat", "summary", "chat"]
@@ -621,7 +647,11 @@ def test_task_mode_wires_compaction(tmp_path: Path) -> None:
         )
 
         assert len(llm.summary_prompts) == 1
-        assert llm.calls[1][1]["content"].startswith("[历史摘要]\n")
+        assert any(
+            isinstance(message.get("content"), str)
+            and message["content"].startswith("[历史摘要]\n")
+            for message in llm.calls[1]
+        )
         assert any(isinstance(event, CompactionDone) for event in events)
         records = [
             json.loads(line)
@@ -653,7 +683,7 @@ def test_huge_tool_output_is_dropped_after_compaction(tmp_path: Path) -> None:
         tools=[HugeOutputTool(), ReadFileTool(tmp_path)],
     )
     try:
-        events = list(loop.run("修复导入错误，先看日志"))
+        events = _collect(loop, "修复导入错误，先看日志")
 
         assert isinstance(events[-1], FinalAnswer)
         assert len(llm.summary_prompts) == 1
@@ -706,8 +736,8 @@ def test_split_turn_uses_history_and_turn_prefix_summaries(
     loop, session = _make_loop(tmp_path, llm, max_steps=5)
     path = session.path
     try:
-        list(loop.run("first"))
-        events = list(loop.run("second"))
+        _collect(loop, "first")
+        events = _collect(loop, "second")
         effective = list(session.messages)
     finally:
         session.close()
@@ -800,5 +830,44 @@ def test_record_usage_prefers_total_tokens(tmp_path: Path) -> None:
         loop._record_usage(Empty())
         assert loop._usage_tokens is None
         assert loop._usage_index is None
+    finally:
+        session.close()
+
+
+def test_compaction_triggers_at_ninety_percent_of_the_window(tmp_path: Path) -> None:
+    """触发线是窗口的 90%，不再受 reserve_tokens 影响。"""
+    loop, session = _make_loop(
+        tmp_path,
+        FakeLLM([]),
+        context_window=100_000,
+        reserve_tokens=99_000,
+    )
+    try:
+        session.append({"role": "user", "content": "u"})
+        loop._usage_tokens = 89_999
+        loop._usage_index = 0
+        assert loop._should_compact() is False
+
+        loop._usage_tokens = 90_001
+        assert loop._should_compact() is True
+    finally:
+        session.close()
+
+
+def test_compact_now_runs_without_a_user_turn(tmp_path: Path) -> None:
+    llm = FakeLLM([], summaries=[_valid_summary("MANUAL")])
+    loop, session = _make_loop(tmp_path, llm, context_window=1_000, reserve_tokens=0)
+    try:
+        session.append({"role": "user", "content": "u" * 4_000})
+        session.append({"role": "assistant", "content": "a" * 4_000})
+        session.append({"role": "user", "content": "u2" * 4_000})
+        loop._usage_tokens = 5_000
+        loop._usage_index = 2
+
+        events = _collect_events(loop.compact_now())
+
+        assert any(isinstance(event, CompactionDone) for event in events)
+        assert llm.order == ["summary"]
+        assert any(record["type"] == "compaction" for record in _records(session))
     finally:
         session.close()

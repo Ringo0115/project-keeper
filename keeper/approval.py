@@ -1,7 +1,15 @@
-"""审批策略：只读自动放行，写入/执行需要确认，删除与高危命令直接拒绝。
+"""审批策略：按权限模式决定「能不能做、要不要问」。
 
-策略判断（review）是纯函数，确认动作（Approver.confirm）通过参数注入，
+``review`` 是纯函数：输入工具、危险等级、参数、项目根和权限模式，输出
+``ALLOW / ASK / DENY``。确认动作（``Approver.confirm``）通过参数注入，
 测试不依赖 stdin。任何异常、无输入、EOF、超时都按拒绝处理（fail-closed）。
+
+三个模式（见 ``keeper.permissions``）：
+
+- ``read-only``：只读放行，写与执行直接拒绝。
+- ``workspace-write``：根内写、白名单内 shell 免审批；根外写弹一次审批，
+  批准后本次放行（对齐 dsh 的 approval: ask）。
+- ``full-access``：写与执行免审批；高危命令和受保护目录仍然拦截。
 """
 
 from __future__ import annotations
@@ -16,10 +24,15 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Protocol, TextIO
+from typing import Any, Protocol, Sequence, TextIO
 
 from keeper.events import ApprovalRequest
 from keeper.memory import MemoryOpError, format_plan, plan_update
+from keeper.permissions import (
+    DEFAULT_PERMISSION_MODE,
+    PermissionMode,
+    allows_outside_workspace,
+)
 from keeper.tools.fs import resolve_path
 
 DEFAULT_TIMEOUT = 60.0
@@ -39,19 +52,14 @@ class Decision(str, Enum):
     DENY = "deny"
 
 
-_DANGER_DECISION = {
-    "read": Decision.ALLOW,
-    "write": Decision.ASK,
-    "exec": Decision.ASK,
-}
-
-
 @dataclass(frozen=True)
 class Review:
     decision: Decision
     reason: str = ""
     summary: str = ""
     detail: str = ""
+    # 批准后是否只对本次执行放行根外写（workspace-write 的越界写）。
+    allow_outside_on_approve: bool = False
 
 
 @dataclass(frozen=True)
@@ -81,19 +89,33 @@ def review(
     danger: str,
     args: dict[str, Any],
     root: Path,
+    mode: PermissionMode = DEFAULT_PERMISSION_MODE,
+    extra_roots: Sequence[Path] = (),
 ) -> Review:
-    """执行前的静态判断。不碰 stdin，不执行工具。"""
+    """执行前的静态判断。不碰 stdin，不执行工具。
+
+    ``extra_roots`` 是 workspace-write 下额外放行的可写目录（平台临时目录、
+    部署方配置的根），与工具层使用同一份边界。
+    """
     summary = _summary(tool_name, args)
 
     if tool_name in {"complete_task", "block_task"}:
         # 任务簿记：只做终态转换、不写文件内容，也不需要人审。
-        # danger="task" 是语义标记；若走到下面的通用映射，未知 danger 仍会 DENY。
         return Review(decision=Decision.ALLOW, summary=summary)
 
     if tool_name == "request_memory_checkpoint":
-        # 只写 .agent/memory/.tidy-request.json 请求标记；不整理、不写记忆。
-        # 标记本身不改变任何记忆字节，真正整理仍走 due 闸门与备份。
+        # 只写请求标记；不整理、不写记忆，任何模式都放行。
         return Review(decision=Decision.ALLOW, summary=summary)
+
+    if mode is PermissionMode.READ_ONLY:
+        # 只读模式：读放行，其余一律拒绝。这里是模式边界，不是「问人」。
+        if danger == "read":
+            return Review(decision=Decision.ALLOW, summary=summary)
+        return Review(
+            decision=Decision.DENY,
+            reason=f"read-only mode: {tool_name} is not allowed",
+            summary=summary,
+        )
 
     if tool_name == "update_memory":
         # 预览与执行共用同一份纯规划；非法参数直接拒绝，不弹审批。
@@ -112,7 +134,7 @@ def review(
                 summary=summary,
             )
         return Review(
-            decision=Decision.ASK,
+            decision=Decision.ALLOW,
             summary=summary,
             detail=format_plan(plan),
         )
@@ -127,7 +149,11 @@ def review(
                 summary=summary,
                 detail=detail,
             )
-        return Review(decision=Decision.ASK, summary=summary, detail=detail)
+        # 命令白名单和 cwd 由 ShellTool 自己保证；走到这里说明命令可执行。
+        return Review(decision=Decision.ALLOW, summary=summary, detail=detail)
+
+    if danger == "read":
+        return Review(decision=Decision.ALLOW, summary=summary)
 
     if danger == "delete":
         return Review(
@@ -136,19 +162,44 @@ def review(
             summary=summary,
         )
 
-    decision = _DANGER_DECISION.get(danger)
-    if decision is None:
+    if danger == "write":
+        if allows_outside_workspace(mode):
+            return Review(decision=Decision.ALLOW, summary=summary)
+        if _writes_within_roots(args, root, extra_roots):
+            return Review(decision=Decision.ALLOW, summary=summary)
+        # 对齐 dsh 的 workspace-write 预设（approval: ask）：越界不是永久
+        # 拒绝，而是问一次；批准只对本次调用生效。
         return Review(
-            decision=Decision.DENY,
-            reason=f"unknown danger level '{danger}' (fail-closed)",
+            decision=Decision.ASK,
+            reason="path is outside the workspace; approving grants this one write",
             summary=summary,
+            detail=_write_preview(args, root, allow_outside=True),
+            allow_outside_on_approve=True,
         )
 
-    if decision is Decision.ALLOW:
+    if danger == "exec":
+        # shell 已在上面单独处理；其他 exec 工具的执行边界由工具自身保证。
         return Review(decision=Decision.ALLOW, summary=summary)
 
-    detail = _write_preview(args, root) if tool_name == "write_file" else ""
-    return Review(decision=Decision.ASK, summary=summary, detail=detail)
+    return Review(
+        decision=Decision.DENY,
+        reason=f"unknown danger level '{danger}' (fail-closed)",
+        summary=summary,
+    )
+
+
+def _writes_within_roots(
+    args: dict[str, Any], root: Path, extra_roots: Sequence[Path] = ()
+) -> bool:
+    """写目标是否落在项目根或额外可写根内；路径非法或越界都返回 False。"""
+    raw_path = args.get("path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return False
+    try:
+        resolve_path(root, raw_path, extra_roots=extra_roots)
+    except ValueError:
+        return False
+    return True
 
 
 def dangerous_command(argv: Any) -> str | None:
@@ -223,14 +274,19 @@ def _shell_detail(args: dict[str, Any]) -> str:
     return f"$ {shlex.join(argv)}\ncwd: project root{suffix}"
 
 
-def _write_preview(args: dict[str, Any], root: Path) -> str:
+def _write_preview(
+    args: dict[str, Any],
+    root: Path,
+    *,
+    allow_outside: bool = False,
+) -> str:
     raw_path = args.get("path")
     content = args.get("content")
     if not isinstance(raw_path, str) or not isinstance(content, str):
         return "(cannot preview: path/content missing)"
 
     try:
-        path = resolve_path(root, raw_path)
+        path = resolve_path(root, raw_path, allow_outside=allow_outside)
     except ValueError as exc:
         return f"(cannot preview: {exc})"
 

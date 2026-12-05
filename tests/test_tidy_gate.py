@@ -1,5 +1,6 @@
 """M5.0 due 闸门、单飞锁、update_memory 互斥与 CLI 入口。"""
 
+import asyncio
 import json
 import os
 import socket
@@ -29,7 +30,7 @@ NOW = datetime(2026, 11, 23, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def _mem(root):
-    return root / ".agent" / "memory"
+    return root / "keeper"
 
 
 def _write(root, name: str, text: str) -> None:
@@ -78,7 +79,18 @@ class FakeLLM:
         self.responses = list(responses or [])
         self.calls: list[list[dict]] = []
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         self.calls.append(messages)
         if not self.responses:
             raise AssertionError("FakeLLM ran out of responses")
@@ -142,7 +154,7 @@ def test_run_tidy_skips_without_llm_when_not_due(tmp_path, monkeypatch) -> None:
     write_state(tmp_path, last_attempt_at=NOW, last_success_at=NOW, now=NOW)
     llm = FakeLLM()
 
-    report = run_tidy(tmp_path, llm, now=NOW + timedelta(minutes=5))
+    report = asyncio.run(run_tidy(tmp_path, llm, now=NOW + timedelta(minutes=5)))
 
     assert report.outcome == "skipped"
     assert llm.calls == []
@@ -155,9 +167,9 @@ def test_force_runs_despite_cooldown_and_writes_state(tmp_path, monkeypatch) -> 
     write_state(tmp_path, last_attempt_at=NOW, last_success_at=NOW, now=NOW)
     llm = FakeLLM([_final("no change")])
 
-    report = run_tidy(
+    report = asyncio.run(run_tidy(
         tmp_path, llm, force=True, now=NOW + timedelta(minutes=5)
-    )
+    ))
 
     assert report.outcome in {"no_change", "index_only"}
     assert len(llm.calls) == 1
@@ -178,7 +190,7 @@ def test_lock_busy_blocks_due_and_force(tmp_path, monkeypatch) -> None:
         assert "lock busy" in decision.reason_text()
 
         llm = FakeLLM()
-        report = run_tidy(tmp_path, llm, force=True, now=NOW)
+        report = asyncio.run(run_tidy(tmp_path, llm, force=True, now=NOW))
         assert report.outcome == "locked"
         assert llm.calls == []
     finally:
@@ -297,13 +309,24 @@ def test_cli_memory_tidy_with_fake_client(tmp_path, monkeypatch, capsys) -> None
             self.closed = False
             FakeClient.instances.append(self)
 
-        def chat(self, messages, tools=None, temperature=None):
+        async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
             self.calls.append(messages)
             return LLMResponse(
                 message={"role": "assistant", "content": "no change"}, usage={}
             )
 
-        def close(self) -> None:
+        async def close(self) -> None:
             self.closed = True
 
     monkeypatch.setattr(cli, "create_client", lambda **kwargs: FakeClient(**kwargs))

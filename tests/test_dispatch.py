@@ -110,10 +110,10 @@ def test_cli_timeout_keeps_already_printed_output(tmp_path, monkeypatch):
 
 
 def test_external_worker_memory_violation_restores_and_fails(tmp_path, monkeypatch):
-    target = tmp_path / ".agent" / "memory" / "DECISIONS.md"
+    target = tmp_path / "keeper" / "DECISIONS.md"
     target.parent.mkdir(parents=True)
     target.write_text("before", encoding="utf-8")
-    script = "from pathlib import Path; Path('.agent/memory/DECISIONS.md').write_text('after'); print('reply')"
+    script = "from pathlib import Path; Path('keeper/DECISIONS.md').write_text('after'); print('reply')"
     monkeypatch.setenv("KEEPER_WORKER_CODEX_ARGV", json.dumps([sys.executable, "-c", script, "{input}"]))
     record = dispatch_one(project(tmp_path), WorkerBrief("x", "do", ("src",)), "codex", Approver())
     assert record.result == "failed" and "违规写了项目记忆文件" in record.summary
@@ -311,15 +311,15 @@ def test_manager_cli_requires_registered_project(tmp_path, monkeypatch, capsys):
 def test_scoped_writer_blocks_memory_escape_symlink_and_forbidden(tmp_path):
     brief = WorkerBrief("x", "do", ("src",), ("src/private",))
     tool = ScopedWriteTool(tmp_path, brief, "codex")
-    paths = [".agent/memory/DECISIONS.md", "../outside.md",
-             str(tmp_path / ".agent" / "memory" / "LESSONS.md"),
+    paths = ["keeper/DECISIONS.md", "../outside.md",
+             str(tmp_path / "keeper" / "LESSONS.md"),
              "src/private/secret.txt", "outside/file.txt"]
     for path in paths:
         assert not tool.execute({"path": path, "content": "bad"}).ok, path
-    memory = tmp_path / ".agent" / "memory"
+    memory = tmp_path / "keeper"
     memory.mkdir(parents=True)
     (memory / "DECISIONS.md").write_text("keep", encoding="utf-8")
-    assert not tool.execute({"path": ".agent/memory/DECISIONS.md", "content": "bad"}).ok
+    assert not tool.execute({"path": "keeper/DECISIONS.md", "content": "bad"}).ok
     private = worker_memory_path(tmp_path, "codex")
     result = tool.execute({"path": str(private), "content": "private note"})
     assert result.ok and private.read_text(encoding="utf-8") == "private note"

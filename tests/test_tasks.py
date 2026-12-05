@@ -26,7 +26,18 @@ class FakeLLM:
         self._responses = list(responses)
         self.calls: list[list[dict]] = []
 
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> LLMResponse:
+    async def chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        temperature: float | None = None,
+        *,
+        cache: bool = False,
+        session_id: str | None = None,
+        max_tokens: int | None = None,
+        max_retries: int | None = None,
+        stream: bool = False,
+    ) -> LLMResponse:
         self.calls.append(messages)
         if not self._responses:
             raise AssertionError("FakeLLM ran out of responses")
@@ -34,7 +45,18 @@ class FakeLLM:
 
 
 class BrokenLLM:
-    def chat(self, messages: list[dict], tools: list[dict] | None = None) -> LLMResponse:
+    async def chat(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        temperature: float | None = None,
+        *,
+        cache: bool = False,
+        session_id: str | None = None,
+        max_tokens: int | None = None,
+        max_retries: int | None = None,
+        stream: bool = False,
+    ) -> LLMResponse:
         raise RuntimeError("network down")
 
 

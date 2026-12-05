@@ -21,6 +21,7 @@ from keeper.context import WorkerBrief
 from keeper.dispatch import DEFAULT_TIMEOUT, CompletionRecord, dispatch_one
 from keeper.events import Event, FinalAnswer, TaskEvent, ToolResultEvent
 from keeper.loop import AgentLoop, ChatLLM
+from keeper.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from keeper.prompts import TaskContext
 from keeper.projects import Project
 from keeper.session import SESSIONS_DIR, Session
@@ -153,6 +154,7 @@ def run_task_once(
     registry: Registry,
     approver: Approver | None,
     max_steps: int = 30,
+    permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE,
     context_window: int = DEFAULT_CONTEXT_WINDOW,
     reserve_tokens: int = DEFAULT_RESERVE_TOKENS,
     keep_tokens: int = DEFAULT_KEEP_TOKENS,
@@ -185,6 +187,7 @@ def run_task_once(
         root=prepared.root,
         max_steps=max_steps,
         approver=approver,
+        permission_mode=permission_mode,
         context_window=context_window,
         reserve_tokens=reserve_tokens,
         keep_tokens=keep_tokens,

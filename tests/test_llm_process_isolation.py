@@ -19,17 +19,22 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 CHILD = """
+import asyncio
 import sys
 from keeper.llm import LLMClient
 
 base_url, label = sys.argv[1], sys.argv[2]
-client = LLMClient(base_url=base_url, api_key="dummy", model="fake", timeout=20)
-try:
-    prompt = "TIDY_PROBE" if label == "tidy" else "USER_PROBE"
-    response = client.chat([{"role": "user", "content": prompt}])
-    print(response.message.get("content"))
-finally:
-    client.close()
+
+async def main():
+    client = LLMClient(base_url=base_url, api_key="dummy", model="fake", timeout=20)
+    try:
+        prompt = "TIDY_PROBE" if label == "tidy" else "USER_PROBE"
+        response = await client.chat([{"role": "user", "content": prompt}])
+        print(response.message.get("content"))
+    finally:
+        await client.close()
+
+asyncio.run(main())
 """
 
 

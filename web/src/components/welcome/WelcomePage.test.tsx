@@ -1,0 +1,539 @@
+// Orbital — An operating system for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// @vitest-environment jsdom
+
+/**
+ * WelcomePage — the one-page first run (batch 1123).
+ *
+ * Covers the Start gate (a signed-out agent does not count), Start's writes
+ * (the key-skipped flag without a key, the passing key saved and made the
+ * default with one, the import of what is ticked, never `sub_agents_hidden`),
+ * the import line's checkbox and label, the review list and Esc, and the two
+ * error states that must not read as "nothing found" (the agent list fetch,
+ * the history scan).
+ *
+ * The api client is mocked; the connect panel is a stub whose footer context
+ * the test controls (ConnectPanel.test.tsx covers the panel itself).
+ */
+
+import { render, screen, waitFor, cleanup, fireEvent, act } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const apiMock = vi.hoisted(() => vi.fn());
+vi.mock('../../config', () => ({ api: apiMock, ApiError: class extends Error {} }));
+
+const panel = vi.hoisted(() => ({
+  connected: false,
+  canSubmit: false,
+  busy: false,
+  error: null as string | null,
+  submit: null as null | ((done: (card: Record<string, unknown>) => void, setBusy: (b: boolean) => void) => void),
+}));
+const STORED_CARD = { id: 'card_new', provider: 'deepseek', model: 'deepseek-v4-pro', is_default: false };
+vi.mock('../connect/ConnectPanel', async () => {
+  const React = await import('react');
+  return {
+    default: function Stub({ footer, onDone }: {
+      footer: (ctx: Record<string, unknown>) => React.ReactNode;
+      onDone: (card: Record<string, unknown>) => void;
+    }) {
+      const [busy, setBusy] = React.useState(false);
+      return (
+        <div data-testid="connect-panel-stub">
+          {footer({
+            connected: panel.connected,
+            canSubmit: panel.canSubmit,
+            busy: panel.busy || busy,
+            error: panel.error,
+            provider: 'deepseek',
+            model: 'deepseek-v4-pro',
+            submit: () => (panel.submit ? panel.submit(onDone, setBusy) : onDone(STORED_CARD)),
+          })}
+        </div>
+      );
+    },
+  };
+});
+type WsHandler = (event: unknown) => void;
+const wsHandlers = vi.hoisted(() => new Map<string, Set<(event: unknown) => void>>());
+vi.mock('../../hooks/useWebSocket', () => ({
+  useWebSocket: () => ({
+    on: (type: string, fn: WsHandler) => {
+      if (!wsHandlers.has(type)) wsHandlers.set(type, new Set());
+      wsHandlers.get(type)!.add(fn);
+    },
+    off: (type: string, fn: WsHandler) => { wsHandlers.get(type)?.delete(fn); },
+    connectionState: 'connected',
+    subscribe: vi.fn(),
+  }),
+}));
+function emit(type: string, payload: Record<string, unknown>) {
+  act(() => { wsHandlers.get(type)?.forEach((fn) => fn({ type, ...payload })); });
+}
+
+import WelcomePage from './WelcomePage';
+import { getBackgroundImport, resetBackgroundImportForTests } from '../../utils/backgroundImport';
+
+interface Agent {
+  slug: string; name: string; installed: boolean; credentials_configured: boolean;
+  auth_expired?: boolean; supports_login?: boolean; ready?: boolean;
+  not_ready?: { reason: string; detail?: string | null } | null;
+  supports_update?: boolean; setup_actions?: Array<{ action: string; command: string | null }>;
+}
+const READY: Agent = { slug: 'claude-code', name: 'Claude Code', installed: true, credentials_configured: true };
+const OUT: Agent = { slug: 'codex', name: 'Codex', installed: true, credentials_configured: true, auth_expired: true };
+const MISSING: Agent = { slug: 'pi', name: 'Pi', installed: false, credentials_configured: false };
+
+const ONE_PROJECT = {
+  status: 'ready',
+  candidates: [{
+    source: 'claude-code', name: 'orbital-test', path: '/Users/x/orbital-test', session_count: 40,
+    last_activity: '2026-10-26T08:00:00+00:00', by_agent: { 'claude-code': 40 },
+  }],
+  groups: [],
+};
+const NO_PROJECTS = { status: 'ready', candidates: [], groups: [] };
+
+interface Routes {
+  agents?: Agent[] | Error;
+  importable?: unknown;
+  apiKeySet?: boolean;
+}
+
+function mockApi(r: Routes) {
+  apiMock.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path === '/api/v2/settings' && options?.method === 'PUT') return {};
+    if (path === '/api/v2/settings') return { llm: { api_key_set: r.apiKeySet ?? false } };
+    if (path === '/api/v2/settings/sub-agents' || path === '/api/v2/settings/sub-agents/refresh') {
+      if (r.agents instanceof Error) throw r.agents;
+      return r.agents ?? [READY, MISSING];
+    }
+    if (path === '/api/v2/settings/cards') return { cards: [], default_card_id: null };
+    if (path.startsWith('/api/v2/settings/cards/') && options?.method === 'PUT') return { default_card_id: 'card_new' };
+    if (path === '/api/v2/onboarding/history') return { status: 'ready', sessions_total: 40, by_agent: { 'claude-code': 40 } };
+    if (path === '/api/v2/onboarding/importable-projects') {
+      if (r.importable instanceof Error) throw r.importable;
+      return r.importable ?? ONE_PROJECT;
+    }
+    if (path === '/api/v2/onboarding/import') return { created: [], skipped: [] };
+    return {};
+  });
+}
+
+const calls = (path: string, method?: string) =>
+  apiMock.mock.calls.filter(([p, o]) => p === path && (!method || o?.method === method));
+const settingsPuts = () => calls('/api/v2/settings', 'PUT').map(([, o]) => JSON.parse(o.body));
+const startBtn = () => screen.getByTestId('welcome-start') as HTMLButtonElement;
+
+beforeEach(() => {
+  apiMock.mockReset();
+  wsHandlers.clear();
+  resetBackgroundImportForTests();
+  Object.assign(panel, { connected: false, canSubmit: false, busy: false, error: null, submit: null });
+});
+afterEach(() => cleanup());
+
+describe('WelcomePage — Start gate', () => {
+  it('a signed-out agent does not open Start', async () => {
+    mockApi({ agents: [OUT, MISSING] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-login-codex')).toBeTruthy());
+    expect(startBtn().disabled).toBe(true);
+  });
+
+  it('a ready agent opens it', async () => {
+    mockApi({ agents: [READY, OUT] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(startBtn().disabled).toBe(false));
+    expect(screen.getByTestId('welcome-agent-ready-claude-code')).toBeTruthy();
+  });
+
+  it('a connected Orbital Agent opens it with no agent at all', async () => {
+    panel.connected = true;
+    panel.canSubmit = true;
+    mockApi({ agents: [MISSING] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(startBtn().disabled).toBe(false));
+  });
+});
+
+describe('WelcomePage — Start', () => {
+  it('without a key: persists the skip flag, fires the import of what is ticked, then hands over', async () => {
+    mockApi({});
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => expect(startBtn().textContent).toBe('Import 1 project and start'));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    expect(settingsPuts()).toEqual([{ setup_api_key_skipped: true }]);
+    const imp = calls('/api/v2/onboarding/import', 'POST');
+    expect(imp).toHaveLength(1);
+    expect(JSON.parse(imp[0][1].body)).toEqual({ folders: ['/Users/x/orbital-test'], groups: [] });
+    // never writes the agents denylist
+    expect(settingsPuts().some((b) => 'sub_agents_hidden' in b)).toBe(false);
+  });
+
+  it('the line checkbox clears the import: the button says Start and nothing is imported', async () => {
+    mockApi({});
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    const check = await waitFor(() => screen.getByTestId('welcome-import-check'));
+    expect(check.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(check);
+    expect(check.getAttribute('aria-checked')).toBe('false');
+    expect(startBtn().textContent).toBe('Start');
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    expect(calls('/api/v2/onboarding/import')).toHaveLength(0);
+  });
+
+  it('with a passing key: saves it through the panel, makes it the default, no skip flag', async () => {
+    panel.connected = true;
+    panel.canSubmit = true;
+    mockApi({ importable: NO_PROJECTS, apiKeySet: true });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => expect(startBtn().disabled).toBe(false));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    expect(calls('/api/v2/settings/cards/card_new/default', 'PUT')).toHaveLength(1);
+    expect(settingsPuts()).toEqual([]);
+  });
+
+  it('the panel goes busy, reports done, then idle before the settings check answers: Start still finishes', async () => {
+    // The live order (ConnectPanel.save): submitting → onDone(card) → finally submitting=false,
+    // while handleConnected is still awaiting GET /settings.
+    panel.connected = true;
+    panel.canSubmit = true;
+    panel.submit = (done, setBusy) => {
+      act(() => setBusy(true));
+      setTimeout(() => {
+        act(() => { done({ ...STORED_CARD, is_default: true }); setBusy(false); });
+      }, 5);
+    };
+    mockApi({ importable: NO_PROJECTS, apiKeySet: true });
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/settings' && !o?.method) await new Promise((r) => setTimeout(r, 40));
+      return base(path, o);
+    });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => expect(startBtn().disabled).toBe(false));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled(), { timeout: 2000 });
+  });
+
+  it('a save that fails (busy, then idle, no done) gives Start back', async () => {
+    panel.connected = true;
+    panel.canSubmit = true;
+    panel.submit = (_done, setBusy) => {
+      act(() => setBusy(true));
+      setTimeout(() => act(() => setBusy(false)), 5);
+    };
+    mockApi({ importable: NO_PROJECTS });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => expect(startBtn().disabled).toBe(false));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(startBtn().getAttribute('aria-busy')).toBeNull());
+    expect(startBtn().disabled).toBe(false);
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('hands over at once: the import runs in the background, Start never waits for it', async () => {
+    mockApi({});
+    const base = apiMock.getMockImplementation()!;
+    // an import that never answers
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/onboarding/import') return new Promise(() => {});
+      return base(path, o);
+    });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => expect(startBtn().textContent).toBe('Import 1 project and start'));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    expect(calls('/api/v2/onboarding/import', 'POST')).toHaveLength(1);
+    expect(getBackgroundImport().status).toBe('pending');
+  });
+
+  it('a failed import does not hold the page: it hands over and the failure waits in the background', async () => {
+    mockApi({});
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/onboarding/import') throw new Error('boom');
+      return base(path, o);
+    });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => expect(startBtn().textContent).toBe('Import 1 project and start'));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(onComplete).toHaveBeenCalled());
+    await waitFor(() => expect(getBackgroundImport().status).toBe('failed'));
+    expect(getBackgroundImport().request).toEqual({ folders: ['/Users/x/orbital-test'], groups: [] });
+  });
+
+  it('a failed skip-flag write keeps the page and fires no import', async () => {
+    mockApi({});
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/settings' && o?.method === 'PUT') throw new Error('down');
+      return base(path, o);
+    });
+    const onComplete = vi.fn();
+    render(<WelcomePage onComplete={onComplete} />);
+    await waitFor(() => expect(startBtn().textContent).toBe('Import 1 project and start'));
+    await act(async () => { fireEvent.click(startBtn()); });
+    await waitFor(() => expect(screen.getByTestId('welcome-start-error')).toBeTruthy());
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(calls('/api/v2/onboarding/import')).toHaveLength(0);
+    expect(startBtn().disabled).toBe(false);
+  });
+});
+
+describe('WelcomePage — bands', () => {
+  it('no history: the Projects band is absent', async () => {
+    mockApi({ importable: NO_PROJECTS });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(startBtn().textContent).toBe('Start'));
+    await waitFor(() => expect(screen.queryByTestId('welcome-band-projects')).toBeNull());
+  });
+
+  it('a scan error is shown in the band with Try again', async () => {
+    mockApi({ importable: new Error('down') });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('welcome-projects-error')).toBeTruthy());
+    expect(screen.getByTestId('welcome-projects-retry')).toBeTruthy();
+  });
+
+  it('a failed agent list is a retry, not "none found"', async () => {
+    mockApi({ agents: new Error('down') });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('welcome-agents-error')).toBeTruthy());
+    expect(screen.queryByTestId('welcome-agents-add')).toBeNull();
+    expect(screen.queryByText('Installed but not found?')).toBeNull();
+    expect(startBtn().disabled).toBe(true);
+  });
+
+  it('none installed: the quiet link opens the locate chips and the install line', async () => {
+    mockApi({ agents: [MISSING] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    const link = await waitFor(() => screen.getByText('Installed but not found?'));
+    fireEvent.click(link);
+    expect(screen.getByTestId('welcome-locate-chip-pi')).toBeTruthy();
+    expect(screen.getByTestId('welcome-install-line')).toBeTruthy();
+  });
+
+  it('View all opens the checklist and folds the other bands; Esc puts them back', async () => {
+    mockApi({});
+    render(<WelcomePage onComplete={vi.fn()} />);
+    const review = await waitFor(() => screen.getByTestId('welcome-review'));
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-list')).toBeTruthy());
+    fireEvent.click(review);
+    expect(screen.getByTestId('welcome-review-list')).toBeTruthy();
+    expect(screen.getByTestId('welcome-agents-summary')).toBeTruthy();
+    expect(screen.queryByTestId('welcome-agent-list')).toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByTestId('welcome-review-list')).toBeNull();
+    expect(screen.getByTestId('welcome-agent-list')).toBeTruthy();
+  });
+});
+
+describe('WelcomePage — Antigravity (paste-the-code sign-in)', () => {
+  const AGY_OUT: Agent = { slug: 'antigravity', name: 'Antigravity', installed: true, credentials_configured: false, supports_login: true };
+  const AGY_IN: Agent = { ...AGY_OUT, credentials_configured: true };
+  const AGY_MISSING: Agent = { ...AGY_OUT, installed: false };
+  const CODEX_OUT: Agent = { slug: 'codex', name: 'Codex', installed: true, credentials_configured: false, supports_login: true };
+
+  it('not installed: behind "add another agent", with its locate chip', async () => {
+    mockApi({ agents: [READY, AGY_MISSING] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-claude-code')).toBeTruthy());
+    expect(screen.queryByTestId('welcome-agent-antigravity')).toBeNull();
+    fireEvent.click(screen.getByTestId('welcome-agents-add'));
+    expect(screen.getByTestId('welcome-locate-chip-antigravity')).toBeTruthy();
+  });
+
+  it('signed in: a quiet check, and it opens Start on its own', async () => {
+    mockApi({ agents: [AGY_IN, MISSING] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-antigravity')).toBeTruthy());
+    expect(startBtn().disabled).toBe(false);
+  });
+
+  it('signed out: Sign in starts the job; the code field shows only once the CLI asks, posts the code, and the row turns ready', async () => {
+    const routes: Routes = { agents: [AGY_OUT, MISSING] };
+    mockApi(routes);
+    render(<WelcomePage onComplete={vi.fn()} />);
+    const signIn = await waitFor(() => screen.getByTestId('welcome-agent-login-antigravity'));
+    expect(startBtn().disabled).toBe(true);
+    fireEvent.click(signIn);
+    await waitFor(() => expect(calls('/api/v2/settings/sub-agents/antigravity/login', 'POST')).toHaveLength(1));
+    // The job runs, but the CLI has not asked for a code yet.
+    expect(screen.queryByTestId('login-code-antigravity')).toBeNull();
+
+    emit('login.input_needed', { slug: 'antigravity', job_id: 'job7', kind: 'login' });
+    const row = screen.getByTestId('welcome-agent-antigravity');
+    const input = screen.getByTestId('login-code-input-antigravity') as HTMLInputElement;
+    expect(row.contains(input)).toBe(true);
+    expect(input.placeholder).toBe('Paste the code');
+    fireEvent.change(input, { target: { value: ' 4/0AbC ' } });
+    fireEvent.click(screen.getByTestId('login-code-submit-antigravity'));
+    await waitFor(() => expect(calls('/api/v2/settings/sub-agents/antigravity/login-jobs/job7/input', 'POST')).toHaveLength(1));
+    const [, init] = calls('/api/v2/settings/sub-agents/antigravity/login-jobs/job7/input', 'POST')[0];
+    expect(JSON.parse(init.body)).toEqual({ value: '4/0AbC' });
+    await waitFor(() => expect(screen.queryByTestId('login-code-antigravity')).toBeNull());
+    // Still signed out until the job reports it finished.
+    expect(startBtn().disabled).toBe(true);
+
+    routes.agents = [AGY_IN, MISSING];
+    emit('login.complete', { slug: 'antigravity', job_id: 'job7', kind: 'login' });
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-antigravity')).toBeTruthy());
+    expect(startBtn().disabled).toBe(false);
+  });
+
+  it('a failed login hides the code field and says so', async () => {
+    mockApi({ agents: [AGY_OUT, MISSING] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agent-login-antigravity')));
+    await waitFor(() => expect(calls('/api/v2/settings/sub-agents/antigravity/login', 'POST')).toHaveLength(1));
+    emit('login.input_needed', { slug: 'antigravity', job_id: 'job8', kind: 'login' });
+    expect(screen.getByTestId('login-code-antigravity')).toBeTruthy();
+    emit('login.failed', { slug: 'antigravity', job_id: 'job8', kind: 'login' });
+    expect(screen.queryByTestId('login-code-antigravity')).toBeNull();
+    expect(screen.getByTestId('welcome-agent-login-antigravity')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBeTruthy();
+  });
+
+  it('a login that needs no code (Codex) never shows the field, and another agent\'s prompt is not its own', async () => {
+    mockApi({ agents: [CODEX_OUT, AGY_OUT] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agent-login-codex')));
+    await waitFor(() => expect(calls('/api/v2/settings/sub-agents/codex/login', 'POST')).toHaveLength(1));
+    emit('login.input_needed', { slug: 'antigravity', job_id: 'other', kind: 'login' });
+    expect(screen.queryByTestId('login-code-codex')).toBeNull();
+    // Antigravity's own job was never started from here: no field for it either.
+    expect(screen.queryByTestId('login-code-antigravity')).toBeNull();
+  });
+});
+
+describe('WelcomePage — honest status (2026-11-25)', () => {
+  const REFUSAL = 'You do not have a valid license of this product. (#3501)';
+  const AGY_REFUSED: Agent = {
+    slug: 'antigravity', name: 'Antigravity', installed: true, credentials_configured: true,
+    supports_login: true, ready: false, not_ready: { reason: 'region_unavailable', detail: REFUSAL },
+  };
+  const issue = (slug: string) => screen.getByTestId(`welcome-agent-issue-${slug}`);
+
+  it('a region-refused agent shows no check, says why, and does not open Start', async () => {
+    mockApi({ agents: [AGY_REFUSED, MISSING] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(issue('antigravity').textContent).toBe('Not available in your region'));
+    expect(screen.queryByTestId('welcome-agent-ready-antigravity')).toBeNull();
+    expect(screen.queryByTestId('welcome-agent-login-antigravity')).toBeNull();
+    expect(startBtn().disabled).toBe(true);
+    // The vendor's own words are behind the sign, not on screen.
+    expect(screen.queryByText(REFUSAL)).toBeNull();
+    fireEvent.click(screen.getByTestId('welcome-agent-issue-detail-antigravity'));
+    expect(screen.getByText(REFUSAL)).toBeTruthy();
+  });
+
+  it('Check again on the row re-runs detection and the row follows the answer', async () => {
+    let agents: Agent[] = [AGY_REFUSED, MISSING];
+    apiMock.mockReset();
+    mockApi({});
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/settings/sub-agents') return agents;
+      if (path === '/api/v2/settings/sub-agents/refresh') {
+        agents = [{ ...AGY_REFUSED, ready: true, not_ready: null }, MISSING];
+        return agents;
+      }
+      return base(path, o);
+    });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agent-recheck-antigravity')));
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-ready-antigravity')).toBeTruthy());
+    expect(calls('/api/v2/settings/sub-agents/refresh', 'POST').length).toBe(1);
+  });
+
+  it('every not-ready reason has a label, never a blank row', async () => {
+    const reasons = ['update_needed', 'handshake_failed', 'missing_dependency', 'some_new_vendor_reason'];
+    const agents: Agent[] = reasons.map((reason, i) => ({
+      slug: `a${i}`, name: `Agent ${i}`, installed: true, credentials_configured: true,
+      ready: false, not_ready: { reason, detail: null },
+    }));
+    // An older daemon: ready false with no reason at all.
+    agents.push({ slug: 'old', name: 'Old', installed: true, credentials_configured: true, ready: false });
+    mockApi({ agents });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    await waitFor(() => expect(issue('a0').textContent).toBe('Needs update'));
+    expect(issue('a1').textContent).toBe("Can't connect");
+    expect(issue('a2').textContent).toBe('Missing dependency');
+    expect(issue('a3').textContent).toBe('Unavailable');
+    expect(issue('old').textContent).toBe('Unavailable');
+    for (const a of agents) {
+      const row = screen.getByTestId(`welcome-agent-${a.slug}`);
+      expect(row.getAttribute('data-state')).toBe('off');
+    }
+  });
+
+  it('a too-old agent offers Update, which runs its updater job', async () => {
+    mockApi({ agents: [{
+      slug: 'claude-code', name: 'Claude Code', installed: true, credentials_configured: true,
+      ready: false, not_ready: { reason: 'update_needed', detail: null }, supports_update: true,
+    }] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agent-update-claude-code')));
+    await waitFor(() => expect(calls('/api/v2/settings/sub-agents/claude-code/update', 'POST').length).toBe(1));
+    expect(screen.queryByTestId('welcome-agent-recheck-claude-code')).toBeNull();
+  });
+
+  it('a not-installed agent with an install command leads with it; the ask line says "already installed?"', async () => {
+    mockApi({ agents: [READY, {
+      slug: 'antigravity', name: 'Antigravity', installed: false, credentials_configured: false,
+      setup_actions: [{ action: 'install_agent', command: 'curl -fsSL https://antigravity.google/cli/install.sh | bash' }],
+    }] });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agents-add')));
+    fireEvent.click(screen.getByTestId('welcome-locate-chip-antigravity'));
+    expect(screen.getByTestId('sub-agent-install-command-antigravity').textContent)
+      .toContain('antigravity.google/cli/install.sh');
+    // Not "copy a prompt into Antigravity" as the way in: it is not there.
+    expect(screen.queryByText('Copy a prompt into Antigravity and paste its answer below.')).toBeNull();
+    expect(screen.getByText('Already installed? Copy a prompt into Antigravity and paste its answer below.')).toBeTruthy();
+  });
+
+  it('after Check again finds the agent, nothing of its locate card is left under the chips', async () => {
+    let agents: Agent[] = [READY, { ...MISSING }, {
+      slug: 'antigravity', name: 'Antigravity', installed: false, credentials_configured: false,
+    }];
+    apiMock.mockReset();
+    mockApi({});
+    const base = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation(async (path: string, o?: RequestInit) => {
+      if (path === '/api/v2/settings/sub-agents') return agents;
+      if (path === '/api/v2/settings/sub-agents/refresh') {
+        agents = [READY, { ...MISSING }, {
+          slug: 'antigravity', name: 'Antigravity', installed: true, credentials_configured: false, supports_login: true,
+        }];
+        return agents;
+      }
+      return base(path, o);
+    });
+    render(<WelcomePage onComplete={vi.fn()} />);
+    fireEvent.click(await waitFor(() => screen.getByTestId('welcome-agents-add')));
+    fireEvent.click(screen.getByTestId('welcome-locate-chip-antigravity'));
+    expect(screen.getByTestId('sub-agent-not-detected-antigravity')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('welcome-agents-recheck'));
+    await waitFor(() => expect(screen.getByTestId('welcome-agent-login-antigravity')).toBeTruthy());
+    expect(screen.queryByTestId('sub-agent-not-detected-antigravity')).toBeNull();
+    expect(screen.queryByTestId('welcome-locate-chip-antigravity')).toBeNull();
+    // The chips' container holds only the chips, Check again and nothing else.
+    const missing = screen.getByTestId('welcome-agents-missing');
+    expect(missing.querySelectorAll(':scope > div').length).toBe(1);
+  });
+});

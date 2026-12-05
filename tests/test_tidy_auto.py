@@ -1,6 +1,8 @@
 """M5.0 切片 5：自动触发（启动提示、会话 / attempt 结束整理、开关）。"""
 
+import asyncio
 import builtins
+import threading
 from pathlib import Path
 
 import keeper.cli as cli
@@ -21,7 +23,7 @@ from keeper.tidy import (
 
 
 def _mem(root: Path) -> Path:
-    return root / ".agent" / "memory"
+    return root / "keeper"
 
 
 def _write(root: Path, name: str, text: str) -> None:
@@ -80,7 +82,18 @@ class FakeClient:
         self.closed = False
         FakeClient.instances.append(self)
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         if messages and messages[0].get("content") == RECORD_SYSTEM_PROMPT:
             self.record_calls += 1
             return LLMResponse(
@@ -102,8 +115,15 @@ class FakeClient:
         )
         return LLMResponse(message=message, usage={})
 
-    def close(self) -> None:
+    async def close(self) -> None:
         self.closed = True
+
+
+def _fake_repl(*, clean_exit: bool):
+    async def repl(loop, session, input_pause, keyboard_lock):
+        return 0, clean_exit
+
+    return repl
 
 
 def _patch_client(monkeypatch, *, memory_auto: bool = True) -> None:
@@ -167,7 +187,7 @@ def test_startup_hint_is_read_only_and_calls_no_llm(
         if path.is_file()
     }
     # 只验证启动阶段：把 REPL 换成"非 clean 退出"，避免结束整理干扰。
-    monkeypatch.setattr(cli, "_repl", lambda loop, session: (0, False))
+    monkeypatch.setattr(cli, "_repl", _fake_repl(clean_exit=False))
 
     assert cli.main(["--root", str(tmp_path)]) == 0
 
@@ -272,20 +292,21 @@ def test_repl_reports_clean_exit_only_for_exit_and_eof(monkeypatch) -> None:
     class Session:
         path = Path("session.jsonl")
 
-    monkeypatch.setattr(builtins, "input", lambda prompt="": "/exit")
-    assert cli._repl(Loop(), Session()) == (0, True)
+    def run_with(value):
+        async def fake_read_keys(loop, idle_lines, state, pause, lock):
+            await idle_lines.put(value)
+            await asyncio.sleep(3600)
 
-    def eof(prompt=""):
-        raise EOFError
+        monkeypatch.setattr(cli, "_read_keys", fake_read_keys)
+        return asyncio.run(
+            cli._repl(
+                Loop(), Session(), threading.Event(), threading.Lock()
+            )
+        )
 
-    monkeypatch.setattr(builtins, "input", eof)
-    assert cli._repl(Loop(), Session()) == (0, True)
-
-    def interrupt(prompt=""):
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(builtins, "input", interrupt)
-    assert cli._repl(Loop(), Session()) == (0, False)
+    assert run_with("/exit") == (0, True)
+    assert run_with(EOFError) == (0, True)
+    assert run_with(KeyboardInterrupt) == (0, False)
 
 
 def test_repl_clean_exit_triggers_tidy_but_interrupt_does_not(
@@ -295,12 +316,12 @@ def test_repl_clean_exit_triggers_tidy_but_interrupt_does_not(
     _seed_over_soft(tmp_path)
     _patch_client(monkeypatch)
 
-    monkeypatch.setattr(cli, "_repl", lambda loop, session: (0, True))
+    monkeypatch.setattr(cli, "_repl", _fake_repl(clean_exit=True))
     assert cli.main(["--root", str(tmp_path)]) == 0
     assert FakeClient.instances[-1].tidy_calls == 1
     assert FakeClient.instances[-1].record_calls == 1
 
-    monkeypatch.setattr(cli, "_repl", lambda loop, session: (0, False))
+    monkeypatch.setattr(cli, "_repl", _fake_repl(clean_exit=False))
     assert cli.main(["--root", str(tmp_path)]) == 0
     assert FakeClient.instances[-1].tidy_calls == 0
     assert FakeClient.instances[-1].record_calls == 0

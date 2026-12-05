@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextvars
 import os
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, ClassVar, Iterator
+from typing import Any, ClassVar, Iterable, Iterator
 
 from keeper.tools.base import Tool, ToolResult, error
 
@@ -15,7 +17,7 @@ HARD_MAX_LINES = 1000
 MAX_OUTPUT_BYTES = 50 * 1024
 
 IGNORED_DIRS = {".git", ".agent", "__pycache__"}
-PROTECTED_WRITE_DIRS = {".git", ".agent"}
+PROTECTED_WRITE_DIRS = {".git", ".agent", "keeper"}
 
 DEFAULT_MAX_ENTRIES = 200
 HARD_MAX_ENTRIES = 1000
@@ -24,14 +26,49 @@ DEFAULT_MAX_RESULTS = 100
 HARD_MAX_RESULTS = 500
 MAX_SEARCH_LINE_CHARS = 200
 
+# 单次工具调用越界写的授权标记：``approval.review`` 在 workspace-write
+# 下对根外写返回 ASK，loop 在用户批准后用它包住这次执行。工具本身仍然
+# 默认限制在项目根与额外可写根内，授权只对当前调用（同一线程上下文）生效。
+OUTSIDE_WRITE_GRANTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "keeper_outside_write_granted", default=False
+)
 
-def resolve_path(root: Path, raw: str) -> Path:
-    """把用户给的路径解析到项目根内，越界直接抛 ValueError。"""
+
+@contextmanager
+def granted_outside_write() -> Iterator[None]:
+    """临时放行一次越界写；退出时恢复原值。"""
+    token = OUTSIDE_WRITE_GRANTED.set(True)
+    try:
+        yield
+    finally:
+        OUTSIDE_WRITE_GRANTED.reset(token)
+
+
+def _resolved_roots(roots: Iterable[Path | str]) -> tuple[Path, ...]:
+    return tuple(Path(root).expanduser().resolve() for root in roots)
+
+
+def resolve_path(
+    root: Path,
+    raw: str,
+    *,
+    allow_outside: bool = False,
+    extra_roots: Iterable[Path | str] = (),
+) -> Path:
+    """解析路径；默认限制在项目根与额外可写根内，越界抛 ValueError。
+
+    ``allow_outside`` 只在 full-access 模式下由工具注入；``extra_roots``
+    是 workspace-write 下额外放行的目录（平台临时目录、部署方配置的根）。
+    相对路径仍然相对项目根解析，绝对路径则原样使用。
+    """
     root = Path(root).resolve()
     candidate = Path(raw)
     path = candidate if candidate.is_absolute() else root / candidate
     path = path.resolve()
-    if not path.is_relative_to(root):
+    if allow_outside:
+        return path
+    roots = (root, *_resolved_roots(extra_roots))
+    if not any(path.is_relative_to(allowed) for allowed in roots):
         raise ValueError(f"path escapes project root: {raw}")
     return path
 
@@ -103,8 +140,16 @@ class ReadFileTool(Tool):
     }
     danger: ClassVar[str] = "read"
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        allow_outside: bool = False,
+        extra_roots: Iterable[Path | str] = (),
+    ) -> None:
         self.root = Path(root).resolve()
+        self.allow_outside = allow_outside
+        self.extra_roots = _resolved_roots(extra_roots)
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
         raw_path = args.get("path")
@@ -112,7 +157,12 @@ class ReadFileTool(Tool):
             return error("path is required")
 
         try:
-            path = resolve_path(self.root, raw_path)
+            path = resolve_path(
+                self.root,
+                raw_path,
+                allow_outside=self.allow_outside or OUTSIDE_WRITE_GRANTED.get(),
+                extra_roots=self.extra_roots,
+            )
         except ValueError as exc:
             return error(str(exc))
 
@@ -188,8 +238,16 @@ class ListDirTool(Tool):
     }
     danger: ClassVar[str] = "read"
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        allow_outside: bool = False,
+        extra_roots: Iterable[Path | str] = (),
+    ) -> None:
         self.root = Path(root).resolve()
+        self.allow_outside = allow_outside
+        self.extra_roots = _resolved_roots(extra_roots)
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
         raw_path = _as_str(args.get("path")) or "."
@@ -197,7 +255,12 @@ class ListDirTool(Tool):
             raw_path = "."
 
         try:
-            path = resolve_path(self.root, raw_path)
+            path = resolve_path(
+                self.root,
+                raw_path,
+                allow_outside=self.allow_outside or OUTSIDE_WRITE_GRANTED.get(),
+                extra_roots=self.extra_roots,
+            )
         except ValueError as exc:
             return error(str(exc))
         if not path.exists():
@@ -250,8 +313,16 @@ class WriteFileTool(Tool):
     }
     danger: ClassVar[str] = "write"
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        allow_outside: bool = False,
+        extra_roots: Iterable[Path | str] = (),
+    ) -> None:
         self.root = Path(root).resolve()
+        self.allow_outside = allow_outside
+        self.extra_roots = _resolved_roots(extra_roots)
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
         raw_path = args.get("path")
@@ -262,12 +333,20 @@ class WriteFileTool(Tool):
             return error("content is required (use an empty string to empty a file)")
 
         try:
-            path = resolve_path(self.root, raw_path)
+            path = resolve_path(
+                self.root,
+                raw_path,
+                allow_outside=self.allow_outside or OUTSIDE_WRITE_GRANTED.get(),
+                extra_roots=self.extra_roots,
+            )
         except ValueError as exc:
             return error(str(exc))
 
-        rel = path.relative_to(self.root)
-        if rel.parts and rel.parts[0] in PROTECTED_WRITE_DIRS:
+        try:
+            rel = path.relative_to(self.root)
+        except ValueError:
+            rel = None  # full-access：根外路径不受根内保护目录约束
+        if rel is not None and rel.parts and rel.parts[0] in PROTECTED_WRITE_DIRS:
             return error(f"refusing to write inside '{rel.parts[0]}': {raw_path}")
         if path.exists() and path.is_dir():
             return error(f"'{raw_path}' is a directory, not a file")
@@ -312,8 +391,16 @@ class SearchTool(Tool):
     }
     danger: ClassVar[str] = "read"
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        allow_outside: bool = False,
+        extra_roots: Iterable[Path | str] = (),
+    ) -> None:
         self.root = Path(root).resolve()
+        self.allow_outside = allow_outside
+        self.extra_roots = _resolved_roots(extra_roots)
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
         pattern = args.get("pattern")
@@ -325,7 +412,12 @@ class SearchTool(Tool):
             raw_path = "."
 
         try:
-            target = resolve_path(self.root, raw_path)
+            target = resolve_path(
+                self.root,
+                raw_path,
+                allow_outside=self.allow_outside or OUTSIDE_WRITE_GRANTED.get(),
+                extra_roots=self.extra_roots,
+            )
         except ValueError as exc:
             return error(str(exc))
         if not target.exists():

@@ -1,7 +1,7 @@
 """M5.1b：agent 主动 checkpoint 的请求标记。
 
 会话中的 agent 只能“请求”整理，不能直接跑整理：工具把请求写到
-``.agent/memory/.tidy-request.json``，真正整理仍在 CLI 边界、仍按 M5.0 的
+``.agent/memory/.tidy-request.json``，真正整理仍在记忆整理轮、仍按 M5.0 的
 due 闸门与单飞锁执行。标记不写记忆文件、不拿锁、不调用 LLM。
 """
 

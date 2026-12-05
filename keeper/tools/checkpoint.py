@@ -1,7 +1,7 @@
 """M5.1b：agent 主动请求记忆整理（checkpoint）。
 
 工具只写 ``.agent/memory/.tidy-request.json`` 请求标记；不整理、不写记忆、
-不拿锁。请求在下一次 CLI 边界的自动整理里被消费，且不绕过 due 闸门。
+不拿锁。请求在下一次记忆整理轮被消费，且不绕过 due 闸门。
 """
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from keeper.tools.base import Tool, ToolResult, error
 class RequestCheckpointTool(Tool):
     name: ClassVar[str] = "request_memory_checkpoint"
     description: ClassVar[str] = (
-        "请求在本次会话结束后的 CLI 边界整理项目记忆。只写一个请求标记，"
+        "请求在下一次记忆整理轮整理项目记忆。只写一个请求标记，"
         "不会立即整理，也不会绕过 due 闸门或备份 / 守恒；reason 可选，"
         "用一句话说明为什么现在值得检查记忆。"
     )
@@ -45,7 +45,7 @@ class RequestCheckpointTool(Tool):
         return ToolResult(
             ok=True,
             content=(
-                "memory checkpoint requested for the next CLI boundary"
+                "memory checkpoint requested for the next memory tidy pass"
                 f"{detail}; tidy still runs only if the due gate allows it."
             ),
         )

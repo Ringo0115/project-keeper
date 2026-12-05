@@ -1,11 +1,12 @@
 """M5.0 整理员一轮：memory-only 工具、独立审批器、mini loop。"""
 
+import asyncio
 import json
 
 import keeper.tidy as tidy
 from keeper.events import ApprovalRequest
 from keeper.llm import LLMResponse
-from keeper.memory import ARCHIVE_NAMES, FILE_NAMES, memory_path
+from keeper.memory import ARCHIVE_NAMES, FILE_NAMES, atomic_write, memory_path
 from keeper.session import SessionEvidence
 from keeper.tidy import (
     TIDY_SYSTEM_PROMPT,
@@ -22,14 +23,18 @@ from keeper.tools.tidy_memory import (
 )
 
 
+def _run_tidy_pass(*args, **kwargs):
+    return asyncio.run(run_tidy_pass(*args, **kwargs))
+
+
 def _mem(root):
-    return root / ".agent" / "memory"
+    return root / "keeper"
 
 
 def _write(root, name: str, text: str) -> None:
     path = _mem(root) / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
+    atomic_write(path, text)
 
 
 def _entry(title: str, entry_id: str, detail: str) -> str:
@@ -118,7 +123,18 @@ class FakeLLM:
         self.tools: list[list[dict] | None] = []
         self.temperatures: list[float | None] = []
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         self.calls.append(messages)
         self.tools.append(tools)
         self.temperatures.append(temperature)
@@ -166,7 +182,7 @@ def test_tidy_pass_archives_and_reports(tmp_path) -> None:
         ]
     )
 
-    report = run_tidy_pass(tmp_path, llm, trigger="test", today="2026-11-23")
+    report = _run_tidy_pass(tmp_path, llm, trigger="test", today="2026-11-23")
 
     assert report.outcome == "edited"
     assert report.archived == ["beta"]
@@ -183,7 +199,7 @@ def test_tidy_pass_archives_and_reports(tmp_path) -> None:
     )
     assert "- Alpha" in live and "- Beta" not in live
     assert "- Beta" in archive
-    assert (tmp_path / ".agent" / "memory" / "INDEX.md").is_file()
+    assert (tmp_path / "keeper" / "INDEX.md").is_file()
     record = read_run_record(tmp_path)
     assert record is not None
     assert record["outcome"] == "edited"
@@ -200,7 +216,7 @@ def test_tidy_pass_archives_and_reports(tmp_path) -> None:
     assert "CURRENT LIVE FILES" in llm.calls[0][1]["content"]
     assert "- Beta" in llm.calls[0][1]["content"]
     assert any(
-        message.get("role") == "tool" and "wrote .agent/memory" in message["content"]
+        message.get("role") == "tool" and "wrote keeper/" in message["content"]
         for message in llm.calls[2]
     )
 
@@ -210,7 +226,7 @@ def test_tidy_pass_model_failure_leaves_files_recoverable(tmp_path) -> None:
     before_bytes = memory_path(tmp_path, FILE_NAMES["decisions"]).read_bytes()
     llm = FakeLLM(error=RuntimeError("provider down"))
 
-    report = run_tidy_pass(tmp_path, llm, trigger="test")
+    report = _run_tidy_pass(tmp_path, llm, trigger="test")
 
     assert report.outcome == "failed"
     assert "LLM call failed" in report.error
@@ -237,7 +253,7 @@ def test_tidy_pass_denies_write_outside_memory(tmp_path) -> None:
         ]
     )
 
-    report = run_tidy_pass(tmp_path, llm, trigger="test")
+    report = _run_tidy_pass(tmp_path, llm, trigger="test")
 
     assert not outside.exists()
     assert report.tool_calls == 1
@@ -260,7 +276,7 @@ def test_tidy_pass_backup_failure_skips_llm(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(tidy.shutil, "copy2", boom)
     llm = FakeLLM()
 
-    report = run_tidy_pass(tmp_path, llm, trigger="test")
+    report = _run_tidy_pass(tmp_path, llm, trigger="test")
 
     assert report.outcome == "failed"
     assert "backup failed" in report.error
@@ -271,7 +287,7 @@ def test_tidy_pass_backup_failure_skips_llm(tmp_path, monkeypatch) -> None:
 def test_tidy_pass_without_memory_does_nothing(tmp_path) -> None:
     llm = FakeLLM()
 
-    report = run_tidy_pass(tmp_path, llm, trigger="test")
+    report = _run_tidy_pass(tmp_path, llm, trigger="test")
 
     assert report.outcome == "no_change"
     assert llm.calls == []
@@ -286,7 +302,18 @@ def test_tidy_pass_treats_length_finish_as_failure(tmp_path) -> None:
         def __init__(self):
             self.calls = 0
 
-        def chat(self, messages, tools=None, temperature=None):
+        async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
             self.calls += 1
             return LLMResponse(
                 message={"role": "assistant", "content": ""},
@@ -295,7 +322,7 @@ def test_tidy_pass_treats_length_finish_as_failure(tmp_path) -> None:
             )
 
     llm = LengthLLM()
-    report = run_tidy_pass(tmp_path, llm, trigger="test")
+    report = _run_tidy_pass(tmp_path, llm, trigger="test")
 
     assert report.outcome == "failed"
     assert "truncated" in report.error
@@ -485,7 +512,7 @@ def test_tidy_pass_records_evidence_and_citations(tmp_path) -> None:
         ]
     )
 
-    report = run_tidy_pass(
+    report = _run_tidy_pass(
         tmp_path, llm, trigger="test", today="2026-11-23", session_id="s1"
     )
 
@@ -510,7 +537,7 @@ def test_cited_sessions_are_limited_to_provided_evidence(tmp_path) -> None:
     _write_session(tmp_path, "s1", assistant="已完成")
     llm = FakeLLM([_final("理由 session:fake，另有 session:s1.jsonl.")])
 
-    report = run_tidy_pass(
+    report = _run_tidy_pass(
         tmp_path, llm, trigger="test", today="2026-11-23", session_id="s1"
     )
 
@@ -529,7 +556,7 @@ def test_evidence_collection_failure_does_not_fail_pass(
     monkeypatch.setattr(tidy, "collect_session_evidence", boom)
     llm = FakeLLM([_final("no change")])
 
-    report = run_tidy_pass(tmp_path, llm, trigger="test")
+    report = _run_tidy_pass(tmp_path, llm, trigger="test")
 
     assert report.outcome in {"no_change", "index_only"}
     assert report.error == ""

@@ -13,3 +13,6 @@ __pycache__/
 dist/
 build/
 .venv/
+node_modules/
+web/dist/
+web/coverage/

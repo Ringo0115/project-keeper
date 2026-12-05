@@ -7,6 +7,14 @@ from dataclasses import dataclass
 
 from dotenv import load_dotenv
 
+from keeper import credentials, provider_catalog
+from keeper.permissions import (
+    DEFAULT_PERMISSION_MODE,
+    PermissionMode,
+    parse_permission_mode,
+    permission_mode_from_env,
+)
+
 DEFAULT_BASE_URL = "https://api.deepseek.com/v1"
 DEFAULT_MODEL = "deepseek-chat"
 DEFAULT_PROVIDER = "openai"
@@ -36,6 +44,16 @@ class Config:
     prompt_cache_key_mode: str = "auto"
     supports_long_cache_retention: bool = True
     cache_control_format: str = ""
+    supports_cache_control_on_tools: bool = True
+    supports_explicit_prompt_cache_mode: bool = False
+    session_affinity_format: str = "auto"
+    cache_warming: str = "idle"
+    # Catalog id and where the credentials came from (D-030). ``provider`` is
+    # the wire protocol; ``provider_id`` is the provider the user picked.
+    provider_id: str = ""
+    api_key_source: str = "none"
+    card_id: str = ""
+    permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE
 
 
 def _int_env(name: str, default: int) -> int:
@@ -78,19 +96,60 @@ def _choice_env(name: str, allowed: set[str], default: str) -> str:
     return value if value in allowed else default
 
 
-def load_config(*, model: str | None = None, max_steps: int | None = None) -> Config:
-    """优先级：显式参数 > 环境变量 > 默认值。"""
+def load_config(
+    *,
+    model: str | None = None,
+    max_steps: int | None = None,
+    card_id: str | None = None,
+    permission_mode: str | None = None,
+) -> Config:
+    """显式参数 > 用户在设置页配的卡片 > 环境变量 > 默认值（D-030）。
+
+    The settings page is the configuration surface: when the user has saved a
+    card, that card is what runs. ``.env`` is only the starting value, used
+    while no card exists. ``card_id`` is a project's chosen card; a
+    missing/deleted one falls back to the global default.
+    """
     load_dotenv()
     api_key = os.getenv("KEEPER_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or ""
     base_url = (os.getenv("KEEPER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     model_name = model or os.getenv("KEEPER_MODEL") or DEFAULT_MODEL
     provider = (os.getenv("KEEPER_PROVIDER") or DEFAULT_PROVIDER).strip().lower()
+
+    # D-030: what the user saved in the settings page is the configuration.
+    # With no card at all, ``.env`` supplies the starting setup.
+    provider_id = ""
+    api_key_source = "none"
+    resolved_card_id = ""
+    card_context_window: int | None = None
+    overrides = credentials.card_overrides(card_id)
+    if overrides is None:
+        overrides = credentials.default_overrides()
+    if overrides is not None:
+        base_url = str(overrides["base_url"]).rstrip("/")
+        api_key = overrides["api_key"]
+        provider = overrides["protocol"]
+        model_name = model or overrides["model"]
+        provider_id = overrides["provider"]
+        api_key_source = "card"
+        resolved_card_id = overrides["id"]
+        candidate = overrides.get("context_window")
+        if isinstance(candidate, int) and candidate > 0:
+            card_context_window = candidate
+    elif api_key:
+        provider_id = provider_catalog.provider_id_for_base_url(base_url)
+        api_key_source = "environment"
+        resolved_card_id = credentials.ENV_CARD_ID
     max_tokens = _int_env("KEEPER_MAX_TOKENS", DEFAULT_MAX_TOKENS)
     steps = max_steps if max_steps is not None else _int_env("KEEPER_MAX_STEPS", DEFAULT_MAX_STEPS)
     approval_timeout = _float_env(
         "KEEPER_APPROVAL_TIMEOUT", DEFAULT_APPROVAL_TIMEOUT
     )
-    context_window = _int_env("KEEPER_CONTEXT_WINDOW", DEFAULT_CONTEXT_WINDOW)
+    # 上下文窗口按 D-030 的优先级：卡片上的真实窗口 > KEEPER_CONTEXT_WINDOW > 默认。
+    # 卡片是用户为这个模型配置的窗口；没有卡片字段的老数据仍走环境变量。
+    context_window = card_context_window or _int_env(
+        "KEEPER_CONTEXT_WINDOW", DEFAULT_CONTEXT_WINDOW
+    )
     reserve_tokens = _int_env("KEEPER_RESERVE_TOKENS", DEFAULT_RESERVE_TOKENS)
     keep_tokens = _int_env("KEEPER_KEEP_TOKENS", DEFAULT_KEEP_TOKENS)
     memory_auto = _bool_env("KEEPER_MEMORY_AUTO", True)
@@ -105,6 +164,26 @@ def load_config(*, model: str | None = None, max_steps: int | None = None) -> Co
     )
     cache_control_format = _choice_env(
         "KEEPER_CACHE_CONTROL_FORMAT", {"anthropic"}, ""
+    )
+    supports_cache_control_on_tools = _bool_env(
+        "KEEPER_SUPPORTS_CACHE_CONTROL_ON_TOOLS", True
+    )
+    supports_explicit_prompt_cache_mode = _bool_env(
+        "KEEPER_SUPPORTS_EXPLICIT_PROMPT_CACHE_MODE", False
+    )
+    session_affinity_format = _choice_env(
+        "KEEPER_SESSION_AFFINITY_FORMAT",
+        {"auto", "off", "openai", "openrouter"},
+        "auto",
+    )
+    cache_warming = _choice_env(
+        "KEEPER_CACHE_WARMING", {"off", "idle"}, "idle"
+    )
+    # 显式参数 > KEEPER_PERMISSION_MODE > 默认 workspace-write。
+    resolved_permission_mode = (
+        permission_mode_from_env()
+        if permission_mode is None
+        else parse_permission_mode(permission_mode)
     )
     return Config(
         base_url=base_url,
@@ -122,4 +201,12 @@ def load_config(*, model: str | None = None, max_steps: int | None = None) -> Co
         prompt_cache_key_mode=prompt_cache_key_mode,
         supports_long_cache_retention=supports_long_cache_retention,
         cache_control_format=cache_control_format,
+        supports_cache_control_on_tools=supports_cache_control_on_tools,
+        supports_explicit_prompt_cache_mode=supports_explicit_prompt_cache_mode,
+        session_affinity_format=session_affinity_format,
+        cache_warming=cache_warming,
+        provider_id=provider_id or provider,
+        api_key_source=api_key_source,
+        card_id=resolved_card_id,
+        permission_mode=resolved_permission_mode,
     )

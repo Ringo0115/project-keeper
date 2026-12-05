@@ -146,12 +146,18 @@ def translate_messages_to_anthropic(
     cache: bool = False,
     cache_retention: str = "short",
     supports_long_cache_retention: bool = True,
+    supports_cache_control_on_tools: bool = True,
 ) -> dict:
     """Convert OpenAI-format messages and tool schemas to Anthropic API format.
 
-    ``cache`` adds prompt-cache breakpoints: the static prompt, the end of the
-    leading system rows (they change per run), and the conversation's last
-    block before the runtime tail. ``system`` is then a list of text blocks.
+    ``cache`` adds prompt-cache breakpoints: the static prompt, the last tool
+    definition, the end of the leading system rows (they change per run), and
+    the conversation's last block before the runtime tail. ``system`` is then a
+    list of text blocks.
+
+    ``supports_cache_control_on_tools`` exists because a few Anthropic-compatible
+    endpoints reject ``cache_control`` on tool definitions (pi's
+    ``supportsCacheControlOnTools``; Fireworks is the known case).
 
     ``cache_retention`` selects the breakpoint lifetime (only read when
     ``cache`` is true): ``"none"`` disables breakpoints entirely; ``"long"``
@@ -258,6 +264,8 @@ def translate_messages_to_anthropic(
         if leading_system:
             system[0]["cache_control"] = marker
             system[leading_system - 1]["cache_control"] = marker
+        if anthropic_tools and supports_cache_control_on_tools:
+            anthropic_tools[-1]["cache_control"] = marker
         _mark_last_block_before_runtime(anthropic_messages, marker=marker)
     else:
         system = "\n".join(system_parts) if system_parts else None

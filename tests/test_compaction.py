@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
 import pytest
@@ -398,7 +399,7 @@ def test_critical_facts_decodes_windows_paths_in_tool_arguments() -> None:
 
 def test_summarize_uses_no_tools_and_low_temperature() -> None:
     llm = _FakeSummaryLLM(_valid_summary())
-    result = summarize(llm, [_user("hello")])
+    result = asyncio.run(summarize(llm, [_user("hello")]))
 
     assert result.text == _valid_summary()
     assert result.degraded is False
@@ -413,7 +414,7 @@ def test_summarize_salvages_missing_critical_facts() -> None:
     messages = [_tool("c1", "ERROR: boom at /proj/app/main.py")]
     llm = _FakeSummaryLLM(_valid_summary())  # 只有 /proj/keeper/loop.py
 
-    result = summarize(llm, messages)
+    result = asyncio.run(summarize(llm, messages))
 
     assert result.degraded is False
     assert missing_critical_facts(result.text, messages) == []
@@ -431,7 +432,7 @@ def test_summarize_accepts_preserved_critical_facts() -> None:
     )
     llm = _FakeSummaryLLM(summary)
 
-    result = summarize(llm, messages)
+    result = asyncio.run(summarize(llm, messages))
 
     assert result.text == summary
     assert missing_critical_facts(result.text, messages) == []
@@ -450,7 +451,7 @@ def test_summarize_truncates_oversized_input() -> None:
     )
     llm = _FakeSummaryLLM(summary)
 
-    result = summarize(llm, messages, max_input_tokens=5_000)
+    result = asyncio.run(summarize(llm, messages, max_input_tokens=5_000))
 
     assert result.text == summary
     prompt = llm.calls[0]["messages"][0]["content"]
@@ -462,7 +463,7 @@ def test_summarize_truncates_oversized_input() -> None:
 
 def test_summarize_falls_back_to_digest_after_bad_summary() -> None:
     llm = _FakeSummaryLLM("## Goal\n只有目标")
-    result = summarize(llm, [_user("hello")])
+    result = asyncio.run(summarize(llm, [_user("hello")]))
 
     assert result.degraded is True
     assert result.source == "digest"
@@ -475,7 +476,7 @@ def test_summarize_falls_back_to_digest_after_bad_summary() -> None:
 def test_summarize_retries_once_then_uses_valid_summary() -> None:
     llm = _FakeSummaryLLM("not a summary", _valid_summary())
 
-    result = summarize(llm, [_user("hello")])
+    result = asyncio.run(summarize(llm, [_user("hello")]))
 
     assert result.text == _valid_summary()
     assert result.degraded is False
@@ -487,7 +488,7 @@ def test_summarize_treats_length_finish_reason_as_failure() -> None:
         _valid_summary(), _valid_summary(), finish_reasons=["length", None]
     )
 
-    result = summarize(llm, [_user("hello")])
+    result = asyncio.run(summarize(llm, [_user("hello")]))
 
     assert result.text == _valid_summary()
     assert result.degraded is False
@@ -498,7 +499,7 @@ def test_summarize_treats_length_finish_reason_as_failure() -> None:
 def test_summarize_transport_error_uses_digest_without_retry() -> None:
     llm = _FakeSummaryLLM(error=RuntimeError("backend down"))
 
-    result = summarize(llm, [_user("goal")])
+    result = asyncio.run(summarize(llm, [_user("goal")]))
 
     assert result.degraded is True
     assert len(llm.calls) == 1
@@ -508,7 +509,7 @@ def test_summarize_transport_error_uses_digest_without_retry() -> None:
 def test_summarize_rejects_tool_call_response_and_digests() -> None:
     llm = _ToolCallSummaryLLM()
 
-    result = summarize(llm, [_user("hello")])
+    result = asyncio.run(summarize(llm, [_user("hello")]))
 
     assert result.degraded is True
     assert len(llm.calls) == 2
@@ -517,7 +518,7 @@ def test_summarize_rejects_tool_call_response_and_digests() -> None:
 def test_summarize_turn_prefix_uses_three_sections() -> None:
     llm = _FakeSummaryLLM(_turn_summary())
 
-    result = summarize(llm, [_user("second")], kind="turn_prefix")
+    result = asyncio.run(summarize(llm, [_user("second")], kind="turn_prefix"))
 
     assert result.text == _turn_summary()
     assert result.degraded is False
@@ -540,7 +541,7 @@ def test_digest_keeps_previous_summary_user_messages_and_facts() -> None:
     ]
     llm = _FakeSummaryLLM("## Goal\n只有目标")
 
-    result = summarize(llm, messages)
+    result = asyncio.run(summarize(llm, messages))
 
     assert result.degraded is True
     assert "Earlier summary:" in result.text
@@ -577,7 +578,18 @@ class _FakeSummaryLLM:
         self.error = error
         self.calls: list[dict] = []
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         self.calls.append(
             {"messages": messages, "tools": tools, "temperature": temperature}
         )
@@ -602,7 +614,18 @@ class _ToolCallSummaryLLM:
     def __init__(self) -> None:
         self.calls: list[dict] = []
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         self.calls.append({"messages": messages})
         return LLMResponse(
             message={

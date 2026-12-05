@@ -1,4 +1,4 @@
-"""整理员一轮专用的记忆工具：只读写 ``.agent/memory/`` 下的 Markdown。
+"""整理员一轮专用的记忆工具：只读写项目 ``keeper/`` 下的 Markdown。
 
 和用户会话的 update_memory 不同，这里的写入不弹终端审批；由
 ``MemoryTidyApprover`` 做只对 memory 目录生效的独立判定。工具自身再做
@@ -25,7 +25,11 @@ from keeper.tools.base import Tool, ToolResult, error
 def resolve_memory_path(
     root: Path, raw: Any, *, allow_index: bool = False
 ) -> Path:
-    """把模型给的路径限制到 ``.agent/memory/`` 的平铺 Markdown 文件。"""
+    """把模型给的路径限制到项目 ``keeper/`` 的平铺 Markdown 文件。
+
+    接受裸文件名、``keeper/DECISIONS.md``，以及迁移前的
+    ``.agent/memory/DECISIONS.md``（统一映射到新位置）。
+    """
     if not isinstance(raw, str) or not raw.strip():
         raise ValueError("path is required")
     raw = raw.strip()
@@ -35,13 +39,18 @@ def resolve_memory_path(
 
     root = Path(root).resolve()
     memory_dir = (root / MEMORY_DIR).resolve()
-    if candidate.parent == Path("."):
+    parts = candidate.parts
+    if len(parts) == 1:
+        path = (memory_dir / candidate.name).resolve()
+    elif len(parts) == 2 and parts[0] == MEMORY_DIR.name:
+        path = (memory_dir / candidate.name).resolve()
+    elif len(parts) == 3 and parts[0] == ".agent" and parts[1] == "memory":
         path = (memory_dir / candidate.name).resolve()
     else:
-        path = (root / candidate).resolve()
+        raise ValueError("path must stay inside keeper/")
 
     if not path.is_relative_to(memory_dir):
-        raise ValueError("path must stay inside .agent/memory/")
+        raise ValueError("path must stay inside keeper/")
     if path.parent != memory_dir:
         raise ValueError("memory files are flat; no subdirectories")
     if path.suffix.lower() != ".md":
@@ -54,8 +63,8 @@ def resolve_memory_path(
 class MemoryReadTool(Tool):
     name: ClassVar[str] = "memory_read"
     description: ClassVar[str] = (
-        "读取 .agent/memory/ 下的一个 Markdown 文件（live 或 *_ARCHIVE.md）。"
-        "path 可以是 DECISIONS.md 这样的文件名，或 .agent/memory/DECISIONS.md。"
+        "读取项目 keeper/ 下的一个 Markdown 文件（live 或 *_ARCHIVE.md）。"
+        "path 可以是 DECISIONS.md 这样的文件名，或 keeper/DECISIONS.md。"
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -92,7 +101,7 @@ class MemoryReadTool(Tool):
 class MemoryWriteTool(Tool):
     name: ClassVar[str] = "memory_write"
     description: ClassVar[str] = (
-        "用完整内容覆盖 .agent/memory/ 下的一个 Markdown 文件。"
+        "用完整内容覆盖项目 keeper/ 下的一个 Markdown 文件。"
         "INDEX.md 自动生成，不能写；不要删除条目，只把 live 条目整块搬到 archive。"
     )
     parameters: ClassVar[dict[str, Any]] = {
@@ -148,11 +157,11 @@ class MemoryWriteTool(Tool):
             atomic_write(path, text)
         except OSError as exc:
             return error(f"cannot write {path.name}: {exc}")
-        return ToolResult(ok=True, content=f"wrote .agent/memory/{path.name} ({size} bytes)")
+        return ToolResult(ok=True, content=f"wrote keeper/{path.name} ({size} bytes)")
 
 
 class MemoryTidyApprover:
-    """独立审批器：只放行 ``.agent/memory/`` 内的 Markdown 写入。
+    """独立审批器：只放行项目 ``keeper/`` 内的 Markdown 写入。
 
     不读 stdin、不问用户、不弹 ``[y/N]``；自动整理的安全边界是备份 +
     id 守恒 + run record，不是逐条人审。

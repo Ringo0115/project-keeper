@@ -5,6 +5,7 @@ import pytest
 from keeper.memory import (
     ARCHIVE_NAMES,
     FILE_NAMES,
+    atomic_write,
     is_pinned,
     memory_path,
     parse_entries,
@@ -20,13 +21,13 @@ from keeper.tidy import (
 
 
 def _mem(root):
-    return root / ".agent" / "memory"
+    return root / "keeper"
 
 
 def _write(root, name: str, text: str) -> None:
     path = _mem(root) / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(text.encode("utf-8"))
+    atomic_write(path, text)
 
 
 def _entry(title: str, entry_id: str, detail: str, *, pinned: bool = False) -> str:
@@ -186,6 +187,7 @@ def test_pinned_entry_moved_in_live_is_put_back_in_place(tmp_path) -> None:
     beta = _entry("Beta", "beta", "b")
     original = _decisions(alpha, beta)
     _write(tmp_path, FILE_NAMES["decisions"], original)
+    original = _read(tmp_path, FILE_NAMES["decisions"])
     before, backup = _prepare(tmp_path)
     _write(tmp_path, FILE_NAMES["decisions"], _decisions(beta, alpha))
 
@@ -587,6 +589,7 @@ def test_pinned_restore_keeps_crlf_bytes(tmp_path) -> None:
         "  b\r\n"
     )
     _write(tmp_path, FILE_NAMES["decisions"], original)
+    written_bytes = memory_path(tmp_path, FILE_NAMES["decisions"]).read_bytes()
     before, backup = _prepare(tmp_path)
     _write(
         tmp_path,
@@ -598,7 +601,7 @@ def test_pinned_restore_keeps_crlf_bytes(tmp_path) -> None:
 
     assert report.restored_pinned == ["alpha"]
     data = memory_path(tmp_path, FILE_NAMES["decisions"]).read_bytes()
-    assert data == original.encode("utf-8")
+    assert data == written_bytes
     assert b"\n" not in data.replace(b"\r\n", b"")
 
 
@@ -608,6 +611,7 @@ def test_multiple_pinned_entries_restore_in_original_order(tmp_path) -> None:
     c = _entry("Gamma", "gamma", "c", pinned=True)
     original = _decisions(a, b, c)
     _write(tmp_path, FILE_NAMES["decisions"], original)
+    original = _read(tmp_path, FILE_NAMES["decisions"])
     before, backup = _prepare(tmp_path)
     _write(
         tmp_path,

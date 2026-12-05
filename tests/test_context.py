@@ -74,7 +74,7 @@ def _write_session(root: Path, records: list[dict]) -> Path:
 
 
 def test_inherited_paths_do_not_inline_memory_body(tmp_path: Path) -> None:
-    memory_dir = tmp_path / ".agent" / "memory"
+    memory_dir = tmp_path / "keeper"
     memory_dir.mkdir(parents=True)
     (memory_dir / "DECISIONS.md").write_text("这是不该内联的正文\n", encoding="utf-8")
 
@@ -82,7 +82,7 @@ def test_inherited_paths_do_not_inline_memory_body(tmp_path: Path) -> None:
 
     root = tmp_path.resolve()
     for name in ("DECISIONS.md", "LESSONS.md", "PROJECT_STATE.md", "INDEX.md"):
-        assert str(root / ".agent" / "memory" / name) in text
+        assert str(root / "keeper" / name) in text
     assert "这是不该内联的正文" not in text
     assert "不要内联正文" in text
     assert "禁止写这四个文件" in text

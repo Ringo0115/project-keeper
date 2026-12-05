@@ -1,0 +1,161 @@
+// Orbital — An operating system for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+/**
+ * The composer's Agent permission mode (replaces the old Safe mode picker):
+ * 只读 / 项目内写 / 完全访问, the same global field Global Settings edits.
+ * Shown where the user is about to ask for work so the boundary is one click
+ * away. The explanation is the trigger's hover title, never on-screen text.
+ *
+ * Narrow composer: the label goes and the shield stays (container query on
+ * the composer, `@container/composer` in ChatView).
+ */
+
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Check, ChevronDown, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useT } from '../i18n/useT';
+import { COMPOSER_DD, COMPOSER_DD_DANGER } from './composerControls';
+import { menuRows, nextMenuRow } from './PinTargetSelect';
+import type { PermissionMode } from '../hooks/usePermissionMode';
+
+interface AccessLevelSelectProps {
+  /** The global permission mode this selector edits. */
+  value: PermissionMode;
+  /** Save the pick; resolves false when the save failed. */
+  onChange: (mode: PermissionMode) => Promise<boolean> | void;
+  disabled?: boolean;
+}
+
+interface ModeMeta {
+  value: PermissionMode;
+  labelKey: 'global.permissionMode.readOnly'
+    | 'global.permissionMode.workspaceWrite'
+    | 'global.permissionMode.fullAccess';
+  Icon: typeof ShieldCheck;
+  danger?: boolean;
+}
+
+const MODES: ModeMeta[] = [
+  { value: 'read-only', labelKey: 'global.permissionMode.readOnly', Icon: Lock },
+  { value: 'workspace-write', labelKey: 'global.permissionMode.workspaceWrite', Icon: ShieldCheck },
+  { value: 'full-access', labelKey: 'global.permissionMode.fullAccess', Icon: ShieldAlert, danger: true },
+];
+
+export default function AccessLevelSelect({ value, onChange, disabled = false }: AccessLevelSelectProps) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  // Arrow keys on the closed trigger open the menu and land on a row once
+  // it has rendered ('checked', or 'last' for ArrowUp).
+  const [focusOnOpen, setFocusOnOpen] = useState<'checked' | 'last' | null>(null);
+  useEffect(() => {
+    if (!open || !focusOnOpen) return;
+    const rows = menuRows(menuRef.current);
+    const target = focusOnOpen === 'last'
+      ? rows[rows.length - 1]
+      : rows.find((r) => r.getAttribute('aria-checked') === 'true') ?? rows[0];
+    target?.focus();
+    setFocusOnOpen(null);
+  }, [open, focusOnOpen]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !e.composedPath().includes(rootRef.current)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // Esc from inside hands the focus back to the trigger (the focused
+      // item is about to unmount).
+      if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+      setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const onTriggerKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    if (!open) setOpen(true);
+    setFocusOnOpen(e.key === 'ArrowUp' ? 'last' : 'checked');
+  };
+  // Inside the menu: Up/Down wrap, Home/End jump; Enter and Space pick (the
+  // items are buttons) and Tab still walks them.
+  const onMenuKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const next = nextMenuRow(menuRows(menuRef.current), e.key);
+    if (!next) return;
+    e.preventDefault();
+    next.focus();
+  };
+
+  const pick = (next: PermissionMode) => {
+    // A keyboard pick leaves the focus on the trigger, not on <body>.
+    if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+    setOpen(false);
+    if (next !== value) void onChange(next);
+  };
+
+  const active = MODES.find((m) => m.value === value) ?? MODES[1];
+  const ActiveIcon = active.Icon;
+  const row = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 max-md:min-h-[44px]';
+
+  return (
+    <div ref={rootRef} className="relative flex shrink-0">
+      <button
+        type="button"
+        ref={triggerRef}
+        data-testid="composer-access"
+        onKeyDown={onTriggerKeyDown}
+        data-level={value}
+        onClick={() => setOpen(!open)}
+        disabled={disabled}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`${t('global.permissionMode.title')}: ${t(active.labelKey)}`}
+        title={t('global.permissionMode.description')}
+        className={`${active.danger ? COMPOSER_DD_DANGER : COMPOSER_DD} ${open ? 'is-open' : ''}`}
+      >
+        <ActiveIcon size={15} aria-hidden="true" className="shrink-0" />
+        <span data-testid="composer-access-label" className="whitespace-nowrap @max-[440px]/composer:hidden">
+          {t(active.labelKey)}
+        </span>
+        <ChevronDown size={12} aria-hidden="true" className="shrink-0 text-muted" />
+      </button>
+      {open && (
+        <div
+          ref={menuRef}
+          role="menu"
+          onKeyDown={onMenuKeyDown}
+          aria-label={t('global.permissionMode.title')}
+          className="surface-float-pop absolute bottom-full left-0 z-50 mb-2 flex min-w-[200px] flex-col p-1"
+        >
+          {MODES.map(({ value: mode, labelKey, Icon, danger }) => {
+            const checked = mode === value;
+            return (
+              <button
+                key={mode}
+                type="button"
+                role="menuitemradio"
+                aria-checked={checked}
+                onClick={() => pick(mode)}
+                className={`${row} ${danger ? 'text-error-text' : 'text-primary'}`}
+              >
+                <Icon size={16} aria-hidden="true" className="shrink-0" />
+                <span className="flex-1">{t(labelKey)}</span>
+                {checked && <Check size={14} strokeWidth={2.2} aria-hidden="true" className="shrink-0 text-accent" />}
+              </button>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}

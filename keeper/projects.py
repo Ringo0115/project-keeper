@@ -35,6 +35,10 @@ def registry_path() -> Path:
     return keeper_home() / REGISTRY_FILE
 
 
+# ``set_project`` uses this to tell "leave card_id alone" from "clear it".
+UNSET = object()
+
+
 @dataclass(frozen=True)
 class Project:
     id: str
@@ -43,6 +47,9 @@ class Project:
     workers: tuple[str, ...] = (DEFAULT_WORKER,)
     default_worker: str = DEFAULT_WORKER
     instructions: str = ""
+    # A credential card chosen for this project; None follows the global
+    # default (D-030).
+    card_id: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,6 +59,7 @@ class Project:
             "workers": list(self.workers),
             "default_worker": self.default_worker,
             "instructions": self.instructions,
+            "card_id": self.card_id,
         }
 
     @classmethod
@@ -81,6 +89,9 @@ class Project:
             raise RegistryError(
                 f"{where} 的 default_worker={default_worker!r} 不在 workers 里"
             )
+        card_id = data.get("card_id")
+        if card_id is not None and not isinstance(card_id, str):
+            raise RegistryError(f"{where} 的 card_id 类型错误")
         return cls(
             id=project_id,
             name=data["name"],
@@ -88,6 +99,7 @@ class Project:
             workers=workers,
             default_worker=default_worker,
             instructions=instructions,
+            card_id=card_id or None,
         )
 
 
@@ -244,12 +256,16 @@ def set_project(
     instructions: str | None = None,
     workers: tuple[str, ...] | None = None,
     default_worker: str | None = None,
+    card_id: str | None | object = UNSET,
 ) -> Project:
     """修改已注册项目的部署指令或名册；``None`` 表示该字段保持原值。
 
     校验复用 register_project 的同一条名册规则（``_normalize_workers``）；
     instructions 按 Orbital 项目设置的做法 strip 后存
     （api/routes/agents_v2.py:864-866、1065-1067）。
+
+    ``card_id`` 用 ``UNSET`` 表示保持原值：项目设置页显式传 ``null`` 时
+    改回跟随全局默认卡片。
     """
     registry = load_registry()
     project = registry.projects.get(project_id)
@@ -263,6 +279,7 @@ def set_project(
         workers if workers is not None else project.workers,
         default_worker if default_worker is not None else project.default_worker,
     )
+    updated_card_id = project.card_id if card_id is UNSET else card_id
     updated = Project(
         id=project.id,
         name=project.name,
@@ -270,6 +287,7 @@ def set_project(
         workers=normalized,
         default_worker=default,
         instructions=updated_instructions,
+        card_id=updated_card_id,
     )
     registry.projects[project_id] = updated
     save_registry(registry)

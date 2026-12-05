@@ -5,6 +5,7 @@
 撤销，这里只验证同步路径的现有边界。
 """
 
+import asyncio
 import os
 import subprocess
 import sys
@@ -24,7 +25,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _write(root, name: str, text: str) -> None:
-    path = root / ".agent" / "memory" / name
+    path = root / "keeper" / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.encode("utf-8"))
 
@@ -87,7 +88,7 @@ def test_second_cli_tidy_is_refused_without_running(tmp_path) -> None:
     assert "tidy locked" in result.stdout or "lock busy" in result.stderr
     # 没有备份 / run record / state；锁拒绝发生在任何整理写入之前。
     assert read_run_record(tmp_path) is None
-    assert not (tmp_path / ".agent" / "memory" / "backups").exists()
+    assert not (tmp_path / "keeper" / "backups").exists()
     assert not state_path(tmp_path).exists()
 
 
@@ -101,7 +102,18 @@ def test_lock_busy_blocks_automatic_gate_without_llm(tmp_path, monkeypatch) -> N
     class LLM:
         calls = 0
 
-        def chat(self, messages, tools=None, temperature=None):
+        async def chat(
+            self,
+            messages,
+            tools=None,
+            temperature=None,
+            *,
+            cache=False,
+            session_id=None,
+            max_tokens=None,
+            max_retries=None,
+            stream=False,
+        ):
             self.calls += 1
             raise AssertionError("must not call LLM while another CLI holds the lock")
 
@@ -112,10 +124,10 @@ def test_lock_busy_blocks_automatic_gate_without_llm(tmp_path, monkeypatch) -> N
         assert not decision.due and decision.lock_busy
 
         llm = LLM()
-        report = run_tidy(tmp_path, llm)
+        report = asyncio.run(run_tidy(tmp_path, llm))
         assert report.outcome == "skipped"
         assert llm.calls == 0
-        forced = run_tidy(tmp_path, llm, force=True)
+        forced = asyncio.run(run_tidy(tmp_path, llm, force=True))
         assert forced.outcome == "locked"
         assert llm.calls == 0
     finally:

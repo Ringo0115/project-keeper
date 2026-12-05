@@ -1,5 +1,6 @@
 """M5.1b：agent 主动 checkpoint（只请求 / 标记，不直接整理）。"""
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -29,11 +30,11 @@ NOW = datetime(2026, 11, 23, 12, 0, 0, tzinfo=timezone.utc)
 
 
 def _mem(root):
-    return root / ".agent" / "memory"
+    return root / "keeper"
 
 
 def _write(root, name: str, text: str) -> None:
-    path = _mem(root) / name
+    path = memory_path(root, name) if name == CHECKPOINT_NAME else _mem(root) / name
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(text.encode("utf-8"))
 
@@ -60,14 +61,14 @@ def _small_budget(monkeypatch) -> None:
 
 
 def _snapshot(root) -> dict[str, bytes]:
-    directory = _mem(root)
-    if not directory.exists():
-        return {}
-    return {
-        path.relative_to(directory).as_posix(): path.read_bytes()
-        for path in sorted(directory.rglob("*"))
-        if path.is_file()
-    }
+    result: dict[str, bytes] = {}
+    for directory in (_mem(root), root / ".agent" / "memory"):
+        if not directory.exists():
+            continue
+        for path in sorted(directory.rglob("*")):
+            if path.is_file():
+                result[path.relative_to(root).as_posix()] = path.read_bytes()
+    return result
 
 
 class FakeLLM:
@@ -76,7 +77,18 @@ class FakeLLM:
         self.error = error
         self.calls: list[list[dict]] = []
 
-    def chat(self, messages, tools=None, temperature=None):
+    async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
         self.calls.append(messages)
         if self.error is not None:
             raise self.error
@@ -98,7 +110,7 @@ def test_checkpoint_tool_only_writes_marker(tmp_path) -> None:
     )
 
     assert result.ok
-    assert "next CLI boundary" in result.content
+    assert "next memory tidy pass" in result.content
     data = json.loads(
         memory_path(tmp_path, CHECKPOINT_NAME).read_text(encoding="utf-8")
     )
@@ -107,7 +119,7 @@ def test_checkpoint_tool_only_writes_marker(tmp_path) -> None:
     assert data["requested_at"]
     # 只多了一个标记文件；记忆、锁、备份、state 均未变化。
     after = _snapshot(tmp_path)
-    after.pop(CHECKPOINT_NAME)
+    after.pop(memory_path(tmp_path, CHECKPOINT_NAME).relative_to(tmp_path).as_posix())
     assert after == before
     assert not state_path(tmp_path).exists()
     assert not lock_path(tmp_path).exists()
@@ -151,7 +163,7 @@ def test_run_tidy_consumes_checkpoint_and_records_reason(
     request_checkpoint(tmp_path, "本次会话新增了决策")
     llm = FakeLLM([_final("no change")])
 
-    report = run_tidy(tmp_path, llm, now=NOW, trigger="chat")
+    report = asyncio.run(run_tidy(tmp_path, llm, now=NOW, trigger="chat"))
 
     assert report.checkpoint_requested
     prompt = "\n".join(
@@ -175,7 +187,7 @@ def test_checkpoint_is_not_a_gate_bypass(tmp_path, monkeypatch) -> None:
     request_checkpoint(tmp_path, "please tidy")
     llm = FakeLLM()
 
-    report = run_tidy(tmp_path, llm, now=NOW + timedelta(minutes=5))
+    report = asyncio.run(run_tidy(tmp_path, llm, now=NOW + timedelta(minutes=5)))
 
     assert report.outcome == "skipped"
     assert llm.calls == []
@@ -189,7 +201,7 @@ def test_failed_pass_keeps_checkpoint_for_retry(tmp_path, monkeypatch) -> None:
     request_checkpoint(tmp_path, "retry me")
     llm = FakeLLM(error=RuntimeError("provider down"))
 
-    report = run_tidy(tmp_path, llm, now=NOW)
+    report = asyncio.run(run_tidy(tmp_path, llm, now=NOW))
 
     assert report.outcome == "failed"
     assert read_checkpoint_request(tmp_path) is not None
@@ -201,7 +213,7 @@ def test_manual_force_tidy_also_consumes_checkpoint(tmp_path, monkeypatch) -> No
     request_checkpoint(tmp_path, "manual")
     llm = FakeLLM([_final("no change")])
 
-    report = run_tidy(tmp_path, llm, force=True, now=NOW)
+    report = asyncio.run(run_tidy(tmp_path, llm, force=True, now=NOW))
 
     assert report.checkpoint_requested
     assert read_checkpoint_request(tmp_path) is None
@@ -231,7 +243,18 @@ def test_checkpoint_written_during_pass_is_not_lost(tmp_path, monkeypatch) -> No
         def __init__(self):
             self.calls = 0
 
-        def chat(self, messages, tools=None, temperature=None):
+        async def chat(
+        self,
+        messages,
+        tools=None,
+        temperature=None,
+        *,
+        cache=False,
+        session_id=None,
+        max_tokens=None,
+        max_retries=None,
+        stream=False,
+    ):
             self.calls += 1
             # 模拟整理期间另一个会话写入新的 checkpoint。
             request_checkpoint(tmp_path, "second")
@@ -240,7 +263,7 @@ def test_checkpoint_written_during_pass_is_not_lost(tmp_path, monkeypatch) -> No
             )
 
     llm = MidPassLLM()
-    report = run_tidy(tmp_path, llm, now=NOW, trigger="chat")
+    report = asyncio.run(run_tidy(tmp_path, llm, now=NOW, trigger="chat"))
 
     assert llm.calls == 1
     assert report.checkpoint_requested

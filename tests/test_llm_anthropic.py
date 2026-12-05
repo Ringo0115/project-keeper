@@ -2,23 +2,27 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from types import SimpleNamespace
 
-import httpx
+import anthropic
+import httpx2
 import pytest
 
+from keeper.anthropic_adapter import (
+    translate_messages_to_anthropic,
+    translate_response_to_openai,
+)
 from keeper.llm import (
     AnthropicClient,
     LLMClient,
-    LLMError,
-    _to_anthropic_messages,
-    _to_anthropic_tools,
     create_client,
 )
 
 
-def _message_response(blocks: list[dict], stop_reason: str = "end_turn") -> httpx.Response:
-    return httpx.Response(
+def _message_response(blocks: list[dict], stop_reason: str = "end_turn") -> httpx2.Response:
+    return httpx2.Response(
         200,
         json={
             "content": blocks,
@@ -26,6 +30,34 @@ def _message_response(blocks: list[dict], stop_reason: str = "end_turn") -> http
             "usage": {"input_tokens": 11, "output_tokens": 7},
         },
     )
+
+
+def _native_response(
+    blocks: list[dict], stop_reason: str = "end_turn"
+) -> SimpleNamespace:
+    content = [SimpleNamespace(**block) for block in blocks]
+    return SimpleNamespace(
+        content=content,
+        stop_reason=stop_reason,
+        usage=SimpleNamespace(input_tokens=11, output_tokens=7),
+    )
+
+
+def _mock_client(handler, *, base_url: str = "https://example.test", **kwargs) -> AnthropicClient:
+    """AnthropicClient with the SDK pointed at an in-process mock transport."""
+    client = AnthropicClient(
+        base_url=base_url,
+        api_key="k",
+        model="m",
+        **kwargs,
+    )
+    client._client = anthropic.AsyncAnthropic(
+        base_url=str(client._client.base_url),
+        api_key="k",
+        max_retries=0,
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)),
+    )
+    return client
 
 
 def test_tool_roundtrip_conversion() -> None:
@@ -47,10 +79,11 @@ def test_tool_roundtrip_conversion() -> None:
         {"role": "assistant", "content": "done"},
     ]
 
-    system, converted = _to_anthropic_messages(messages)
+    translated = translate_messages_to_anthropic(messages)
+    converted = translated["messages"]
 
-    assert system == "rules"
-    assert converted[0] == {"role": "user", "content": [{"type": "text", "text": "read a"}]}
+    assert translated["system"] == "rules"
+    assert converted[0] == {"role": "user", "content": "read a"}
     assert converted[1]["role"] == "assistant"
     assert converted[1]["content"] == [
         {"type": "text", "text": "calling"},
@@ -78,7 +111,7 @@ def test_consecutive_tool_results_merge_into_one_user_message() -> None:
         {"role": "tool", "tool_call_id": "c2", "content": "B"},
     ]
 
-    _, converted = _to_anthropic_messages(messages)
+    converted = translate_messages_to_anthropic(messages)["messages"]
 
     assert converted[1]["role"] == "assistant"
     assert len(converted[1]["content"]) == 2
@@ -86,16 +119,14 @@ def test_consecutive_tool_results_merge_into_one_user_message() -> None:
     assert [block["tool_use_id"] for block in converted[2]["content"]] == ["c1", "c2"]
 
 
-def test_consecutive_same_role_messages_merge() -> None:
-    _, converted = _to_anthropic_messages(
+def test_same_role_messages_are_left_as_written() -> None:
+    converted = translate_messages_to_anthropic(
         [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}]
-    )
+    )["messages"]
 
     assert converted == [
-        {
-            "role": "user",
-            "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}],
-        }
+        {"role": "user", "content": "a"},
+        {"role": "user", "content": "b"},
     ]
 
 
@@ -111,7 +142,7 @@ def test_tools_conversion() -> None:
         }
     ]
 
-    assert _to_anthropic_tools(tools) == [
+    assert translate_messages_to_anthropic([], tools)["tools"] == [
         {
             "name": "read_file",
             "description": "read",
@@ -121,8 +152,8 @@ def test_tools_conversion() -> None:
 
 
 def test_parse_text_and_tool_use() -> None:
-    parsed = AnthropicClient._parse(
-        _message_response(
+    parsed = translate_response_to_openai(
+        _native_response(
             [
                 {"type": "thinking", "thinking": "hmm", "signature": ""},
                 {"type": "text", "text": "working"},
@@ -132,65 +163,62 @@ def test_parse_text_and_tool_use() -> None:
         )
     )
 
-    assert parsed.message["role"] == "assistant"
-    assert parsed.message["content"] == "working"
-    calls = parsed.message["tool_calls"]
+    assert parsed["raw_message"]["role"] == "assistant"
+    assert parsed["raw_message"]["content"] == "working"
+    calls = parsed["raw_message"]["tool_calls"]
     assert calls[0]["id"] == "t1"
     assert calls[0]["function"]["name"] == "read_file"
     assert json.loads(calls[0]["function"]["arguments"]) == {"path": "a"}
-    assert parsed.finish_reason == "tool_calls"
-    assert parsed.usage == {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
+    assert parsed["finish_reason"] == "tool_calls"
+    assert parsed["usage"].input_tokens == 11
+    assert parsed["usage"].output_tokens == 7
 
 
 def test_parse_max_tokens_maps_to_length() -> None:
-    parsed = AnthropicClient._parse(
-        _message_response([{"type": "text", "text": "partial"}], stop_reason="max_tokens")
+    parsed = translate_response_to_openai(
+        _native_response([{"type": "text", "text": "partial"}], stop_reason="max_tokens")
     )
 
-    assert parsed.finish_reason == "length"
-    assert parsed.message.get("tool_calls") is None
-
-
-def test_parse_unexpected_response_raises() -> None:
-    with pytest.raises(LLMError):
-        AnthropicClient._parse(httpx.Response(200, json={"detail": "nope"}))
+    assert parsed["finish_reason"] == "length"
+    assert "tool_calls" not in parsed["raw_message"]
 
 
 def test_client_sends_anthropic_payload() -> None:
     captured: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         captured["url"] = str(request.url)
         captured["headers"] = dict(request.headers)
         captured["json"] = json.loads(request.content)
         return _message_response([{"type": "text", "text": "ok"}])
 
-    client = AnthropicClient(
-        base_url="https://example.test/apps/anthropic",
-        api_key="sk-test",
-        model="deepseek-v4.1-flash",
-        max_tokens=1234,
-        transport=httpx.MockTransport(handler),
-    )
-    try:
-        response = client.chat(
-            [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}],
-            tools=[
-                {
-                    "type": "function",
-                    "function": {
-                        "name": "read_file",
-                        "parameters": {"type": "object", "properties": {}},
-                    },
-                }
-            ],
-        )
-    finally:
-        client.close()
+    client = _mock_client(handler, base_url="https://example.test/apps/anthropic", max_tokens=1234)
+
+    async def call() -> object:
+        try:
+            return await client.chat(
+                [
+                    {"role": "system", "content": "S"},
+                    {"role": "user", "content": "hi"},
+                ],
+                tools=[
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "read_file",
+                            "parameters": {"type": "object", "properties": {}},
+                        },
+                    }
+                ],
+            )
+        finally:
+            await client.close()
+
+    response = asyncio.run(call())
 
     assert captured["url"] == "https://example.test/apps/anthropic/v1/messages"
-    assert captured["headers"]["x-api-key"] == "sk-test"
-    assert captured["headers"]["anthropic-version"] == "2023-06-01"
+    assert captured["headers"]["authorization"] == "Bearer k"
+    assert captured["headers"]["anthropic-version"]
     assert captured["json"]["system"] == "S"
     assert captured["json"]["max_tokens"] == 1234
     assert captured["json"]["tool_choice"] == {"type": "auto"}
@@ -204,20 +232,19 @@ def test_client_sends_anthropic_payload() -> None:
 def test_base_url_with_v1_is_not_doubled() -> None:
     captured: dict = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         captured["url"] = str(request.url)
         return _message_response([{"type": "text", "text": "ok"}])
 
-    client = AnthropicClient(
-        base_url="https://example.test/v1",
-        api_key="k",
-        model="m",
-        transport=httpx.MockTransport(handler),
-    )
-    try:
-        client.chat([{"role": "user", "content": "hi"}])
-    finally:
-        client.close()
+    client = _mock_client(handler, base_url="https://example.test/v1")
+
+    async def call() -> None:
+        try:
+            await client.chat([{"role": "user", "content": "hi"}])
+        finally:
+            await client.close()
+
+    asyncio.run(call())
 
     assert captured["url"] == "https://example.test/v1/messages"
 

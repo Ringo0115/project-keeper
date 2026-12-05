@@ -385,6 +385,61 @@ class TaskStore:
             self.save()
         return task
 
+    def edit_queued(
+        self,
+        task_id: str,
+        *,
+        title: str | None = None,
+        worker: str | None = None,
+        clear_worker: bool = False,
+    ) -> Task:
+        """编辑 queued 任务；照 Orbital ``queue/store.py:256 edit_item`` 的语义。
+
+        只有 queued 可以编辑：running / blocked / done 已经在执行或留下
+        了历史，改标题或 worker 会让执行日志与任务说明对不上。锁内重载后
+        再检查，避免覆盖别的进程刚写入的状态。
+        """
+        with self.locked():
+            task = self._require(task_id)
+            if task.status != "queued":
+                raise TaskStoreError(
+                    f"任务 {task.id} 当前状态为 {task.status}，只有 queued 可以编辑"
+                )
+            if title is not None:
+                cleaned = title.strip()
+                if not cleaned:
+                    raise TaskStoreError("任务标题不能为空")
+                task.title = cleaned
+            if clear_worker:
+                # 前端用显式 null 表示「交回默认 worker」；None 本身无法区分
+                # 「没传」，所以调用方用独立布尔量表达这一种情况。
+                task.worker = None
+            elif worker is not None:
+                if not isinstance(worker, str) or not worker.strip():
+                    raise TaskStoreError("worker 指派不能为空字符串")
+                task.worker = worker.strip()
+            task.updated_at = now_iso()
+            self.save()
+        return task
+
+    def remove_queued(self, task_id: str) -> None:
+        """删除 queued / blocked 任务。
+
+        与 Orbital ``queue/store.py:292 remove_item`` 的差异：keeper 保留
+        done 作为历史（attempt、总结都在 done 里），不提供删除；running
+        也不能删，否则会留下没有任务归属的执行。只允许清掉还没开始跑或
+        被阻塞的任务，由调用方决定是否重加。
+        """
+        with self.locked():
+            task = self._require(task_id)
+            if task.status not in {"queued", "blocked"}:
+                raise TaskStoreError(
+                    f"任务 {task.id} 当前状态为 {task.status}，"
+                    "只有 queued/blocked 可以删除"
+                )
+            self.tasks = [item for item in self.tasks if item.id != task.id]
+            self.save()
+
     def start_attempt(
         self, task_id: str, session_id: str | None, *, worker: str | None = None
     ) -> Attempt:
