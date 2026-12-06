@@ -175,9 +175,11 @@ keeper project use api
 | 工具 | 权限 | 说明 |
 |---|---|---|
 | `read_file` | 自动放行 | 带行号读取，支持分段 |
-| `list_dir` | 自动放行 | 非递归列目录，跳过 `.git` / `.agent` / `__pycache__` |
-| `search` | 自动放行 | 纯文本子串搜索 |
+| `list_dir` | 自动放行 | 非递归列目录，跳过依赖/构建目录和 `.gitignore` 命中的条目 |
+| `search` | 自动放行 | 纯文本子串搜索，跳过依赖/构建目录和 `.gitignore` 命中的文件 |
+| `glob` | 自动放行 | 按文件名模式查找，支持 `**` 递归；只返回文件 |
 | `write_file` | 需确认 | 新建或覆盖，覆盖时展示 diff |
+| `edit` | 需确认 | 精确替换文件中唯一的一段文本，展示 diff；比 `write_file` 更适合小改动 |
 | `update_memory` | 需确认 | 更新 `.agent/memory/` 的决策 / 教训 / 状态；展示 diff，INDEX 自动生成 |
 | `request_memory_checkpoint` | 自动放行 | 只写一个请求标记，请会话结束后整理一次 |
 | `shell` | 需确认 | argv 数组、命令白名单、固定 cwd、超时和输出截断 |
@@ -187,7 +189,7 @@ keeper project use api
 
 审批规则：只读放行；写入和执行问 `[y/N]`；删除和高危命令直接拒绝；没有审批器、异常、EOF、超时都按拒绝处理。
 
-所有路径限制在项目根目录内；`write_file` 拒绝写 `.git/` 和 `.agent/`；`update_memory` 是 `.agent/memory/` 的唯一人工写入入口，被拒绝时文件字节不变。
+所有路径限制在项目根目录内；`write_file` / `edit` 拒绝写 `.git/`、`.agent/` 和记忆目录 `keeper/`；`update_memory` 是记忆文件的唯一人工写入入口，被拒绝时文件字节不变。
 
 ## 数据落在哪
 

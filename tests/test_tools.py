@@ -3,7 +3,9 @@ from pathlib import Path
 import pytest
 
 from keeper.tools.base import Tool, ToolResult
+from keeper.tools.edit import EditTool
 from keeper.tools.fs import ReadFileTool
+from keeper.tools.glob import GlobTool
 from keeper.tools.registry import Registry
 
 
@@ -109,3 +111,180 @@ def test_registry_wraps_tool_crash() -> None:
     assert not result.ok
     assert result.content.startswith("ERROR:")
     assert "kaboom" in result.content
+
+
+# ---------- glob ----------
+
+
+def test_glob_recursive(root: Path) -> None:
+    (root / "pkg").mkdir()
+    (root / "pkg" / "deep").mkdir()
+    (root / "pkg" / "deep" / "mod.py").write_text("x\n", encoding="utf-8")
+    (root / "pkg" / "top.py").write_text("x\n", encoding="utf-8")
+    (root / "notes.txt").write_text("x\n", encoding="utf-8")
+
+    result = GlobTool(root).execute({"pattern": "**/*.py"})
+    assert result.ok
+    assert "src/app.py" in result.content
+    assert "pkg/top.py" in result.content
+    assert "pkg/deep/mod.py" in result.content
+    assert "notes.txt" not in result.content
+
+
+def test_glob_single_level(root: Path) -> None:
+    (root / "pkg").mkdir()
+    (root / "pkg" / "top.py").write_text("x\n", encoding="utf-8")
+    (root / "pkg" / "deep").mkdir()
+    (root / "pkg" / "deep" / "mod.py").write_text("x\n", encoding="utf-8")
+
+    result = GlobTool(root).execute({"pattern": "*.py", "path": "pkg"})
+    assert result.ok
+    assert "pkg/top.py" in result.content
+    assert "mod.py" not in result.content
+
+
+def test_glob_skips_ignored_dirs(root: Path) -> None:
+    (root / "node_modules").mkdir()
+    (root / "node_modules" / "lib.py").write_text("x\n", encoding="utf-8")
+    (root / "dist").mkdir()
+    (root / "dist" / "out.py").write_text("x\n", encoding="utf-8")
+
+    result = GlobTool(root).execute({"pattern": "**/*.py"})
+    assert result.ok
+    assert "node_modules" not in result.content
+    assert "dist/out.py" not in result.content
+
+
+def test_glob_respects_gitignore(root: Path) -> None:
+    (root / ".gitignore").write_text("generated/\n*.tmp\n", encoding="utf-8")
+    (root / "generated").mkdir()
+    (root / "generated" / "a.py").write_text("x\n", encoding="utf-8")
+    (root / "scratch.tmp").write_text("x\n", encoding="utf-8")
+
+    result = GlobTool(root).execute({"pattern": "**/*"})
+    assert result.ok
+    assert "generated" not in result.content
+    assert "scratch.tmp" not in result.content
+
+
+def test_glob_limits_results(root: Path) -> None:
+    for index in range(5):
+        (root / f"f{index}.py").write_text("x\n", encoding="utf-8")
+    result = GlobTool(root).execute({"pattern": "*.py", "max_results": 2})
+    assert result.ok
+    assert result.content.startswith("2 file(s)")
+    assert "[truncated: stopped at 2" in result.content
+
+
+def test_glob_no_match(root: Path) -> None:
+    result = GlobTool(root).execute({"pattern": "*.zzz"})
+    assert result.ok
+    assert "no files matching" in result.content
+
+
+def test_glob_missing_path(root: Path) -> None:
+    result = GlobTool(root).execute({"pattern": "*", "path": "nope"})
+    assert not result.ok
+    assert "not found" in result.content
+
+
+def test_glob_escape_root(root: Path) -> None:
+    result = GlobTool(root).execute({"pattern": "*", "path": ".."})
+    assert not result.ok
+    assert "escapes project root" in result.content
+
+
+# ---------- edit ----------
+
+
+def test_edit_replaces_unique_text(root: Path) -> None:
+    (root / "app.py").write_text("hello\nworld\n", encoding="utf-8")
+    result = EditTool(root).execute(
+        {"path": "app.py", "old_string": "world", "new_string": "there"}
+    )
+    assert result.ok, result.content
+    assert (root / "app.py").read_text(encoding="utf-8") == "hello\nthere\n"
+
+
+def test_edit_missing_old_string(root: Path) -> None:
+    result = EditTool(root).execute(
+        {"path": "README.md", "old_string": "absent", "new_string": "x"}
+    )
+    assert not result.ok
+    assert "not found" in result.content
+
+
+def test_edit_requires_unique_without_replace_all(root: Path) -> None:
+    (root / "dup.txt").write_text("x\nx\n", encoding="utf-8")
+    result = EditTool(root).execute(
+        {"path": "dup.txt", "old_string": "x", "new_string": "y"}
+    )
+    assert not result.ok
+    assert "appears 2 times" in result.content
+
+
+def test_edit_replace_all(root: Path) -> None:
+    (root / "dup.txt").write_text("x\nx\n", encoding="utf-8")
+    result = EditTool(root).execute(
+        {
+            "path": "dup.txt",
+            "old_string": "x",
+            "new_string": "y",
+            "replace_all": True,
+        }
+    )
+    assert result.ok, result.content
+    assert (root / "dup.txt").read_text(encoding="utf-8") == "y\ny\n"
+
+
+def test_edit_rejects_empty_old_string(root: Path) -> None:
+    result = EditTool(root).execute(
+        {"path": "README.md", "old_string": "", "new_string": "x"}
+    )
+    assert not result.ok
+    assert "must not be empty" in result.content
+
+
+def test_edit_rejects_protected_dir(root: Path) -> None:
+    (root / "keeper").mkdir()
+    (root / "keeper" / "PROJECT_STATE.md").write_text("old\n", encoding="utf-8")
+    result = EditTool(root).execute(
+        {"path": "keeper/PROJECT_STATE.md", "old_string": "old", "new_string": "new"}
+    )
+    assert not result.ok
+    assert "refusing to write" in result.content
+
+
+def test_edit_rejects_binary(root: Path) -> None:
+    (root / "bin.dat").write_bytes(b"\x00old")
+    result = EditTool(root).execute(
+        {"path": "bin.dat", "old_string": "old", "new_string": "new"}
+    )
+    assert not result.ok
+    assert "binary" in result.content
+
+
+def test_edit_rejects_non_utf8(root: Path) -> None:
+    (root / "latin.txt").write_bytes(b"\xff old")
+    result = EditTool(root).execute(
+        {"path": "latin.txt", "old_string": "old", "new_string": "new"}
+    )
+    assert not result.ok
+    assert "UTF-8" in result.content
+
+
+def test_edit_escape_root(root: Path) -> None:
+    result = EditTool(root).execute(
+        {"path": "../out.txt", "old_string": "x", "new_string": "y"}
+    )
+    assert not result.ok
+    assert "escapes project root" in result.content
+
+
+def test_edit_preserves_crlf(root: Path) -> None:
+    (root / "crlf.txt").write_bytes(b"hello\r\nworld\r\n")
+    result = EditTool(root).execute(
+        {"path": "crlf.txt", "old_string": "world", "new_string": "there"}
+    )
+    assert result.ok, result.content
+    assert (root / "crlf.txt").read_bytes() == b"hello\r\nthere\r\n"

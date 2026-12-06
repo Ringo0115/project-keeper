@@ -13,6 +13,7 @@ from keeper.permissions import (
     parse_permission_mode,
     permission_mode_from_env,
 )
+from keeper.tools.edit import EditTool
 from keeper.tools.fs import (
     OUTSIDE_WRITE_GRANTED,
     WriteFileTool,
@@ -140,5 +141,36 @@ def test_write_tool_full_access_still_protects_internal_dirs(tmp_path: Path) -> 
     # full-access 放开的是根外路径，根内的 .agent / keeper 仍受保护。
     tool = WriteFileTool(tmp_path, allow_outside=True)
     result = tool.execute({"path": ".agent/memory/x.md", "content": "x"})
+    assert not result.ok
+    assert "refusing to write" in result.content
+
+
+def test_edit_tool_workspace_rejects_outside(tmp_path: Path) -> None:
+    result = EditTool(tmp_path).execute(
+        {"path": "../escape.txt", "old_string": "a", "new_string": "b"}
+    )
+    assert not result.ok
+    assert "escapes project root" in result.content
+
+
+def test_edit_tool_extra_roots_allows_outside(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-extra"
+    outside.mkdir()
+    (outside / "a.txt").write_text("old\n", encoding="utf-8")
+    tool = EditTool(tmp_path, extra_roots=[outside])
+    result = tool.execute(
+        {"path": str(outside / "a.txt"), "old_string": "old", "new_string": "new"}
+    )
+    assert result.ok, result.content
+    assert (outside / "a.txt").read_text(encoding="utf-8") == "new\n"
+
+
+def test_edit_tool_full_access_still_protects_internal_dirs(tmp_path: Path) -> None:
+    (tmp_path / ".agent").mkdir()
+    (tmp_path / ".agent" / "x.md").write_text("old\n", encoding="utf-8")
+    tool = EditTool(tmp_path, allow_outside=True)
+    result = tool.execute(
+        {"path": ".agent/x.md", "old_string": "old", "new_string": "new"}
+    )
     assert not result.ok
     assert "refusing to write" in result.content

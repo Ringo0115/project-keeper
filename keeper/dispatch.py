@@ -35,6 +35,7 @@ from keeper.projects import Project, keeper_home
 from keeper.sub_agent_config import SubAgentConfigStore
 from keeper.tools.base import Tool, ToolResult, error
 from keeper.tools.fs import ListDirTool, ReadFileTool, SearchTool
+from keeper.tools.glob import GlobTool
 from keeper.tools.registry import Registry
 from keeper.workers import WorkerSpec, default_workers, worker_memory_path
 
@@ -376,7 +377,8 @@ class _DispatchAuthorizedApprover:
 
 def _worker_registry(root: Path, brief: WorkerBrief, slug: str) -> Registry:
     return Registry([ReadFileTool(root), ListDirTool(root), SearchTool(root),
-                     ScopedWriteTool(root, brief, slug), SubmitResultTool([])])
+                     GlobTool(root), ScopedWriteTool(root, brief, slug),
+                     SubmitResultTool([])])
 
 
 # ---------------------------------------------------------------------------
@@ -651,7 +653,8 @@ def _builtin_dispatch(project: Project, worker: WorkerSpec, brief: WorkerBrief, 
     try:
         submitted: list[str] = []
         registry = Registry([ReadFileTool(root), ListDirTool(root), SearchTool(root),
-                             ScopedWriteTool(root, brief, worker.slug), SubmitResultTool(submitted)])
+                             GlobTool(root), ScopedWriteTool(root, brief, worker.slug),
+                             SubmitResultTool(submitted)])
         loop = AgentLoop(llm=llm, registry=registry, session=session, root=root,
                          max_steps=max_steps, approver=_DispatchAuthorizedApprover(), system_override=(
                              "Restricted worker: MUST call submit_result with a non-empty summary before "

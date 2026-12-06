@@ -274,6 +274,73 @@ def _shell_detail(args: dict[str, Any]) -> str:
     return f"$ {shlex.join(argv)}\ncwd: project root{suffix}"
 
 
+def _diff_preview(rel: str, old: str, new: str) -> str:
+    """旧文本与新文本的 unified diff，带行数与字节上限。"""
+    if old == new:
+        return "no changes: new content is identical to the existing file"
+
+    old_lines = old.splitlines()
+    new_lines = new.splitlines()
+    diff = list(
+        difflib.unified_diff(
+            old_lines[:PREVIEW_SOURCE_LINES],
+            new_lines[:PREVIEW_SOURCE_LINES],
+            fromfile=f"a/{rel}",
+            tofile=f"b/{rel}",
+            lineterm="",
+            n=2,
+        )
+    )
+    if not diff:
+        return "no line changes (content differs only in trailing newline)"
+    shown = diff[:PREVIEW_DIFF_LINES]
+    omitted = len(diff) - len(shown)
+    note = f"\n... ({omitted} diff lines omitted)" if omitted > 0 else ""
+    return "\n".join(shown) + note
+
+
+def _edit_preview(
+    raw_path: str,
+    old_string: str,
+    new_string: str,
+    root: Path,
+    *,
+    replace_all: bool,
+    allow_outside: bool = False,
+) -> str:
+    """``edit`` 的审批预览：把替换结果渲染成与 write_file 相同的 diff。"""
+    try:
+        path = resolve_path(root, raw_path, allow_outside=allow_outside)
+    except ValueError as exc:
+        return f"(cannot preview: {exc})"
+
+    try:
+        rel = path.relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        rel = raw_path
+
+    if not path.exists():
+        return "(cannot preview: file not found; edit will fail)"
+    if path.is_dir():
+        return "(path is a directory)"
+
+    try:
+        if path.stat().st_size > PREVIEW_MAX_BYTES:
+            return "(existing file too large to diff)"
+        old = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"(cannot read existing file: {exc})"
+
+    count = old.count(old_string)
+    if count == 0:
+        return "(old_string not found; edit will fail)"
+    if count > 1 and not replace_all:
+        return f"(old_string appears {count} times; edit will fail without replace_all)"
+
+    new = old.replace(old_string, new_string, -1 if replace_all else 1)
+    return _diff_preview(rel, old, new)
+
+
 def _write_preview(
     args: dict[str, Any],
     root: Path,
@@ -281,8 +348,23 @@ def _write_preview(
     allow_outside: bool = False,
 ) -> str:
     raw_path = args.get("path")
+    if not isinstance(raw_path, str):
+        return "(cannot preview: path missing)"
+
+    old_string = args.get("old_string")
+    new_string = args.get("new_string")
+    if isinstance(old_string, str) and isinstance(new_string, str):
+        return _edit_preview(
+            raw_path,
+            old_string,
+            new_string,
+            root,
+            replace_all=args.get("replace_all") is True,
+            allow_outside=allow_outside,
+        )
+
     content = args.get("content")
-    if not isinstance(raw_path, str) or not isinstance(content, str):
+    if not isinstance(content, str):
         return "(cannot preview: path/content missing)"
 
     try:
@@ -314,27 +396,7 @@ def _write_preview(
     except OSError as exc:
         return f"(cannot read existing file: {exc})"
 
-    if old == content:
-        return "no changes: new content is identical to the existing file"
-
-    old_lines = old.splitlines()
-    new_lines = content.splitlines()
-    diff = list(
-        difflib.unified_diff(
-            old_lines[:PREVIEW_SOURCE_LINES],
-            new_lines[:PREVIEW_SOURCE_LINES],
-            fromfile=f"a/{rel}",
-            tofile=f"b/{rel}",
-            lineterm="",
-            n=2,
-        )
-    )
-    if not diff:
-        return "no line changes (content differs only in trailing newline)"
-    shown = diff[:PREVIEW_DIFF_LINES]
-    omitted = len(diff) - len(shown)
-    note = f"\n... ({omitted} diff lines omitted)" if omitted > 0 else ""
-    return "\n".join(shown) + note
+    return _diff_preview(rel, old, content)
 
 
 class StdioApprover:

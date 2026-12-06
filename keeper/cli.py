@@ -69,7 +69,9 @@ from keeper.tidy import (
 )
 from keeper.tools.checkpoint import RequestCheckpointTool
 from keeper.tools.dispatch import manager_dispatch_tools
+from keeper.tools.edit import EditTool
 from keeper.tools.fs import ListDirTool, ReadFileTool, SearchTool, WriteFileTool
+from keeper.tools.glob import GlobTool
 from keeper.tools.memory import UpdateMemoryTool
 from keeper.tools.registry import Registry
 from keeper.tools.shell import ShellTool
@@ -200,6 +202,8 @@ def _build_registry(
             ListDirTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
             WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
             SearchTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+            GlobTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+            EditTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
             UpdateMemoryTool(root),
             RequestCheckpointTool(root),
             ShellTool(root),
@@ -247,6 +251,8 @@ def _manager_main(argv: list[str]) -> int:
              ListDirTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              SearchTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+             GlobTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+             EditTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              UpdateMemoryTool(root), RequestCheckpointTool(root), ShellTool(root),
              *manager_dispatch_tools(
                  project,

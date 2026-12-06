@@ -212,3 +212,32 @@ def test_stdio_approver_eof_denies(monkeypatch: pytest.MonkeyPatch) -> None:
     approver = StdioApprover()
     decision = asyncio.run(approver.confirm(ApprovalRequest(summary="x")))
     assert decision.approved is False
+
+
+def test_edit_outside_preview_shows_diff(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-edit.txt"
+    outside.write_text("old line\n", encoding="utf-8")
+    result = _review(
+        tmp_path,
+        "edit",
+        "write",
+        {"path": str(outside), "old_string": "old line", "new_string": "new line"},
+    )
+    assert result.decision is Decision.ASK
+    assert "-old line" in result.detail
+    assert "+new line" in result.detail
+    outside.unlink()
+
+
+def test_edit_preview_reports_ambiguous_old_string(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-edit2.txt"
+    outside.write_text("x\nx\n", encoding="utf-8")
+    result = _review(
+        tmp_path,
+        "edit",
+        "write",
+        {"path": str(outside), "old_string": "x", "new_string": "y"},
+    )
+    assert result.decision is Decision.ASK
+    assert "appears 2 times" in result.detail
+    outside.unlink()

@@ -76,11 +76,18 @@ def read_bytes(path: str) -> bytes:
             time.sleep(0.01)
 
 
-def atomic_write_text(path: str, text: str, encoding: str | None = "utf-8") -> None:
+def atomic_write_text(
+    path: str,
+    text: str,
+    encoding: str | None = "utf-8",
+    newline: str | None = None,
+) -> None:
     """Replace ``path`` with ``text`` atomically.
 
     Text mode, like the ``open(path, "w")`` it replaces, so the bytes are
-    identical on every platform (CRLF on Windows, as before). A new file gets
+    identical on every platform (CRLF on Windows, as before). ``newline`` is
+    passed through to ``open`` unchanged: ``"\\n"`` preserves LF, ``"\\r\\n"``
+    writes CRLF, and ``None`` keeps the platform translation. A new file gets
     the mode ``open`` would have given it (0666 minus the umask); an existing
     file keeps its mode. On any failure the temp file is removed and the
     original is untouched.
@@ -91,7 +98,7 @@ def atomic_write_text(path: str, text: str, encoding: str | None = "utf-8") -> N
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     fd = os.open(tmp, flags, 0o666)
     try:
-        with os.fdopen(fd, "w", encoding=encoding) as f:
+        with os.fdopen(fd, "w", encoding=encoding, newline=newline) as f:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())

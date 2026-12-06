@@ -293,9 +293,12 @@ def test_codex_default_template_enables_workspace_write(monkeypatch):
 
 def test_builtin_registry_and_manager_only_dispatch_tools(tmp_path):
     names = _worker_registry(tmp_path, WorkerBrief("x", "do", ("src",)), "built-in").names()
-    assert set(names) == {"read_file", "list_dir", "search", "write_file", "submit_result"}
+    assert set(names) == {
+        "read_file", "list_dir", "search", "glob", "write_file", "submit_result"
+    }
     assert not {"dispatch_task", "dispatch_fanout", "shell", "update_memory",
-                "request_memory_checkpoint", "complete_task", "block_task"} & set(names)
+                "request_memory_checkpoint", "complete_task", "block_task",
+                "edit"} & set(names)
     assert {tool.name for tool in manager_dispatch_tools(project(tmp_path), Approver())} == {
         "dispatch_task", "dispatch_fanout"
     }

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from keeper.tools.fs import ListDirTool, SearchTool, WriteFileTool
+from keeper.tools.fs import ListDirTool, ReadFileTool, SearchTool, WriteFileTool
 
 
 @pytest.fixture
@@ -215,3 +215,98 @@ def test_read_file_omits_line_longer_than_output_cap(root: Path) -> None:
     assert result.ok
     assert "longer than" in result.content
     assert "omitted" in result.content
+
+
+# ---------- 忽略规则 ----------
+
+
+def test_search_skips_dependency_and_build_dirs(root: Path) -> None:
+    (root / "node_modules").mkdir()
+    (root / "node_modules" / "lib.js").write_text("needle\n", encoding="utf-8")
+    (root / "dist").mkdir()
+    (root / "dist" / "out.js").write_text("needle\n", encoding="utf-8")
+    result = SearchTool(root).execute({"pattern": "needle"})
+    assert result.ok
+    assert "no matches" in result.content
+
+
+def test_search_respects_gitignore(root: Path) -> None:
+    (root / ".gitignore").write_text("generated/\n*.log\n", encoding="utf-8")
+    (root / "generated").mkdir()
+    (root / "generated" / "a.py").write_text("needle\n", encoding="utf-8")
+    (root / "debug.log").write_text("needle\n", encoding="utf-8")
+    result = SearchTool(root).execute({"pattern": "needle"})
+    assert result.ok
+    assert "no matches" in result.content
+
+
+def test_search_explicit_ignored_path_still_works(root: Path) -> None:
+    (root / "node_modules").mkdir()
+    (root / "node_modules" / "lib.js").write_text("needle\n", encoding="utf-8")
+    result = SearchTool(root).execute({"pattern": "needle", "path": "node_modules"})
+    assert result.ok
+    assert "node_modules/lib.js:1: needle" in result.content
+
+
+def test_list_dir_skips_default_ignored_dirs(root: Path) -> None:
+    (root / "node_modules").mkdir()
+    (root / "node_modules" / "lib.js").write_text("x\n", encoding="utf-8")
+    (root / "dist").mkdir()
+    (root / "dist" / "out.js").write_text("x\n", encoding="utf-8")
+    result = ListDirTool(root).execute({})
+    assert result.ok
+    assert "node_modules" not in result.content
+    assert "dist" not in result.content
+
+
+# ---------- read_file 大文件分段 ----------
+
+
+def test_read_file_large_file_segments(root: Path, monkeypatch) -> None:
+    from keeper.tools import fs
+
+    monkeypatch.setattr(fs, "STREAM_READ_THRESHOLD", 100)
+    (root / "big.log").write_text(
+        "\n".join(f"line {index}" for index in range(1, 301)), encoding="utf-8"
+    )
+    result = ReadFileTool(root).execute(
+        {"path": "big.log", "start_line": 250, "max_lines": 5}
+    )
+    assert result.ok, result.content
+    assert "250\tline 250" in result.content
+    assert "line 254" in result.content
+    assert "continue with start_line=255" in result.content
+
+
+def test_read_file_large_file_reaches_eof(root: Path, monkeypatch) -> None:
+    from keeper.tools import fs
+
+    monkeypatch.setattr(fs, "STREAM_READ_THRESHOLD", 4)
+    (root / "smallish.txt").write_text("a\nb\nc\n", encoding="utf-8")
+    result = ReadFileTool(root).execute(
+        {"path": "smallish.txt", "start_line": 2, "max_lines": 10}
+    )
+    assert result.ok, result.content
+    assert "2\tb" in result.content
+    assert "3\tc" in result.content
+    assert "end of file" in result.content
+
+
+def test_read_file_large_file_start_beyond_eof(root: Path, monkeypatch) -> None:
+    from keeper.tools import fs
+
+    monkeypatch.setattr(fs, "STREAM_READ_THRESHOLD", 3)
+    (root / "smallish.txt").write_text("a\nb\n", encoding="utf-8")
+    result = ReadFileTool(root).execute({"path": "smallish.txt", "start_line": 50})
+    assert result.ok
+    assert "beyond the end" in result.content
+
+
+# ---------- write_file 原子写 ----------
+
+
+def test_write_file_leaves_no_temp_files(root: Path) -> None:
+    result = WriteFileTool(root).execute({"path": "atomic.txt", "content": "x\n"})
+    assert result.ok, result.content
+    assert (root / "atomic.txt").read_text(encoding="utf-8") == "x\n"
+    assert [p.name for p in root.iterdir() if p.name.endswith(".tmp")] == []

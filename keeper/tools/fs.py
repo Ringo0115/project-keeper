@@ -8,15 +8,20 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, ClassVar, Iterable, Iterator
 
+from keeper.atomic_write import atomic_write_text
 from keeper.tools.base import Tool, ToolResult, error
+from keeper.tools.ignore import DEFAULT_IGNORED_DIRS, IgnoreRules, iter_files
 
 MAX_BYTES = 1_000_000
+# read_file 超过这个大小改用流式分段读，不再把整个文件载入内存；
+# MAX_BYTES 仍用于 search 的跳过判断和 edit 的整文件替换上限。
+STREAM_READ_THRESHOLD = 4 * 1024 * 1024
 DEFAULT_MAX_LINES = 200
 HARD_MAX_LINES = 1000
 # 单次 read_file 结果的字节上限（移植自 pi-agent 的 50KB 工具输出上限）。
 MAX_OUTPUT_BYTES = 50 * 1024
 
-IGNORED_DIRS = {".git", ".agent", "__pycache__"}
+IGNORED_DIRS = DEFAULT_IGNORED_DIRS
 PROTECTED_WRITE_DIRS = {".git", ".agent", "keeper"}
 
 DEFAULT_MAX_ENTRIES = 200
@@ -80,6 +85,25 @@ def relative_path(root: Path, path: Path) -> str:
         return path.as_posix()
 
 
+def _relative_posix(root: Path, path: Path) -> str:
+    return os.path.relpath(path, root).replace(os.sep, "/")
+
+
+def ensure_writable(root: Path, path: Path, raw_path: str) -> str | None:
+    """受保护目录内的目标返回错误文本，否则 ``None``。
+
+    ``full-access`` / 额外可写根下的根外路径不受根内保护目录约束（与旧
+    ``write_file`` 的行为一致）。
+    """
+    try:
+        rel = path.relative_to(Path(root).resolve())
+    except ValueError:
+        return None
+    if rel.parts and rel.parts[0] in PROTECTED_WRITE_DIRS:
+        return f"refusing to write inside '{rel.parts[0]}': {raw_path}"
+    return None
+
+
 def _as_int(value: Any, default: int) -> int:
     try:
         return int(value)
@@ -115,6 +139,30 @@ def _cap_output_bytes(text: str, max_bytes: int, start: int) -> str:
         f"{kept}\n[truncated: {omitted} more bytes; "
         f"continue with start_line={next_start}]"
     )
+
+
+def _stream_window(
+    path: Path, start: int, max_lines: int
+) -> tuple[list[str], int, bool]:
+    """从 ``start`` 行起最多取 ``max_lines`` 行，不把整个文件读进内存。
+
+    返回 ``(chunk, 实际读到的行数, 后面是否还有行)``。触发 ``max_lines`` 时
+    读到的行数是 ``start + len(chunk)``；到 EOF 时是文件总行数。
+    """
+    chunk: list[str] = []
+    index = 0
+    has_more = False
+    with path.open("r", encoding="utf-8", errors="replace", newline="") as handle:
+        for raw_line in handle:
+            index += 1
+            if index < start:
+                continue
+            if len(chunk) < max_lines:
+                chunk.append(raw_line.rstrip("\r\n"))
+            else:
+                has_more = True
+                break
+    return chunk, index, has_more
 
 
 class ReadFileTool(Tool):
@@ -175,41 +223,67 @@ class ReadFileTool(Tool):
             size = path.stat().st_size
         except OSError as exc:
             return error(f"cannot stat '{raw_path}': {exc}")
-        if size > MAX_BYTES:
-            return error(
-                f"file too large ({size} bytes, limit {MAX_BYTES}): {raw_path}"
-            )
 
+        # 先读文件头部判断二进制，避免把超大二进制整个载入内存。
         try:
-            text = path.read_text(encoding="utf-8", errors="replace")
+            with path.open("rb") as handle:
+                head = handle.read(4096)
         except OSError as exc:
             return error(f"cannot read '{raw_path}': {exc}")
-        if "\x00" in text[:4096]:
+        if b"\x00" in head:
             return error(f"'{raw_path}' looks like a binary file")
 
-        lines = text.splitlines()
-        total = len(lines)
-        if total == 0:
-            return ToolResult(ok=True, content=f"{relative_path(self.root, path)} is empty")
+        label = relative_path(self.root, path)
+        if size == 0:
+            return ToolResult(ok=True, content=f"{label} is empty")
 
         start = max(1, _as_int(args.get("start_line"), 1))
         max_lines = min(
             HARD_MAX_LINES,
             max(1, _as_int(args.get("max_lines"), DEFAULT_MAX_LINES)),
         )
-        start = min(start, total)
-        end = min(total, start + max_lines - 1)
 
-        chunk = lines[start - 1 : end]
+        if size <= STREAM_READ_THRESHOLD:
+            try:
+                text = path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                return error(f"cannot read '{raw_path}': {exc}")
+            lines = text.splitlines()
+            total = len(lines)
+            if total == 0:
+                return ToolResult(ok=True, content=f"{label} is empty")
+            start = min(start, total)
+            end = min(total, start + max_lines - 1)
+            chunk = lines[start - 1 : end]
+            header = f"{label} (lines {start}-{end} of {total})"
+            if end < total:
+                header += (
+                    f"\n[truncated: {total - end} more lines; "
+                    f"continue with start_line={end + 1}]"
+                )
+        else:
+            chunk, total_seen, has_more = _stream_window(path, start, max_lines)
+            if not chunk:
+                return ToolResult(
+                    ok=True,
+                    content=(
+                        f"{label} has {total_seen} line(s); "
+                        f"start_line={start} is beyond the end"
+                    ),
+                )
+            end = start + len(chunk) - 1
+            if has_more:
+                header = (
+                    f"{label} (lines {start}-{end})\n"
+                    f"[truncated: more lines; "
+                    f"continue with start_line={end + 1}]"
+                )
+            else:
+                header = f"{label} (lines {start}-{end}, end of file)"
+
         numbered = "\n".join(
             f"{start + offset:>5}\t{line}" for offset, line in enumerate(chunk)
         )
-        header = f"{relative_path(self.root, path)} (lines {start}-{end} of {total})"
-        if end < total:
-            header += (
-                f"\n[truncated: {total - end} more lines; "
-                f"continue with start_line={end + 1}]"
-            )
         content = _cap_output_bytes(
             f"{header}\n{numbered}", MAX_OUTPUT_BYTES, start
         )
@@ -220,7 +294,7 @@ class ListDirTool(Tool):
     name: ClassVar[str] = "list_dir"
     description: ClassVar[str] = (
         "列出项目里一个目录的直接内容（不递归）。目录以 / 结尾；"
-        f"自动跳过 {', '.join(sorted(IGNORED_DIRS))}。"
+        "自动跳过依赖目录、构建产物和 .gitignore 命中的条目。"
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -269,10 +343,13 @@ class ListDirTool(Tool):
             return error(f"'{raw_path}' is a file, not a directory")
 
         try:
+            rules = IgnoreRules.load(self.root)
             entries = [
                 entry
                 for entry in path.iterdir()
-                if entry.name not in IGNORED_DIRS
+                if not rules.ignored(
+                    _relative_posix(self.root, entry), is_dir=entry.is_dir()
+                )
             ]
         except OSError as exc:
             return error(f"cannot list '{raw_path}': {exc}")
@@ -342,19 +419,15 @@ class WriteFileTool(Tool):
         except ValueError as exc:
             return error(str(exc))
 
-        try:
-            rel = path.relative_to(self.root)
-        except ValueError:
-            rel = None  # full-access：根外路径不受根内保护目录约束
-        if rel is not None and rel.parts and rel.parts[0] in PROTECTED_WRITE_DIRS:
-            return error(f"refusing to write inside '{rel.parts[0]}': {raw_path}")
+        protected = ensure_writable(self.root, path, raw_path)
+        if protected:
+            return error(protected)
         if path.exists() and path.is_dir():
             return error(f"'{raw_path}' is a directory, not a file")
 
         existed = path.exists()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding="utf-8", newline="\n")
+            atomic_write_text(str(path), content, newline="\n")
         except OSError as exc:
             return error(f"cannot write '{raw_path}': {exc}")
 
@@ -371,8 +444,7 @@ class SearchTool(Tool):
     name: ClassVar[str] = "search"
     description: ClassVar[str] = (
         "在项目里做纯文本搜索（区分大小写的子串匹配），返回 file:line: 匹配行。"
-        "自动跳过二进制文件、超大文件和 "
-        f"{', '.join(sorted(IGNORED_DIRS))} 目录。"
+        "自动跳过二进制文件、超大文件、依赖/构建目录和 .gitignore 命中的文件。"
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -429,8 +501,9 @@ class SearchTool(Tool):
         )
         results: list[str] = []
         truncated = False
+        rules = IgnoreRules.load(self.root)
 
-        for file_path in self._iter_files(target):
+        for file_path in iter_files(self.root, target, rules):
             if len(results) >= max_results:
                 truncated = True
                 break
@@ -456,17 +529,6 @@ class SearchTool(Tool):
         return ToolResult(ok=True, content=header + "\n" + "\n".join(results))
 
     # ---------- 内部 ----------
-
-    def _iter_files(self, target: Path) -> Iterator[Path]:
-        if target.is_file():
-            yield target
-            return
-        for dirpath, dirnames, filenames in os.walk(target):
-            dirnames[:] = sorted(
-                name for name in dirnames if name not in IGNORED_DIRS
-            )
-            for filename in sorted(filenames):
-                yield Path(dirpath) / filename
 
     def _search_file(self, path: Path, pattern: str) -> Iterator[str]:
         try:
