@@ -33,6 +33,7 @@ from keeper.web.cards import register_card_routes
 from keeper.web.context import project_context_payload
 from keeper.web.files import register_file_routes
 from keeper.web.history import read_left_off, read_messages
+from keeper.web.live_models import augment_sub_agents
 from keeper.web.platform import register_platform_routes
 from keeper.web.queue import queue_item, queue_snapshot
 from keeper.web.provider_routes import register_provider_routes
@@ -351,7 +352,11 @@ def create_app() -> FastAPI:
     async def settings_sub_agents(check: int = 0):
         # 前端打开设置页时带 check=1：那是「现在重新看一眼」的信号；
         # 其余读取走 60 秒缓存。
-        return await asyncio.to_thread(sub_agents_payload, refresh=bool(check))
+        entries = await asyncio.to_thread(
+            sub_agents_payload, refresh=bool(check))
+        # 实时模型列表：150ms 内拿到的直接合并，冷探测在后台完成后通过
+        # `sub_agents.updated` 通知页面重取；失败保留静态 schema。
+        return await augment_sub_agents(entries, ws_manager)
 
     @app.post("/api/v2/settings/sub-agents/focus-check")
     async def settings_focus_check():

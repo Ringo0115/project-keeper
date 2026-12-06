@@ -90,6 +90,34 @@ def _probe_env(path_prepend: list[str]) -> dict[str, str]:
     return env
 
 
+def launch_env(slug: str, store: SubAgentConfigStore | None = None) -> dict[str, str]:
+    """The environment a probe/worker for ``slug`` starts with.
+
+    Same precedence as dispatch: the locate override's ``path_prepend`` goes
+    to the front of PATH, and its env names fill only variables the current
+    environment does not already define (empty values are ignored). Probes
+    must use the same environment as a real dispatch, or a version manager
+    the user configured would work for workers but not for the model list.
+    """
+    store = store or _store()
+    override = store.get_override(slug)
+    path_prepend = list(override["path_prepend"]) if override else []
+    env = _probe_env(path_prepend)
+    if override:
+        for name, value in (override.get("env") or {}).items():
+            if value and name not in env:
+                env[name] = value
+    return env
+
+
+def detected_binary(slug: str) -> str | None:
+    """The executable the last detection sweep found for ``slug``, or None."""
+    if not is_cli_slug(slug):
+        return None
+    detection = detect_all().get(slug)
+    return detection.binary_path if detection is not None else None
+
+
 def run_version(
     binary: str, path_prepend: list[str] | None = None
 ) -> tuple[str | None, str | None]:
@@ -268,10 +296,12 @@ __all__ = [
     "Detection",
     "detect_all",
     "detect_one",
+    "detected_binary",
     "display_name",
     "install_command",
     "invalidate",
     "is_cli_slug",
+    "launch_env",
     "locate_prompt",
     "run_version",
     "save_locate_answer",

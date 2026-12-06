@@ -16,18 +16,24 @@ import asyncio
 from fastapi import FastAPI, HTTPException, Request
 
 from keeper.locate_answer import LocateAnswerError
+from keeper.model_probes import (
+    clear_model_caches,
+    get_claude_models_cached,
+    get_codex_models_cached,
+)
 from keeper.projects import keeper_home
 from keeper.sub_agent_config import (
-    SCHEMA,
     SubAgentConfigError,
     SubAgentConfigStore,
     resolve_params,
 )
 from keeper.web.sub_agent_setup import (
     detect_all,
+    detected_binary,
     display_name,
     install_command,
     is_cli_slug,
+    launch_env,
     locate_prompt,
     save_locate_answer,
     test_locate,
@@ -40,18 +46,13 @@ def _store() -> SubAgentConfigStore:
     return SubAgentConfigStore(str(keeper_home() / "sub_agent_config.json"))
 
 
-def _param_schema(slug: str) -> dict[str, dict]:
-    """把 ``SCHEMA`` 转成前端 ``ParamSchemaEntry`` 的形状。"""
-    return {
-        name: {
-            "default": schema.default,
-            "allowed": (
-                list(schema.allowed) if schema.allowed is not None else None
-            ),
-            "labels": None,
-        }
-        for name, schema in SCHEMA.get(slug, {}).items()
-    }
+def _param_schema(store: SubAgentConfigStore, slug: str) -> dict[str, dict]:
+    """把 ``SCHEMA`` 转成前端 ``ParamSchemaEntry`` 的形状。
+
+    ``schema_for`` 已经给 claude-code 的静态模型兜底表带上显示名；实时探测
+    会在这之上覆盖 ``allowed`` / ``labels``。
+    """
+    return store.schema_for(slug)
 
 
 def sub_agents_payload(*, refresh: bool = False) -> list[dict]:
@@ -110,10 +111,27 @@ def sub_agents_payload(*, refresh: bool = False) -> list[dict]:
                     "platforms": [],
                 },
                 "config": resolve_params(spec.slug, store),
-                "param_schema": _param_schema(spec.slug),
+                "param_schema": _param_schema(store, spec.slug),
             }
         )
     return payload
+
+
+# 前端 PUT body 用 snake_case；SCHEMA 的参数名是 kebab-case。
+_PARAM_ALIASES = {
+    "model": "model",
+    "effort": "effort",
+    "permission_mode": "permission-mode",
+    "permission-mode": "permission-mode",
+    "approval_mode": "approval-mode",
+    "approval-mode": "approval-mode",
+}
+
+
+def _normalized_params(body: dict) -> dict:
+    if not isinstance(body, dict):
+        raise SubAgentConfigError("params must be an object")
+    return {_PARAM_ALIASES.get(str(k), str(k)): v for k, v in body.items()}
 
 
 def register_worker_settings(app: FastAPI) -> None:
@@ -122,6 +140,7 @@ def register_worker_settings(app: FastAPI) -> None:
     # 不注册 GET /api/v2/settings/sub-agents：app.py 已有该路由。
     @app.post("/api/v2/settings/sub-agents/refresh")
     async def refresh_sub_agents():
+        clear_model_caches()
         return await asyncio.to_thread(sub_agents_payload, refresh=True)
 
     def _require_cli(slug: str) -> None:
@@ -150,7 +169,36 @@ def register_worker_settings(app: FastAPI) -> None:
     async def save_sub_agent_config(slug: str, request: Request):
         body = await request.json()
         try:
-            _store().set(slug, body)
+            params = _normalized_params(body)
+        except SubAgentConfigError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        store = _store()
+        extra_allowed = None
+        model = str(params.get("model") or "").strip()
+        if model:
+            binary = await asyncio.to_thread(detected_binary, slug)
+            if binary:
+                env = await asyncio.to_thread(launch_env, slug)
+                if slug == "codex":
+                    # Codex gates model ids per account+client: a free-text
+                    # value the gate rejects saves fine and then 400s on
+                    # every dispatch. Fail at save time with the valid ids.
+                    live = await get_codex_models_cached(binary, env=env)
+                    if live is not None and model not in live:
+                        raise HTTPException(status_code=400, detail=(
+                            f"invalid value for codex.model: '{model}'. "
+                            f"This account's codex CLI accepts: {live}"))
+                elif slug == "claude-code":
+                    # The account's live list widens the static whitelist, so
+                    # a new generation saves before keeper learns its ids.
+                    live = await get_claude_models_cached(binary, env=env)
+                    if live:
+                        extra_allowed = {
+                            "model": [m["value"] for m in live],
+                        }
+        try:
+            store.set(slug, params, extra_allowed=extra_allowed)
         except SubAgentConfigError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"status": "saved"}
