@@ -234,10 +234,6 @@ function paramOptionLabel(
   return value;
 }
 
-// Sub-agents that ALSO accept an API key via stdin. They keep the interactive
-// login too: for codex that is the ChatGPT sign-in most people use.
-const API_KEY_LOGIN_SLUGS = new Set<string>(['codex']);
-
 // The credential key that can be copied from the global LLM provider settings
 // server-side. Keyed on the credential, not on a slug: any agent declaring it
 // gets the checkbox, and the daemon 409s if the provider isn't DeepSeek.
@@ -579,8 +575,6 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [loginBusy, setLoginBusy] = useState(false);
   const [logoutBusy, setLogoutBusy] = useState(false);
-  const [apiKeyDraft, setApiKeyDraft] = useState('');
-  const [showApiKeyForm, setShowApiKeyForm] = useState(false);
   // Install: `installing` starts from the entry so a page refresh mid-install
   // resumes the progress display without waiting for the next WS line.
   const [installing, setInstalling] = useState(entry.install?.state === 'installing');
@@ -615,21 +609,18 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
   const issue = notReadyOf(entry.not_ready);
   const authExpired = entry.auth_expired === true && entry.credentials_configured;
   const supportsUpdate = entry.supports_update !== false;
-  const isApiKeyFlow = API_KEY_LOGIN_SLUGS.has(entry.slug);
   // Hide the Login button when the daemon reports the agent has no interactive
-  // login flow (API-key-only agents). Treat undefined as "supported" so older
-  // daemon payloads keep the previous behavior. The API-key flow has its own
-  // "Set API Key" button below, so it's never affected by this gate.
+  // login flow. Treat undefined as "supported" so older daemon payloads keep
+  // the previous behavior.
   const supportsLogin = entry.supports_login !== false;
   const supportsLogout = entry.supports_logout !== false;
 
   const credentialFields = useMemo(() => credentialFieldsFor(entry), [entry]);
   // keeper holds the key itself for agents with no login flow and no CLI
   // credential store of their own. Driven by the entry's declared credentials,
-  // never by a slug list — the codex stdin path above is a different mechanism
-  // and keeps its own branch.
+  // never by a slug list.
   const usesManagedCredentials =
-    !supportsLogin && !isApiKeyFlow && credentialFields.length > 0;
+    !supportsLogin && credentialFields.length > 0;
   // Every key optional (dsh: it runs on whatever provider the user set up
   // in its own app): no "key needed / saved" pill — whether a task can be
   // served is the agent's call, and the host note says where to set it up.
@@ -885,25 +876,6 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
       setActionError(e instanceof Error ? e.message : String(e));
     } finally {
       setClearBusy(false);
-    }
-  };
-
-  const handleApiKeySubmit = async () => {
-    if (!apiKeyDraft.trim()) return;
-    setLoginBusy(true);
-    setActionError(null);
-    try {
-      await api(`/api/v2/settings/sub-agents/${encodeURIComponent(entry.slug)}/api-key`, {
-        method: 'POST',
-        body: JSON.stringify({ api_key: apiKeyDraft }),
-      });
-      setApiKeyDraft('');
-      setShowApiKeyForm(false);
-      await onChanged();
-    } catch (e) {
-      setActionError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setLoginBusy(false);
     }
   };
 
@@ -1171,15 +1143,6 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
             {loginBusy ? t('subAgentCard.startingLogin') : t('subAgentCard.login')}
           </button>
         )}
-        {!entry.credentials_configured && isApiKeyFlow && (
-          <button
-            onClick={() => setShowApiKeyForm(s => !s)}
-            disabled={!entry.installed}
-            className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 transition-all duration-150 disabled:opacity-50"
-          >
-            {t('subAgentCard.setApiKey')}
-          </button>
-        )}
         {/* Logout drives the agent's own CLI logout command; agents whose key
             keeper holds have a per-credential Remove instead. */}
         {entry.credentials_configured && !authExpired && supportsLogout && !usesManagedCredentials && !credentialState && (
@@ -1221,36 +1184,6 @@ function SubAgentCard({ entry, onChanged, onChangeLocation }: CardProps) {
             ? t('subAgentCard.loginUnverified')
             : t('subAgentCard.loginFailed')}
         </p>
-      )}
-
-      {showApiKeyForm && isApiKeyFlow && (
-        <div className="bg-sidebar/40 border border-border rounded p-3 mb-3 flex flex-col gap-2">
-          <label className="text-caption text-secondary">
-            {t('subAgentCard.apiKeyHint', { slug: entry.slug })}
-          </label>
-          <input
-            type="password"
-            value={apiKeyDraft}
-            onChange={e => setApiKeyDraft(e.target.value)}
-            placeholder={t('llm.apiKey.placeholder')}
-            className="w-full text-body font-mono bg-sidebar border border-border rounded px-2 py-1.5 text-primary focus:outline-none focus:border-accent"
-          />
-          <div className="flex gap-2">
-            <button
-              onClick={handleApiKeySubmit}
-              disabled={loginBusy || !apiKeyDraft.trim()}
-              className="text-caption bg-accent text-white rounded px-3 py-1.5 hover:bg-accent/90 disabled:opacity-50"
-            >
-              {loginBusy ? t('subAgentCard.sending') : t('subAgentCard.submit')}
-            </button>
-            <button
-              onClick={() => { setShowApiKeyForm(false); setApiKeyDraft(''); }}
-              className="text-caption text-secondary hover:text-primary"
-            >
-              {t('subAgentCard.cancel')}
-            </button>
-          </div>
-        </div>
       )}
 
       {usesManagedCredentials && (

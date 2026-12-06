@@ -1516,6 +1516,9 @@ describe('SubAgentSettings — managed credentials', () => {
 // way most people use Codex) was advertised by the daemon but no button ever
 // called it. Found on Windows v0.16.0: a signed-out codex could only be fixed
 // from a terminal.
+//
+// keeper does not serve the api-key route (it answers 501), so the card must
+// not offer a button that can never work. Codex signs in through its own CLI.
 describe('SubAgentSettings — Codex sign-in', () => {
   async function renderSignedOutCodex() {
     api.mockResolvedValue([
@@ -1531,10 +1534,10 @@ describe('SubAgentSettings — Codex sign-in', () => {
     await waitFor(() => expect(screen.getByText('Codex')).toBeInTheDocument());
   }
 
-  it('offers ChatGPT login alongside the API key', async () => {
+  it('offers ChatGPT login without the unsupported API-key path', async () => {
     await renderSignedOutCodex();
     expect(screen.getByRole('button', { name: 'Login' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Set API Key' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Set API Key' })).not.toBeInTheDocument();
   });
 
   it('links the sign-in page, not the local callback server', async () => {
@@ -1569,7 +1572,6 @@ describe('SubAgentSettings — Codex sign-in', () => {
     render(<SubAgentSettings />);
     await waitFor(() => expect(screen.getByText('Codex')).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Login' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Set API Key' })).not.toBeInTheDocument();
   });
 });
 
