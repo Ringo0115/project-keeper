@@ -35,6 +35,10 @@ SESSION_EVIDENCE_LIMIT = 3
 SESSION_EVIDENCE_CHARS = 1000
 SESSION_EVIDENCE_TOTAL_CHARS = 3000
 SESSION_READ_MAX_BYTES = 1_000_000
+# 会话列表显示名的长度上限，与前端 provisionalSessionName / Orbital 的
+# `_NAME_MAX_LEN` 一致。前端按首条用户消息归类机器来源前缀，所以这里保留
+# 原文（只压空白），不做其它清洗。
+SESSION_TITLE_MAX_CHARS = 50
 # meta.created_at 是外部 JSONL 里的不可信字段：只接受 ISO 风格字符，
 # 并限制长度；换行 / 伪造段落一律丢弃。
 TIMESTAMP_RE = re.compile(r"[0-9T:+\-.Z ]+")
@@ -456,6 +460,49 @@ def _safe_session_path(root: Path, session_id: str) -> Path:
     if resolved.parent != sessions_dir:
         raise ValueError("session files are flat; no subdirectories")
     return resolved
+
+
+def session_title(path: Path) -> str | None:
+    """会话的第一条 user 文本，压成一行并按 ``SESSION_TITLE_MAX_CHARS`` 截断。
+
+    会话列表用它作为自动派生的显示名；保留原文（包括机器来源前缀），
+    只压空白，前端据此区分 queue / schedule / attachment 等来源。
+    没有 user 文本、文件读不了或不是 UTF-8 时返回 None。
+    """
+    try:
+        with Path(path).open("r", encoding="utf-8", newline="") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    # 进程被杀时可能留下半行，跳过。
+                    continue
+                if not isinstance(record, dict) or record.get("type") != "message":
+                    continue
+                message = record.get("message")
+                if not isinstance(message, dict) or message.get("role") != "user":
+                    continue
+                content = message.get("content")
+                if not isinstance(content, str):
+                    continue
+                text = " ".join(content.split())
+                if not text:
+                    return None
+                if len(text) <= SESSION_TITLE_MAX_CHARS:
+                    return text
+                # 与前端 provisionalSessionName 一致：超长时在词边界回退，
+                # 再补省略号；没有空格（例如中文）就按字符数截断。
+                head = text[:SESSION_TITLE_MAX_CHARS]
+                cut = head.rfind(" ")
+                if cut > 0:
+                    head = head[:cut]
+                return head.rstrip() + "…"
+    except (OSError, UnicodeDecodeError):
+        return None
+    return None
 
 
 def list_sessions(root: Path) -> list[SessionInfo]:

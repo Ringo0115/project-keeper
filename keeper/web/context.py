@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -28,7 +27,7 @@ from keeper.memory import (
     read_memory_text,
 )
 from keeper.projects import Project
-from keeper.session import SESSIONS_DIR
+from keeper.session import SESSIONS_DIR, session_title
 
 # 前端只认 goals/state/decisions/lessons 四个键。keeper 没有 goals 文件，
 # 其余三项映射到项目 keeper/ 下的真实文件。
@@ -39,9 +38,6 @@ _MEMORY_FILES: tuple[tuple[str, str, str | None], ...] = (
     ("decisions", FILE_NAMES["decisions"], "decisions"),
     ("lessons", FILE_NAMES["lessons"], "lessons"),
 )
-
-_TITLE_MAX_CHARS = 60
-
 
 def _read_memory(root: Path, name: str) -> str | None:
     """读取记忆文件；读失败一律当作不存在。"""
@@ -114,34 +110,6 @@ def _memory_file(
     }
 
 
-def _session_title(path: Path) -> str | None:
-    """会话文件里第一条 user 字符串内容，压成一行截 60 字。"""
-    try:
-        with path.open("r", encoding="utf-8", newline="") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    record = json.loads(line)
-                except json.JSONDecodeError:
-                    # 进程被杀时可能留下半行，跳过。
-                    continue
-                if not isinstance(record, dict) or record.get("type") != "message":
-                    continue
-                message = record.get("message")
-                if not isinstance(message, dict) or message.get("role") != "user":
-                    continue
-                content = message.get("content")
-                if not isinstance(content, str):
-                    continue
-                title = " ".join(content.split())
-                return title[:_TITLE_MAX_CHARS] or None
-    except (OSError, UnicodeDecodeError):
-        return None
-    return None
-
-
 def _sessions(root: Path) -> list[dict[str, Any]]:
     sessions_dir = Path(root).resolve() / SESSIONS_DIR
     try:
@@ -161,7 +129,7 @@ def _sessions(root: Path) -> list[dict[str, Any]]:
         {
             "id": path.stem,
             "agent": "keeper",
-            "title": _session_title(path),
+            "title": session_title(path),
             "at": datetime.fromtimestamp(mtime).isoformat(timespec="seconds"),
             "tokens": None,
             "artifacts": 0,

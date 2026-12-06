@@ -196,6 +196,10 @@ def _build_registry(
     mode = permission_mode or DEFAULT_PERMISSION_MODE
     allow_outside = allows_outside_workspace(mode)
     extra_roots = extra_writable_roots(mode)
+    # Per-project MCP connectors: cached tool metadata only (no network here);
+    # the call itself opens a session when the model invokes the tool.
+    from keeper.mcp_connectors import tools_for_root
+
     return Registry(
         [
             ReadFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
@@ -207,6 +211,7 @@ def _build_registry(
             UpdateMemoryTool(root),
             RequestCheckpointTool(root),
             ShellTool(root),
+            *tools_for_root(root),
         ]
     )
 
@@ -247,6 +252,8 @@ def _manager_main(argv: list[str]) -> int:
     )
     allow_outside = allows_outside_workspace(config.permission_mode)
     extra_roots = extra_writable_roots(config.permission_mode)
+    from keeper.mcp_connectors import tools_for_root as _mcp_tools
+
     tools = [ReadFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              ListDirTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
@@ -254,6 +261,7 @@ def _manager_main(argv: list[str]) -> int:
              GlobTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              EditTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              UpdateMemoryTool(root), RequestCheckpointTool(root), ShellTool(root),
+             *_mcp_tools(root),
              *manager_dispatch_tools(
                  project,
                  SyncApproverAdapter(approver),

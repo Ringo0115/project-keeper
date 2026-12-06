@@ -26,10 +26,11 @@ from keeper.projects import (
     register_project,
     set_project,
 )
-from keeper.session import SESSIONS_DIR
+from keeper.session import SESSIONS_DIR, session_title
 from keeper.session_stats import empty_view
 from keeper.tasks import TaskLockError, TaskStore, TaskStoreError
 from keeper.web.cards import register_card_routes
+from keeper.web.connector_routes import register_connector_routes
 from keeper.web.context import project_context_payload
 from keeper.web.files import register_file_routes
 from keeper.web.history import read_left_off, read_messages
@@ -72,6 +73,7 @@ def _project_payload(project) -> dict:
         "autonomy": "hands_off",
         "agent_name": project.name,
         "is_scratch": project.is_scratch,
+        "enabled_connectors": list(project.enabled_connectors),
     }
 
 
@@ -186,6 +188,16 @@ def create_app() -> FastAPI:
         default_worker = body.get("default_worker")
         card_present = "card_id" in body
         card_id = body.get("card_id")
+        connectors_present = "enabled_connectors" in body
+        enabled_connectors = body.get("enabled_connectors")
+        if connectors_present and (
+            not isinstance(enabled_connectors, list)
+            or any(not isinstance(item, str) or not item for item in enabled_connectors)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="enabled_connectors must be a list of connector ids",
+            )
         if card_present:
             if card_id is not None and not isinstance(card_id, str):
                 raise HTTPException(
@@ -208,6 +220,7 @@ def create_app() -> FastAPI:
             or workers is not None
             or default_worker is not None
             or card_present
+            or connectors_present
         ):
             try:
                 updated = set_project(
@@ -216,10 +229,14 @@ def create_app() -> FastAPI:
                     workers=tuple(workers) if isinstance(workers, list) else None,
                     default_worker=default_worker,
                     card_id=card_id if card_present else UNSET,
+                    enabled_connectors=(
+                        tuple(enabled_connectors) if connectors_present else None
+                    ),
                 )
             except RegistryError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             runtimes.reload_llm()
+            runtimes.rebuild_registries()
             queue_runners.reload_configs()
             return _project_payload(updated)
         return _project_payload(_project(project_id))
@@ -522,7 +539,7 @@ def create_app() -> FastAPI:
                     "last_activity_at": datetime.fromtimestamp(
                         path.stat().st_mtime
                     ).isoformat(timespec="seconds"),
-                    "name": None,
+                    "name": session_title(path),
                     "pinned": False,
                     "origin": "chat",
                 })
@@ -734,6 +751,8 @@ def create_app() -> FastAPI:
     # Real Settings → Skills routes. Their empty/501 stubs were removed from
     # web/stubs_misc.py; from-project alone still answers 501 there.
     register_skills_routes(app)
+    # Real Settings → Connectors routes (custom MCP servers over HTTP).
+    register_connector_routes(app, runtimes)
     # Phone access through Tailscale (status + one-click `tailscale serve`).
     register_remote_access(app)
     register_project_stubs(app)

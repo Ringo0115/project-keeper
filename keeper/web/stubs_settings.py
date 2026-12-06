@@ -82,48 +82,15 @@ async def settings_sub_agent_login_job_input(slug: str, jid: str):
 # ---------------------------------------------------------------------------
 # §5 connectors
 # ---------------------------------------------------------------------------
-
-@router.get("/api/v2/connectors")
-async def connectors_list():
-    # ConnectorListResponse (types.ts:505)
-    return {"connectors": []}
-
-
-@router.get("/api/v2/connectors/agents")
-async def connectors_agents():
-    # ConnectorAgentsResponse (types.ts:478)
-    return {"agents": []}
-
+# The real routes live in web/connector_routes.py (Settings → Connectors).
+# ``GET /api/v2/connectors/agent-held`` stays here: discovering the MCP servers
+# a CLI agent holds itself needs that agent's own report, which keeper does not
+# collect yet.
 
 @router.get("/api/v2/connectors/agent-held")
 async def connectors_agent_held():
     # AgentHeldConnectorsResponse (types.ts:500)
     return {"agents": []}
-
-
-@router.post("/api/v2/connectors/custom")
-async def connectors_custom_create():
-    return _unsupported()
-
-
-@router.delete("/api/v2/connectors/custom/{cid}")
-async def connectors_custom_delete(cid: str):
-    return _unsupported()
-
-
-@router.post("/api/v2/connectors/{cid}/connect")
-async def connectors_connect(cid: str):
-    return _unsupported()
-
-
-@router.post("/api/v2/connectors/{cid}/disconnect")
-async def connectors_disconnect(cid: str):
-    return _unsupported()
-
-
-@router.put("/api/v2/connectors/{cid}/access")
-async def connectors_access(cid: str):
-    return _unsupported()
 
 
 # ---------------------------------------------------------------------------

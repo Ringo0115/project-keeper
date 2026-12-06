@@ -117,6 +117,18 @@ def review(
             summary=summary,
         )
 
+    if danger == "external":
+        # 外部工具（MCP 连接器）的写入边界在远端，keeper 无法用 ``path``
+        # 判断它会不会碰工作区；因此工作区写模式下每次弹审批，完全访问
+        # 模式放行，只读模式已在上面拒绝。
+        if mode is PermissionMode.FULL_ACCESS:
+            return Review(decision=Decision.ALLOW, summary=summary)
+        return Review(
+            decision=Decision.ASK,
+            reason="external MCP tool; approving runs this call once",
+            summary=summary,
+        )
+
     if tool_name == "update_memory":
         # 预览与执行共用同一份纯规划；非法参数直接拒绝，不弹审批。
         try:

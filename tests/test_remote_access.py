@@ -163,6 +163,29 @@ def test_enable_without_tailscale_is_a_bad_request(monkeypatch):
     assert response.json()["detail"] == "Tailscale is not installed"
 
 
+def test_enable_turns_a_hung_serve_into_an_activation_url(monkeypatch):
+    _patch_exe(monkeypatch)
+
+    def fake_run(exe, args, timeout=remote_access.PROBE_TIMEOUT_SECONDS):
+        raise subprocess.TimeoutExpired(
+            cmd=[exe, *args],
+            timeout=timeout,
+            output=(
+                "Serve is not enabled on your tailnet.\nTo enable, visit:\n\n"
+                "         https://login.tailscale.com/f/serve?node=abc123\n"
+            ),
+        )
+
+    monkeypatch.setattr(remote_access, "_run", fake_run)
+
+    response = _client().post("/api/v2/network/remote-access/serve")
+
+    assert response.status_code == 400
+    assert "https://login.tailscale.com/f/serve?node=abc123" in (
+        response.json()["detail"]
+    )
+
+
 def test_enable_surfaces_cli_failure(monkeypatch):
     _patch_exe(monkeypatch)
 

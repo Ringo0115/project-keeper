@@ -54,6 +54,10 @@ class Project:
     # with no project. It keeps its own workspace but no project memory is
     # injected (see keeper/web/scratch.py).
     is_scratch: bool = False
+    # MCP connectors enabled for this project (global Settings → Connectors is
+    # where they are added/connected; this list is the per-project trust
+    # boundary, saved by the project settings form).
+    enabled_connectors: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -65,6 +69,7 @@ class Project:
             "instructions": self.instructions,
             "card_id": self.card_id,
             "is_scratch": self.is_scratch,
+            "enabled_connectors": list(self.enabled_connectors),
         }
 
     @classmethod
@@ -100,6 +105,12 @@ class Project:
         is_scratch = data.get("is_scratch", False)
         if not isinstance(is_scratch, bool):
             raise RegistryError(f"{where} 的 is_scratch 类型错误")
+        raw_connectors = data.get("enabled_connectors", [])
+        if not isinstance(raw_connectors, list) or any(
+            not isinstance(item, str) or not item for item in raw_connectors
+        ):
+            raise RegistryError(f"{where} 的 enabled_connectors 类型错误")
+        enabled_connectors = tuple(dict.fromkeys(raw_connectors))
         return cls(
             id=project_id,
             name=data["name"],
@@ -109,6 +120,7 @@ class Project:
             instructions=instructions,
             card_id=card_id or None,
             is_scratch=is_scratch,
+            enabled_connectors=enabled_connectors,
         )
 
 
@@ -266,6 +278,7 @@ def set_project(
     workers: tuple[str, ...] | None = None,
     default_worker: str | None = None,
     card_id: str | None | object = UNSET,
+    enabled_connectors: tuple[str, ...] | None = None,
 ) -> Project:
     """修改已注册项目的部署指令或名册；``None`` 表示该字段保持原值。
 
@@ -274,7 +287,7 @@ def set_project(
     （api/routes/agents_v2.py:864-866、1065-1067）。
 
     ``card_id`` 用 ``UNSET`` 表示保持原值：项目设置页显式传 ``null`` 时
-    改回跟随全局默认卡片。
+    改回跟随全局默认卡片。``enabled_connectors`` 传空元组表示清空。
     """
     registry = load_registry()
     project = registry.projects.get(project_id)
@@ -289,6 +302,12 @@ def set_project(
         default_worker if default_worker is not None else project.default_worker,
     )
     updated_card_id = project.card_id if card_id is UNSET else card_id
+    if enabled_connectors is None:
+        updated_connectors = project.enabled_connectors
+    else:
+        updated_connectors = tuple(dict.fromkeys(
+            cid.strip() for cid in enabled_connectors if isinstance(cid, str) and cid.strip()
+        ))
     updated = Project(
         id=project.id,
         name=project.name,
@@ -298,6 +317,7 @@ def set_project(
         instructions=updated_instructions,
         card_id=updated_card_id,
         is_scratch=project.is_scratch,
+        enabled_connectors=updated_connectors,
     )
     registry.projects[project_id] = updated
     save_registry(registry)

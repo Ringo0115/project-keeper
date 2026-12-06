@@ -25,7 +25,7 @@ class Tool(ABC):
     name: ClassVar[str]
     description: ClassVar[str]
     parameters: ClassVar[dict[str, Any]]
-    danger: ClassVar[str] = "read"  # read | write | exec | delete，M1 审批用
+    danger: ClassVar[str] = "read"  # read | write | exec | delete | external，M1 审批用
 
     @abstractmethod
     def execute(self, args: dict[str, Any]) -> ToolResult:

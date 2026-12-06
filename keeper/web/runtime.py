@@ -164,6 +164,15 @@ class SessionRuntime:
         self.registry = _build_registry(self.root, resolved)
         self.loop.registry = self.registry
 
+    def rebuild_registry(self) -> None:
+        """Rebuild tools after a connector change (connect / remove / enable).
+
+        Same seam as ``apply_permission_mode``: the registry is read at the
+        next tool call, so an in-flight call keeps its old tool object.
+        """
+        self.registry = _build_registry(self.root, self.permission_mode)
+        self.loop.registry = self.registry
+
     # ---------- model switching ----------
 
     def mark_stale(self) -> None:
@@ -440,3 +449,8 @@ class RuntimeRegistry:
         """Apply a settings change to every open project runtime."""
         for runtime in self._runtimes.values():
             runtime.apply_permission_mode(mode)
+
+    def rebuild_registries(self) -> None:
+        """Re-read per-project connector enablement for every open runtime."""
+        for runtime in self._runtimes.values():
+            runtime.rebuild_registry()

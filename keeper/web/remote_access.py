@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -30,7 +31,11 @@ from keeper.web.net_guard import require_local
 
 DEFAULT_PORT = 8123
 PROBE_TIMEOUT_SECONDS = 8.0
-ACTION_TIMEOUT_SECONDS = 30.0
+# ``tailscale serve`` exits quickly once Serve is enabled for the tailnet. When
+# it is not, the CLI prints an activation URL and then waits — cap the wait.
+ACTION_TIMEOUT_SECONDS = 15.0
+
+_SERVE_URL_RE = re.compile(r"https://login\.tailscale\.com/\S*serve\S*")
 
 router = APIRouter()
 
@@ -185,6 +190,23 @@ async def enable_remote_access(request: Request):
         result = await asyncio.to_thread(
             _run, exe, ["serve", "--bg", str(port)], ACTION_TIMEOUT_SECONDS
         )
+    except subprocess.TimeoutExpired as exc:
+        output = " ".join(
+            part for part in (exc.stdout, exc.stderr) if isinstance(part, str)
+        )
+        match = _SERVE_URL_RE.search(output)
+        if match:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Tailscale Serve is not enabled for your tailnet. Enable it at "
+                    f"{match.group(0)} and try again."
+                ),
+            ) from exc
+        raise HTTPException(
+            status_code=400,
+            detail="tailscale serve timed out",
+        ) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 

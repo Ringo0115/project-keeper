@@ -884,7 +884,7 @@ export const STRINGS = {
   "pairPhone.remote.enableStep": { en: "Click Enable remote access below", zh: "点下面的「启用远程访问」" },
   "pairPhone.remote.enabling": { en: "Enabling...", zh: "启用中…" },
   "pairPhone.remote.header": { en: "Remote access", zh: "远程使用" },
-  "pairPhone.remote.httpsHint": { en: "If enabling fails with HTTPS disabled, turn on HTTPS Certificates in the Tailscale admin console under DNS.", zh: "若启用失败并提示 HTTPS 未启用，请在 Tailscale 管理后台的 DNS 页面开启 HTTPS Certificates。" },
+  "pairPhone.remote.httpsHint": { en: "If enabling fails with \"Serve is not enabled\", open the activation link in the error. If it mentions HTTPS, turn on HTTPS Certificates in the Tailscale admin console under DNS.", zh: "若启用失败并提示「Serve is not enabled」，打开错误里的激活链接；若提示 HTTPS 未启用，请在 Tailscale 管理后台的 DNS 页面开启 HTTPS Certificates。" },
   "pairPhone.remote.installComputer": { en: "Install Tailscale on this computer and sign in", zh: "在电脑上安装 Tailscale 并登录" },
   "pairPhone.remote.installPhone": { en: "Install Tailscale on your phone and sign in to the same account", zh: "在手机上安装 Tailscale，登录同一个账号" },
   "pairPhone.remote.needsLoginBody": { en: "Open Tailscale on this computer and sign in, then check again.", zh: "在电脑上打开 Tailscale 并登录，然后再点重新检测。" },

@@ -17,6 +17,7 @@ dependencies = [
     "openai>=2.31",
     "anthropic>=0.39",
     "google-genai>=3.7",
+    "mcp>=2.3,<3",
     "fastapi",
     "uvicorn",
     "pyyaml>=6",
