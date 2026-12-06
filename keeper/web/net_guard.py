@@ -4,10 +4,9 @@
 
 """Loopback-only guard for keeper's write endpoints.
 
-The daemon binds ``0.0.0.0`` so a phone on the same LAN can reach the SPA,
-and keeper has no pairing/auth layer yet. Read endpoints are already exposed
-by that choice; the routes that write to the user's disk (file saves, folder
-creation) are kept to the desktop machine until pairing exists.
+The daemon binds ``127.0.0.1``. Remote phones arrive through Tailscale
+(``tailscale serve`` proxies to loopback), so their requests look local and
+keep full write access; nothing on the LAN can reach the port directly.
 """
 
 from fastapi import HTTPException, Request

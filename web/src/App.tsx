@@ -117,6 +117,17 @@ export default function App() {
     prevRouteNameRef.current = route.name;
     if (route.name === 'project' && prev !== 'project') setProjectListPinned(false);
   }, [route.name]);
+  // There is no separate Workbench page any more: the home route is the
+  // Quick Tasks project. Anything that still lands on 'list' (first load,
+  // deleting a project, cancel) is redirected as soon as the project exists.
+  // Must stay above the setup/loading early returns: it is a hook.
+  const scratchProjectId = projects.find((p) => p.is_scratch)?.project_id;
+  useEffect(() => {
+    if (route.name === 'list' && scratchProjectId) {
+      setRoute({ name: 'project', projectId: scratchProjectId, sessionId: undefined });
+    }
+  }, [route.name, scratchProjectId]);
+
   function toggleProjectListPinned() {
     setProjectListPinned((pinned) => !pinned);
   }
@@ -718,17 +729,6 @@ export default function App() {
   const selectedProject = route.name === 'project'
     ? projects.find((p) => p.project_id === route.projectId)
     : undefined;
-  const scratchProject = projects.find((p) => p.is_scratch);
-
-  // There is no separate Workbench page any more: the home route is the
-  // Quick Tasks project. Anything that still lands on 'list' (first load,
-  // deleting a project, cancel) is redirected as soon as the project exists.
-  useEffect(() => {
-    if (route.name === 'list' && scratchProject) {
-      setRoute({ name: 'project', projectId: scratchProject.project_id, sessionId: undefined });
-    }
-  }, [route.name, scratchProject]);
-
   // The tour shows while a replay is asked for and the user is on the chat
   // tab of a project; finishing or skipping turns the replay off.
   const onProjectChat = route.name === 'project' && route.page === undefined;

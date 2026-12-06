@@ -38,12 +38,14 @@ from keeper.web.platform import register_platform_routes
 from keeper.web.queue import queue_item, queue_snapshot
 from keeper.web.provider_routes import register_provider_routes
 from keeper.web.queue_runner import QueueRunnerRegistry
+from keeper.web.remote_access import register_remote_access
 from keeper.web.runtime import RuntimeRegistry
 from keeper.web.scratch import (
     configured_scratch_workspace,
     ensure_scratch_project,
 )
 from keeper.web.settings_store import SettingsError, apply_settings_patch, load_ui_settings
+from keeper.web.skills_routes import register_skills_routes
 from keeper.web.spa import attach_spa
 from keeper.web.stats import read_session_stats
 from keeper.web.stubs_misc import register_misc_stubs
@@ -729,6 +731,11 @@ def create_app() -> FastAPI:
     # deferred modules, but keeping the order explicit is cheap insurance.
     register_platform_routes(app)
     register_file_routes(app)
+    # Real Settings → Skills routes. Their empty/501 stubs were removed from
+    # web/stubs_misc.py; from-project alone still answers 501 there.
+    register_skills_routes(app)
+    # Phone access through Tailscale (status + one-click `tailscale serve`).
+    register_remote_access(app)
     register_project_stubs(app)
     register_settings_stubs(app)
     register_misc_stubs(app)

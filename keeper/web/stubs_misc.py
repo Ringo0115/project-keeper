@@ -66,24 +66,10 @@ def register_misc_stubs(app: FastAPI) -> None:
         return _not_supported()
 
     # --- skills ----------------------------------------------------------
-    @app.get("/api/v2/skills")
-    async def skills_global():
-        return {"groups": []}
-
-    @app.post("/api/v2/skills")
-    async def skills_upload():
-        return _not_supported()
-
-    @app.put("/api/v2/skills/enabled")
-    async def skills_enabled():
-        return _not_supported()
-
+    # The real global routes live in web/skills_routes.py. Only the
+    # project→global copy stays deferred (project Skills is a later batch).
     @app.post("/api/v2/skills/from-project")
     async def skills_from_project():
-        return _not_supported()
-
-    @app.delete("/api/v2/skills/{skill_id}")
-    async def skills_delete(skill_id: str):
         return _not_supported()
 
     # --- onboarding / push ----------------------------------------------
@@ -96,10 +82,8 @@ def register_misc_stubs(app: FastAPI) -> None:
         return _not_supported()
 
     # --- network / workbench --------------------------------------------
-    @app.get("/api/v2/network/lan-url")
-    async def network_lan_url():
-        return {"ip": ""}
-
+    # /api/v2/network/lan-url is gone: keeper no longer exposes the SPA on the
+    # LAN. Remote phone access goes through Tailscale (web/remote_access.py).
     @app.post("/api/v2/workbench/checked")
     async def workbench_checked():
         return _not_supported()

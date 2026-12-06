@@ -71,22 +71,18 @@ if sys.platform == "win32":
 
 
 def find_free_port(preferred: int = 8000) -> int:
-    # Probe BOTH addresses the app depends on: uvicorn binds the wildcard, and
-    # the health probe + SPA connect via 127.0.0.1. Bind semantics differ per
-    # platform. Windows only conflicts EXACT-duplicate binds (specific-over-
-    # wildcard and wildcard-over-specific both coexist by default) — so the
-    # old loopback-only probe bound 127.0.0.1:8000 clean OVER a foreign
-    # 0.0.0.0:8000 socket and uvicorn's own wildcard bind then died on the
-    # duplicate with WSAEADDRINUSE (bug #75); the loopback leg also catches a
-    # foreign loopback server that would otherwise steal 127.0.0.1 routing
-    # from a "successful" wildcard bind. On macOS/Linux wildcard-vs-specific
-    # conflicts both ways, so the wildcard leg covers specific-interface
-    # occupants too. A port counts as free only when both legs bind cleanly.
-    # Bind only, never listen() (listening triggers the macOS app-firewall
-    # prompt on unsigned dev builds), and no SO_REUSEADDR (it would mask the
-    # very conflicts this probe exists to detect). When the preferred port
-    # fails only because of the last instance's TIME_WAIT, POSIX keeps it
-    # (``_only_time_wait_holds``).
+    # keeper binds loopback only (remote phones arrive through Tailscale), but
+    # probe BOTH addresses a port can occupy. Windows lets a specific bind
+    # coexist with a wildcard one, so a foreign 0.0.0.0:8000 server would not
+    # fail our 127.0.0.1 bind — we would silently steal its loopback routing.
+    # Treating either leg as "taken" keeps keeper off a port another app has
+    # already claimed. On macOS/Linux the wildcard leg likewise covers
+    # specific-interface occupants. A port counts as free only when both legs
+    # bind cleanly. Bind only, never listen() (listening triggers the macOS
+    # app-firewall prompt on unsigned dev builds), and no SO_REUSEADDR (it
+    # would mask the very conflicts this probe exists to detect). When the
+    # preferred port fails only because of the last instance's TIME_WAIT,
+    # POSIX keeps it (``_only_time_wait_holds``).
     def _binds_cleanly(candidate: int):
         port = candidate
         for addr in ("0.0.0.0", "127.0.0.1"):
@@ -182,7 +178,10 @@ def start_daemon(port: int):
     from keeper.web.app import create_app
     pid_file.acquire_pid_file()
     app = create_app()
-    config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level="info")
+    # Loopback only: there is no LAN exposure. A phone reaches keeper through
+    # Tailscale (`tailscale serve`, see keeper/web/remote_access.py), which
+    # proxies to 127.0.0.1 and authenticates the device at the tailnet layer.
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="info")
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()

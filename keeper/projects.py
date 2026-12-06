@@ -304,6 +304,24 @@ def set_project(
     return updated
 
 
+def is_scratch_root(root: Path) -> bool:
+    """Is ``root`` the Quick Tasks workspace?
+
+    Read-only lookup used by prompt construction (no project memory for Quick
+    Tasks) in callers that only have a root, not a project id. A broken
+    registry answers False rather than blocking the run.
+    """
+    try:
+        registry = load_registry()
+    except RegistryError:
+        return False
+    real = Path(root).expanduser().resolve()
+    return any(
+        project.is_scratch and project.root.expanduser().resolve() == real
+        for project in registry.projects.values()
+    )
+
+
 def use_project(project_id: str) -> Project:
     registry = load_registry()
     project = registry.projects.get(project_id)

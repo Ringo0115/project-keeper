@@ -19,6 +19,7 @@ dependencies = [
     "google-genai>=3.7",
     "fastapi",
     "uvicorn",
+    "pyyaml>=6",
     "pywebview",
     "pystray",
     "pillow",

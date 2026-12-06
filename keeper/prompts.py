@@ -8,6 +8,7 @@ from typing import Iterable
 
 from keeper.memory import render_memory
 from keeper.projects import Project, keeper_home
+from keeper.skill_catalog import scan_shared
 from keeper.text_io import read_text_lenient
 from keeper.workers import WorkerSpec, render_roster
 
@@ -112,6 +113,32 @@ class PromptPlan:
     sections: dict[str, str]
 
 
+def _skills_section() -> str | None:
+    """可用技能清单：全局与用户 home 下启用中的技能。
+
+    照搬 upstream agent_os/agent/prompt_builder.py:789-829 的表述；keeper
+    暂无项目级技能，``shadowed_by`` 为空。开关关掉的技能、被同名技能遮蔽的
+    技能都不出现，所以设置页的开关会影响下一轮 run 的上下文。
+    """
+    try:
+        rows = scan_shared(shadowed_by=(), require_description=True)
+    except Exception:
+        return None
+    if not rows:
+        return None
+    lines = [
+        "## 技能",
+        "",
+        "如果下面的技能与任务匹配，动手前先读它的 SKILL.md：里面是之前"
+        "验证过的步骤和已知的坑。",
+        "",
+        "可用技能：",
+    ]
+    for row in rows:
+        lines.append(f"- {row['name']}: {row['description']} ({row['path']})")
+    return "\n".join(lines)
+
+
 def context_sections(
     root: Path,
     task: TaskContext | None = None,
@@ -128,6 +155,9 @@ def context_sections(
     preferences = _global_preferences()
     if preferences:
         sections["preferences"] = preferences
+    skills = _skills_section()
+    if skills:
+        sections["skills"] = skills
     if include_project_memory:
         memory = render_memory(root, context_window=context_window)
         if memory:
@@ -223,6 +253,10 @@ def manager_system_prompt(
     preferences = _global_preferences()
     if preferences:
         parts.append(preferences)
+
+    skills = _skills_section()
+    if skills:
+        parts.append(skills)
 
     if instructions:
         parts.append(

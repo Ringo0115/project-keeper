@@ -23,7 +23,7 @@ from keeper.events import Event, FinalAnswer, TaskEvent, ToolResultEvent
 from keeper.loop import AgentLoop, ChatLLM
 from keeper.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from keeper.prompts import TaskContext
-from keeper.projects import Project
+from keeper.projects import Project, is_scratch_root
 from keeper.session import SESSIONS_DIR, Session
 from keeper.tasks import Task, TaskStore
 from keeper.tools.registry import Registry
@@ -191,6 +191,8 @@ def run_task_once(
         context_window=context_window,
         reserve_tokens=reserve_tokens,
         keep_tokens=keep_tokens,
+        # Quick Tasks: global preferences in, project memory out.
+        include_project_memory=not is_scratch_root(prepared.root),
         task=TaskContext(
             id=task.id,
             title=task.title,

@@ -8,8 +8,9 @@ The settings page saves every edit as a partial ``PUT /api/v2/settings``
 (About You, quick-task workspace). Those values live in
 ``keeper_home() / "ui_settings.json"`` so they survive a restart.
 
-About You is read by the agent prompts. The quick-task workspace is stored
-only: keeper's runtime does not consume it.
+About You is read by the agent prompts. The quick-task workspace is the
+workspace of the auto-created Quick Tasks project (``keeper/web/scratch.py``):
+sessions with no project are stored under it.
 
 Unknown fields are ignored rather than rejected: the page only ever sends the
 keys below, and ignoring mirrors ``PUT /projects/{id}`` accepting keeper-only
