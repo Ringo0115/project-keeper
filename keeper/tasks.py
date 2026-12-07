@@ -142,6 +142,10 @@ class Task:
     # fields so existing tasks.json files keep loading.
     priority: int = 0
     review_before_advance: bool = False
+    # Queue-composer attachments, as workspace-relative paths. Tail-appended
+    # like priority/review so older tasks.json files (no key) still load;
+    # ``prepare_task_run`` renders them as the leading <attached_files> block.
+    file_refs: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -155,6 +159,7 @@ class Task:
             "attempts": [attempt.to_dict() for attempt in self.attempts],
             "priority": self.priority,
             "review_before_advance": self.review_before_advance,
+            "file_refs": list(self.file_refs),
         }
 
     @classmethod
@@ -205,6 +210,14 @@ class Task:
             raise TaskStoreError(
                 f"tasks.json 损坏：tasks[{index}].review_before_advance 类型错误"
             )
+        # Tail-appended attachment paths; absent in pre-U5 files means none.
+        file_refs = data.get("file_refs", [])
+        if not isinstance(file_refs, list) or any(
+            not isinstance(ref, str) or not ref.strip() for ref in file_refs
+        ):
+            raise TaskStoreError(
+                f"tasks.json 损坏：tasks[{index}].file_refs 类型错误"
+            )
         return cls(
             id=task_id,
             title=title,
@@ -216,6 +229,7 @@ class Task:
             worker=worker,
             priority=priority,
             review_before_advance=review_before_advance,
+            file_refs=list(file_refs),
         )
 
     # ---------- 查询 ----------
@@ -394,6 +408,7 @@ class TaskStore:
         worker: str | None = None,
         priority: int = 0,
         review_before_advance: bool = False,
+        file_refs: list[str] | None = None,
     ) -> Task:
         cleaned = title.strip()
         if not cleaned:
@@ -404,6 +419,14 @@ class TaskStore:
             raise TaskStoreError("priority 必须是整数")
         if not isinstance(review_before_advance, bool):
             raise TaskStoreError("review_before_advance 必须是布尔值")
+        if file_refs is None:
+            cleaned_refs: list[str] = []
+        elif isinstance(file_refs, list) and all(
+            isinstance(ref, str) and ref.strip() for ref in file_refs
+        ):
+            cleaned_refs = list(file_refs)
+        else:
+            raise TaskStoreError("file_refs 必须是非空字符串数组")
         with self.locked():
             now = now_iso()
             task = Task(
@@ -415,6 +438,7 @@ class TaskStore:
                 worker=worker.strip() if worker else None,
                 priority=priority,
                 review_before_advance=review_before_advance,
+                file_refs=cleaned_refs,
             )
             # Orbital queue parity (`queue/store.py add_item`): a pinned item
             # jumps ahead of every queued item but never ahead of a running
@@ -477,19 +501,19 @@ class TaskStore:
         return task
 
     def remove_queued(self, task_id: str) -> None:
-        """删除 queued / blocked 任务。
+        """删除 queued / blocked / done 任务。
 
-        与 upstream ``queue/store.py:292 remove_item`` 的差异：keeper 保留
-        done 作为历史（attempt、总结都在 done 里），不提供删除；running
-        也不能删，否则会留下没有任务归属的执行。只允许清掉还没开始跑或
-        被阻塞的任务，由调用方决定是否重加。
+        与 upstream ``queue/store.py:292 remove_item`` 的差异：keeper 允许
+        删除 done 历史（attempt、总结随任务一起清掉），running 仍禁止删除，
+        否则会留下没有任务归属的执行。queued / blocked 也由调用方决定是否
+        重加。
         """
         with self.locked():
             task = self._require(task_id)
-            if task.status not in {"queued", "blocked"}:
+            if task.status not in {"queued", "blocked", "done"}:
                 raise TaskStoreError(
                     f"任务 {task.id} 当前状态为 {task.status}，"
-                    "只有 queued/blocked 可以删除"
+                    "running 任务不能删除，请先停止它"
                 )
             self.tasks = [item for item in self.tasks if item.id != task.id]
             self.save()

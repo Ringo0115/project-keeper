@@ -136,10 +136,12 @@ def test_add_load_roundtrip_keeps_queue_order(tmp_path: Path) -> None:
         "attempts",
         "priority",
         "review_before_advance",
+        "file_refs",
     }
     assert raw["worker"] is None
     assert raw["priority"] == 0
     assert raw["review_before_advance"] is False
+    assert raw["file_refs"] == []
     assert raw["attempts"] == []
     assert datetime.fromisoformat(raw["created_at"]).utcoffset() is not None
 
@@ -205,6 +207,64 @@ def test_pre_parity_tasks_json_loads_with_defaults(tmp_path: Path) -> None:
     assert task is not None
     assert task.priority == 0
     assert task.review_before_advance is False
+    assert task.file_refs == []
+
+
+def test_file_refs_persist_and_prepare_message_prepends_block(
+    tmp_path: Path,
+) -> None:
+    uploads = tmp_path / "uploads"
+    uploads.mkdir()
+    (uploads / "note.txt").write_text("hello", encoding="utf-8")
+
+    store = TaskStore.load(tmp_path)
+    task = store.add("带附件", file_refs=["uploads/note.txt", "uploads/gone.png"])
+
+    reloaded = TaskStore.load(tmp_path).get(task.id)
+    assert reloaded is not None
+    assert reloaded.file_refs == ["uploads/note.txt", "uploads/gone.png"]
+
+    prepared = prepare_task_run(store, task.id, tmp_path, "test-model")
+    try:
+        assert prepared.message.startswith(
+            "<attached_files>\n"
+            "- uploads/note.txt (text/plain, 5 B)\n"
+            "- uploads/gone.png\n"
+            "</attached_files>\n\n"
+            f"[task {task.id}] 带附件"
+        )
+    finally:
+        prepared.session.close()
+
+
+def test_prepare_message_is_unchanged_without_file_refs(tmp_path: Path) -> None:
+    store = TaskStore.load(tmp_path)
+    task = store.add("纯文本")
+    prepared = prepare_task_run(store, task.id, tmp_path, "test-model")
+    try:
+        assert prepared.message == f"[task {task.id}] 纯文本"
+    finally:
+        prepared.session.close()
+
+
+def test_remove_queued_allows_done_but_not_running(tmp_path: Path) -> None:
+    store = TaskStore.load(tmp_path)
+
+    queued = store.add("排队")
+    store.remove_queued(queued.id)
+    assert store.get(queued.id) is None
+
+    finished = store.add("已完成")
+    store.start_attempt(finished.id, None)
+    store.complete(finished.id, summary="ok")
+    store.remove_queued(finished.id)
+    assert store.get(finished.id) is None
+
+    running = store.add("运行中")
+    store.start_attempt(running.id, None)
+    with pytest.raises(TaskStoreError, match="running 任务不能删除"):
+        store.remove_queued(running.id)
+    assert store.get(running.id) is not None
 
 
 # ---------------------------------------------------------------------------

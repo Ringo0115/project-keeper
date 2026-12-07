@@ -87,6 +87,27 @@ def test_set_unknown_project(tmp_path: Path, home: Path) -> None:
         set_project("nope", sub_agent_deployment_instructions="x")
 
 
+def test_agent_name_persists_and_clears(tmp_path: Path, home: Path) -> None:
+    register_project(
+        _mkproject(tmp_path, "alpha"), name="Alpha", agent_name="  Scout  "
+    )
+    assert load_registry().projects["alpha"].agent_name == "Scout"
+
+    # Omitting agent_name is a partial update: the stored label survives.
+    kept = set_project("alpha", sub_agent_deployment_instructions="先读 docs/")
+    assert kept.agent_name == "Scout"
+    assert load_registry().projects["alpha"].agent_name == "Scout"
+
+    # Explicit null / blank clears it back to "follow the project name".
+    cleared = set_project("alpha", agent_name=None)
+    assert cleared.agent_name is None
+    assert load_registry().projects["alpha"].agent_name is None
+
+    set_project("alpha", agent_name="Planner")
+    blanked = set_project("alpha", agent_name="   ")
+    assert blanked.agent_name is None
+
+
 def test_cli_project_set_shows_new_values(tmp_path: Path, home: Path, capsys) -> None:
     root = _mkproject(tmp_path, "demo")
     assert main(["project", "register", str(root)]) == 0

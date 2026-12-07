@@ -152,13 +152,49 @@ class CutPoint:
     turn_start_index: int = -1
 
 
+# One image block costs roughly 1k tokens on every protocol; base64 bytes are
+# not text and must not be counted at the JSON-byte rate.
+_IMAGE_BLOCK_TYPES = frozenset({"image", "image_url", "input_image"})
+_IMAGE_TOKEN_ESTIMATE = 1024
+
+
+def _count_image_blocks(value: Any) -> int:
+    if isinstance(value, list):
+        return sum(_count_image_blocks(item) for item in value)
+    if isinstance(value, dict):
+        if value.get("type") in _IMAGE_BLOCK_TYPES:
+            return 1
+        return sum(_count_image_blocks(item) for item in value.values())
+    return 0
+
+
+def _mask_image_blocks(value: Any) -> Any:
+    """A copy with image payloads replaced by a tiny marker.
+
+    Data URLs are megabytes of base64 that would dwarf every text token in
+    the estimate and trigger compaction early; the real cost is closer to
+    ``_IMAGE_TOKEN_ESTIMATE`` per image.
+    """
+    if isinstance(value, list):
+        return [_mask_image_blocks(item) for item in value]
+    if isinstance(value, dict):
+        if value.get("type") in _IMAGE_BLOCK_TYPES:
+            return {"type": "image"}
+        return {
+            key: _mask_image_blocks(item) for key, item in value.items()
+        }
+    return value
+
+
 def estimate_tokens(messages: list[dict[str, Any]]) -> int:
     """确定性 token 估算：UTF-8 JSON 字节数 // 3。
 
-    不引入 tokenizer；同一组消息永远得到同一个数。
+    不引入 tokenizer；同一组消息永远得到同一个数。图片块按固定成本计，
+    不按 base64 字节数计。
     """
-    payload = json.dumps(messages, ensure_ascii=False)
-    return len(payload.encode("utf-8")) // 3
+    images = _count_image_blocks(messages)
+    payload = json.dumps(_mask_image_blocks(messages), ensure_ascii=False)
+    return len(payload.encode("utf-8")) // 3 + images * _IMAGE_TOKEN_ESTIMATE
 
 
 def estimate_request_tokens(

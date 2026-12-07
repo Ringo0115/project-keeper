@@ -198,6 +198,11 @@ class SessionRuntime:
         self._workers[slug] = worker
         return worker
 
+    def worker_actor(self, slug: str):
+        """The existing worker actor for ``slug`` in THIS session (no lazy
+        creation): ``None`` when the pin never dispatched it."""
+        return self._workers.get(slug)
+
     def worker_for_target(self, target: str | None):
         if not target:
             return None
@@ -474,25 +479,46 @@ class SessionRuntime:
         nonce: str | None = None,
         session_id: str | None = None,
         target: str | None = None,
+        attachments: list[dict] | None = None,
     ) -> dict:
         self.switch_session(session_id)
         if target:
             # Orbital's pinned send: straight to the worker, zero management
-            # turns. The session (and its history) stays the manager's.
+            # turns. The session (and its history) stays the manager's. The
+            # worker CLI opens attached files by the path in `content`; a
+            # transport takes a string, so image blocks stay manager-only.
             self.session.set_pinned_target(target)
             return await self.worker_runtime(target).send(content, nonce=nonce)
         self.apply_pending_reload()
         self._cancel_cache_warming()
         if self._compacting:
-            self.loop.steering_queue.enqueue(content)
+            self.loop.steering_queue.enqueue(
+                self._steering_entry(content, attachments))
             return {"status": "queued", "nonce": nonce}
         if self.task is not None and not self.task.done():
-            if self.status == "pending_approval" and self.approver.interrupt(content):
+            # Attachments need the loop's row shape, so an image send never
+            # takes the approval-time text-only interrupt path.
+            if (
+                not attachments
+                and self.status == "pending_approval"
+                and self.approver.interrupt(content)
+            ):
                 return {"status": "queued", "nonce": nonce}
-            self.loop.steering_queue.enqueue(content)
+            self.loop.steering_queue.enqueue(
+                self._steering_entry(content, attachments))
             return {"status": "queued", "nonce": nonce}
-        self.task = asyncio.create_task(self._run(content, nonce))
+        self.task = asyncio.create_task(
+            self._run(content, nonce, attachments))
         return {"status": "started", "nonce": nonce}
+
+    @staticmethod
+    def _steering_entry(
+        content: str, attachments: list[dict] | None
+    ) -> str | dict:
+        """The loop's steering queue takes a string or a full user row."""
+        if not attachments:
+            return content
+        return {"role": "user", "content": content, "attachments": attachments}
 
     def cancel(self) -> None:
         self._cancel_cache_warming()
@@ -535,12 +561,19 @@ class SessionRuntime:
         self._schedule_cache_warming()
         return {"status": "compacted" if compacted else "skipped"}
 
-    async def _run(self, content: str, nonce: str | None) -> None:
+    async def _run(
+        self,
+        content: str,
+        nonce: str | None,
+        attachments: list[dict] | None = None,
+    ) -> None:
         self.status = "running"
         self._broadcast_status("running")
         last_revision = -1
         try:
-            async for event in self.loop.run(content):
+            async for event in self.loop.run(
+                content, attachments=attachments
+            ):
                 payloads = self.bridge.translate(event)
                 if event.type == "user_message" and nonce:
                     for payload in payloads:

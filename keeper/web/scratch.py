@@ -96,6 +96,7 @@ def ensure_scratch_project() -> Project:
                 card_id=existing.card_id,
                 is_scratch=True,
                 enabled_connectors=existing.enabled_connectors,
+                agent_name=existing.agent_name,
             )
             registry.projects[updated.id] = updated
             save_registry(registry)

@@ -512,6 +512,14 @@ class QueueRunnerRegistry:
             self._runners[project_id] = runner
         return runner
 
+    def discard(self, project_id: str) -> None:
+        """Forget a project's runner (after its project was deleted).
+
+        The caller stops it first; this only drops the registry entry so a
+        deleted project cannot leave a runner behind.
+        """
+        self._runners.pop(project_id, None)
+
     def reload_configs(self) -> None:
         """Re-read every live runner's project card (after a card change)."""
         try:

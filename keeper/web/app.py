@@ -10,6 +10,7 @@ channel, and the project list read from keeper's own registry.
 
 import asyncio
 import os
+import shutil
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -18,13 +19,16 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import JSONResponse
 
 from keeper import credentials
+from keeper.attachments import normalize_attachments
 from keeper.config import load_config
 from keeper.loop import COMPACT_AT_WINDOW_RATIO
 from keeper.projects import (
     UNSET,
     RegistryError,
+    delete_project as delete_registered_project,
     load_registry,
     register_project,
+    reorder_projects,
     set_project,
 )
 from keeper.session import SESSIONS_DIR, Session, read_session_meta, session_title
@@ -103,7 +107,7 @@ def _project_payload(project) -> dict:
         ),
         "card_id": project.card_id,
         "autonomy": "hands_off",
-        "agent_name": project.name,
+        "agent_name": project.agent_name or project.name,
         "is_scratch": project.is_scratch,
         "enabled_connectors": list(project.enabled_connectors),
         # D-047：pin 的项目级默认与实际生效值（新建会话继承后者）。
@@ -123,11 +127,64 @@ def _projects_payload() -> list[dict]:
         registry = load_registry()
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc)) from exc
-    # Registry insertion order is the project order; only Quick Tasks is
-    # hoisted to the front (it is the UI's 快速工作区 entry).
+    # Sidebar order (Orbital spec 056): Quick Tasks is pinned first, then the
+    # manual `sort_key` written by POST /projects/reorder, then registry
+    # insertion order for projects that were never dragged (stable sort).
     projects = list(registry.projects.values())
-    projects.sort(key=lambda project: not project.is_scratch)
+    insertion = {project.id: index for index, project in enumerate(projects)}
+    projects.sort(key=lambda project: (
+        not project.is_scratch,
+        project.sort_key if project.sort_key is not None else len(projects),
+        insertion[project.id],
+    ))
     return [_project_payload(project) for project in projects]
+
+
+def _stop_sub_agent_runtime(
+    runtimes, project_id: str, slug: str, session_id: str | None = None
+) -> dict:
+    """Cancel the live turn of one sub-agent handle, if any.
+
+    A worker-owned session cancels its own runtime; a manager session
+    cancels the worker actor pinned in this conversation. Cancelling is the
+    same thing ``POST /agents/{id}/cancel`` does at the session level — this
+    narrows it to one handle. An idle handle answers ``idle``.
+    """
+    if isinstance(session_id, str) and session_id:
+        runtime = runtimes.get_session(project_id, session_id)
+        candidates = [runtime] if runtime is not None else []
+    else:
+        candidates = runtimes.all_for_project(project_id)
+
+    def _running(actor) -> bool:
+        return getattr(actor, "status", "idle") in (
+            "running", "pending_approval")
+
+    stopped = False
+    for runtime in candidates:
+        if runtime is None:
+            continue
+        actor = None
+        if getattr(runtime, "agent", None) == slug:
+            actor = runtime
+        else:
+            worker_actor = getattr(runtime, "worker_actor", None)
+            if callable(worker_actor):
+                actor = worker_actor(slug)
+        if actor is not None and _running(actor):
+            actor.cancel()
+            stopped = True
+            break
+
+    return {
+        "handle": slug,
+        "status": "stopped" if stopped else "idle",
+        "background_terminated": [],
+        "warning": (
+            "Background work launched outside the agent's process tree "
+            "(raw shell & / nohup) cannot be guaranteed stopped."
+        ) if stopped else "",
+    }
 
 
 def create_app() -> FastAPI:
@@ -182,17 +239,54 @@ def create_app() -> FastAPI:
     async def list_projects():
         return _projects_payload()
 
+    # Manual sidebar order (Orbital spec 056). The client sends the complete
+    # ordered id list it is reordering and applies it optimistically; the
+    # canonical list comes back so a racing GET converges on the same answer.
+    # Unknown ids are a 404 — half-applying a stale order would leave the user
+    # looking at a list nobody asked for.
+    @app.post("/api/v2/projects/reorder")
+    async def reorder_projects_route(request: Request):
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="invalid JSON body")
+        ordered = body.get("ordered_ids") if isinstance(body, dict) else None
+        if not isinstance(ordered, list) or any(
+            not isinstance(pid, str) or not pid for pid in ordered
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="ordered_ids must be a list of project ids",
+            )
+        known = load_registry().projects
+        unknown = [pid for pid in ordered if pid not in known]
+        if unknown:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Unknown project ids: {', '.join(unknown)}",
+            )
+        try:
+            reorder_projects(ordered)
+        except RegistryError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        return _projects_payload()
+
     # New project. The SPA's workspace picker only ever produces an existing
     # absolute directory (browse or "New folder"), so a relative or missing
-    # path is a caller bug. keeper-only fields (agent_name, card_id,
-    # autonomy…) are accepted and ignored, matching PUT /projects/{id}.
+    # path is a caller bug. ``agent_name`` is the manager's display label; it
+    # is persisted and falls back to the project name when absent/empty.
     @app.post("/api/v2/projects", status_code=201)
     async def create_project(request: Request):
         body = await request.json()
         name = body.get("name")
         workspace = body.get("workspace")
+        agent_name = body.get("agent_name")
         if not isinstance(name, str) or not name.strip():
             raise HTTPException(status_code=400, detail="name is required")
+        if agent_name is not None and not isinstance(agent_name, str):
+            raise HTTPException(
+                status_code=400, detail="agent_name must be a string or null"
+            )
         if (
             not isinstance(workspace, str)
             or not os.path.isabs(workspace)
@@ -203,6 +297,7 @@ def create_app() -> FastAPI:
             project = register_project(
                 Path(workspace),
                 name=name.strip(),
+                agent_name=agent_name,
             )
         except RegistryError as exc:
             message = str(exc)
@@ -234,6 +329,12 @@ def create_app() -> FastAPI:
         enabled_connectors = body.get("enabled_connectors")
         pin_present = "default_pinned_target" in body
         default_pin = body.get("default_pinned_target")
+        agent_present = "agent_name" in body
+        agent_name = body.get("agent_name")
+        if agent_present and agent_name is not None and not isinstance(agent_name, str):
+            raise HTTPException(
+                status_code=400, detail="agent_name must be a string or null"
+            )
         if pin_present and default_pin is not None:
             if not isinstance(default_pin, str) or not default_pin.strip():
                 raise HTTPException(
@@ -281,6 +382,7 @@ def create_app() -> FastAPI:
             or card_present
             or connectors_present
             or pin_present
+            or agent_present
         ):
             try:
                 updated = set_project(
@@ -298,6 +400,14 @@ def create_app() -> FastAPI:
                     ),
                     default_pinned_target=(
                         default_pin if pin_present else UNSET
+                    ),
+                    # Local PATCH-like semantics: omitting agent_name keeps the
+                    # stored label; null/empty clears it back to the project
+                    # name (SettingsView autosaves the emptied input as "").
+                    agent_name=(
+                        (agent_name.strip() or None)
+                        if agent_present and isinstance(agent_name, str)
+                        else (None if agent_present else UNSET)
                     ),
                 )
             except RegistryError as exc:
@@ -640,6 +750,14 @@ def create_app() -> FastAPI:
             raise HTTPException(
                 status_code=400, detail="review_before_advance must be a boolean"
             )
+        file_refs = body.get("file_refs", [])
+        if not isinstance(file_refs, list) or any(
+            not isinstance(ref, str) or not ref.strip() for ref in file_refs
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="file_refs must be a list of non-empty workspace paths",
+            )
         store = TaskStore.load(project.root)
         try:
             task = await asyncio.to_thread(
@@ -648,6 +766,7 @@ def create_app() -> FastAPI:
                 worker=agent,
                 priority=priority,
                 review_before_advance=review,
+                file_refs=file_refs,
             )
         except TaskLockError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -767,6 +886,43 @@ def create_app() -> FastAPI:
     pinned_memory = PinnedMemoryCoordinator()
     runtimes = RuntimeRegistry(ws_manager, memory_coordinator=pinned_memory)
     queue_runners = QueueRunnerRegistry(ws_manager)
+
+    # Delete a project (settings → Danger zone). Ported from Orbital's
+    # `DELETE /projects/{id}`, adapted to keeper's data layout:
+    #   1. live sessions and the queue stop first, so nothing writes into a
+    #      workspace whose keeper bookkeeping is about to disappear;
+    #   2. the registry entry is removed;
+    #   3. keeper's own `.agent/` (sessions, task queue, locks, run records)
+    #      is removed inside the workspace.
+    # It deliberately leaves the user's files AND `keeper/` project memory in
+    # place: memory is user-facing context, and in the keeper repo itself the
+    # workspace's `keeper/` directory is the application source tree.
+    @app.delete("/api/v2/projects/{project_id}")
+    async def delete_project_route(project_id: str):
+        project = _project(project_id)
+        if project.is_scratch:
+            raise HTTPException(
+                status_code=403, detail="The quick workspace cannot be deleted",
+            )
+        runtimes.close_project(project_id)
+        runner = queue_runners.get(project_id)
+        if runner is not None:
+            try:
+                await asyncio.to_thread(runner.stop)
+            except Exception:
+                pass  # deletion must not be held hostage by a stuck queue
+            queue_runners.discard(project_id)
+        try:
+            removed = delete_registered_project(project_id)
+        except RegistryError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        try:
+            await asyncio.to_thread(
+                shutil.rmtree, Path(removed.root) / ".agent", True,
+            )
+        except OSError:
+            pass  # registry is gone; a leftover folder is harmless
+        return {"status": "deleted"}
 
     @app.get("/api/v2/projects/{project_id}/sessions")
     async def list_project_sessions(project_id: str):
@@ -1179,6 +1335,17 @@ def create_app() -> FastAPI:
         body = await request.json()
         content = body.get("content") or ""
         project = _project(project_id)
+        # Image attachments travel to the manager as content blocks (text
+        # path + image_url). A worker target still gets the text path block
+        # and opens the files with its own tools.
+        try:
+            attachments = await asyncio.to_thread(
+                normalize_attachments,
+                body.get("attachments"),
+                project.root,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
         # Spec 132: a skill picked in the composer's `/` menu. Re-resolve its
         # path against this project's catalog (a forged path is refused), then
         # put the pointer block before the user's text. A skill outside the
@@ -1255,6 +1422,7 @@ def create_app() -> FastAPI:
             nonce=body.get("nonce"),
             session_id=body.get("session_id"),
             target=target if target_present else None,
+            attachments=attachments or None,
         )
         if isinstance(result, dict):
             result.setdefault("session_id", runtime.session.session_id)
@@ -1276,6 +1444,24 @@ def create_app() -> FastAPI:
         if runtime is not None:
             runtime.cancel()
         return {"status": "cancelled"}
+
+    @app.post("/api/v2/agents/{project_id}/sub-agents/{slug}/stop")
+    async def stop_sub_agent(
+        project_id: str, slug: str, session_id: str | None = None
+    ):
+        """Stop one sub-agent's turn (the status bar's stop button).
+
+        A worker-owned session cancels its own runtime; a manager session
+        cancels the worker actor pinned in this conversation. Cancelling is
+        what ``POST /agents/{id}/cancel`` does at the session level — this
+        route narrows it to one handle. Only a live turn is stopped; an idle
+        handle answers ``idle`` (the SPA refreshes either way).
+        """
+        if not is_cli_slug(slug):
+            raise HTTPException(
+                status_code=422, detail=f"unknown sub-agent {slug!r}")
+        return _stop_sub_agent_runtime(
+            runtimes, project_id, slug, session_id)
 
     @app.post("/api/v2/agents/{project_id}/compact")
     async def compact_session(project_id: str, request: Request):

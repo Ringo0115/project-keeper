@@ -36,14 +36,14 @@ def _attempt_payload(attempt: Attempt) -> dict[str, Any]:
 def queue_item(task: Task) -> dict[str, Any]:
     """把一条持久 Task 转成前端 QueueItem。
 
-    keeper 的 Task 保留 Orbital 队列的 priority / review_before_advance；
-    file_refs / idempotency_key 没有对应概念，统一给前端稳定的空值。
+    keeper 的 Task 保留 Orbital 队列的 priority / review_before_advance /
+    file_refs；idempotency_key 没有对应概念，统一给前端稳定的空值。
     interrupted_count 由 attempt 历史实时算出，供面板展示「中断过几次」。
     """
     return {
         "id": task.id,
         "content": task.title,
-        "file_refs": [],
+        "file_refs": list(task.file_refs),
         "priority": task.priority,
         "review_before_advance": task.review_before_advance,
         "state": task.status,

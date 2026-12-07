@@ -54,3 +54,43 @@ def test_routing_rules_must_be_a_string(tmp_path):
         json={"sub_agent_deployment_instructions": 42},
     )
     assert response.status_code == 400
+
+
+def test_project_agent_name_create_update_and_clear(tmp_path):
+    client = _client()
+    created_root = tmp_path / "beta"
+    created_root.mkdir()
+
+    created = client.post(
+        "/api/v2/projects",
+        json={
+            "name": "Beta",
+            "workspace": str(created_root),
+            "agent_name": "  Scout  ",
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["agent_name"] == "Scout"
+    assert load_registry().projects["beta"].agent_name == "Scout"
+
+    updated = client.put(
+        "/api/v2/projects/beta", json={"agent_name": "Planner"}
+    )
+    assert updated.status_code == 200
+    assert updated.json()["agent_name"] == "Planner"
+    assert load_registry().projects["beta"].agent_name == "Planner"
+
+    # Partial update: a PUT without agent_name must not wipe it.
+    partial = client.put(
+        "/api/v2/projects/beta",
+        json={"sub_agent_deployment_instructions": "先读 docs/"},
+    )
+    assert partial.json()["agent_name"] == "Planner"
+
+    # Explicit null clears the label; the payload falls back to project.name.
+    cleared = client.put("/api/v2/projects/beta", json={"agent_name": None})
+    assert cleared.json()["agent_name"] == "Beta"
+    assert load_registry().projects["beta"].agent_name is None
+
+    invalid = client.put("/api/v2/projects/beta", json={"agent_name": 42})
+    assert invalid.status_code == 400

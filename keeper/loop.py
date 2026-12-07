@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, Iterator, Protocol
 
 from keeper.approval import ApprovalDecision, Approver, Decision, review
+from keeper.attachments import build_user_content
 from keeper.permissions import (
     DEFAULT_PERMISSION_MODE,
     PermissionMode,
@@ -207,6 +208,9 @@ class AgentLoop:
         # 上一次真实请求与 usage；缓存续温直接重放这一份，不能改写会话历史。
         self.last_request: tuple[list[dict[str, Any]], list[dict[str, Any]] | None] | None = None
         self.last_usage: dict[str, Any] | None = None
+        # Built image blocks, keyed by the history row object. Rebuilding them
+        # every step would re-read and re-encode the same files.
+        self._media_cache: dict[int, Any] = {}
         self._ensure_stats()
         self._record_prompt_snapshot()
 
@@ -217,6 +221,7 @@ class AgentLoop:
         self._usage_index = None
         self.last_request = None
         self.last_usage = None
+        self._media_cache.clear()
         self._context_updates.clear()
         if self._prompt_plan is not None:
             sections = context_sections(
@@ -248,6 +253,32 @@ class AgentLoop:
             self.system = self._prompt_plan.static
             self._record_prompt_snapshot()
 
+    def _request_message(self, message: dict[str, Any]) -> dict[str, Any]:
+        """The row as the model sees it: image rows become content blocks.
+
+        The stored row keeps its plain text (history rendering and the
+        optimistic WS echo use it) plus an ``attachments`` list; only the
+        outbound copy carries base64. The key is not a protocol field, so it
+        must never reach the provider.
+        """
+        attachments = message.get("attachments")
+        if not attachments:
+            return message
+        outbound = {
+            key: value
+            for key, value in message.items()
+            if key != "attachments"
+        }
+        cached = self._media_cache.get(id(message))
+        if cached is None:
+            cached = build_user_content(
+                message.get("content") or "", attachments, self.root)
+            if isinstance(cached, list):
+                self._media_cache[id(message)] = cached
+        if isinstance(cached, list):
+            outbound["content"] = cached
+        return outbound
+
     def _messages(self) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self.system}
@@ -260,7 +291,7 @@ class AgentLoop:
             while position < len(updates) and updates[position][0] <= index:
                 messages.append(updates[position][1])
                 position += 1
-            messages.append(message)
+            messages.append(self._request_message(message))
         while position < len(updates):
             messages.append(updates[position][1])
             position += 1
@@ -660,10 +691,20 @@ class AgentLoop:
             duration_ms=0,
         )
 
-    async def run(self, user_text: str) -> AsyncGenerator[Event, None]:
+    async def run(
+        self,
+        user_text: str,
+        *,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> AsyncGenerator[Event, None]:
         # 静态头不再重建；上一轮结束后的记忆/偏好变化在这里变成尾部补丁。
         self._sync_context()
-        self.session.append({"role": "user", "content": user_text})
+        row: dict[str, Any] = {"role": "user", "content": user_text}
+        if attachments:
+            # The persisted row stays text-first; the image blocks are built
+            # per request in _messages() (see keeper/attachments.py).
+            row["attachments"] = attachments
+        self.session.append(row)
         yield UserMessage(text=user_text)
 
         # pi agent-loop.ts:184-185：进入内层循环前先取一次 steering。

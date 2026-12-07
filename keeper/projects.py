@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -80,6 +80,12 @@ class Project:
     default_pinned_target: str | None = None
     # 项目级的 worker 模型 / thinking 选择；会话级覆盖优先（spec 149）。
     sub_agent_params: dict[str, dict[str, str]] = field(default_factory=dict)
+    # 侧栏里的手动顺序：POST /projects/reorder 写入的位置。None = 从未
+    # 拖动过，按注册表插入顺序排在已排序项目之后（列表路由负责稳定排序）。
+    sort_key: int | None = None
+    # 管理者在 UI 里显示的名字；None 表示跟随项目名（payload 兜底成 name）。
+    # 只是显示标签，不做跨项目唯一性校验。
+    agent_name: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +102,8 @@ class Project:
             "enabled_connectors": list(self.enabled_connectors),
             "default_pinned_target": self.default_pinned_target,
             "sub_agent_params": self.sub_agent_params,
+            "sort_key": self.sort_key,
+            "agent_name": self.agent_name,
         }
 
     @classmethod
@@ -147,6 +155,16 @@ class Project:
             raise RegistryError(f"{where} 的 default_pinned_target 类型错误")
         sub_agent_params = _clean_sub_agent_params(
             data.get("sub_agent_params") or {})
+        sort_key = data.get("sort_key")
+        if sort_key is not None and (
+            isinstance(sort_key, bool) or not isinstance(sort_key, int)
+        ):
+            raise RegistryError(f"{where} 的 sort_key 类型错误")
+        agent_name = data.get("agent_name")
+        if agent_name is not None:
+            if not isinstance(agent_name, str):
+                raise RegistryError(f"{where} 的 agent_name 类型错误")
+            agent_name = agent_name.strip() or None
         return cls(
             id=project_id,
             name=data["name"],
@@ -161,6 +179,8 @@ class Project:
                 default_pinned_target.strip() if default_pinned_target else None
             ),
             sub_agent_params=sub_agent_params,
+            sort_key=sort_key,
+            agent_name=agent_name,
         )
 
 
@@ -280,6 +300,7 @@ def register_project(
     workers: tuple[str, ...] | None = None,
     default_worker: str | None = None,
     sub_agent_deployment_instructions: str = "",
+    agent_name: str | None = None,
 ) -> Project:
     root = root.expanduser().resolve()
     if not root.is_dir():
@@ -298,6 +319,11 @@ def register_project(
 
     normalized, default = _normalize_workers(workers, default_worker)
     display_name = (name or pid).strip() or pid
+    cleaned_agent_name = (
+        agent_name.strip()
+        if isinstance(agent_name, str) and agent_name.strip()
+        else None
+    )
     project = Project(
         id=pid,
         name=display_name,
@@ -307,6 +333,7 @@ def register_project(
         sub_agent_deployment_instructions=(
             sub_agent_deployment_instructions or ""
         ),
+        agent_name=cleaned_agent_name,
     )
     registry.projects[pid] = project
     save_registry(registry)
@@ -323,6 +350,7 @@ def set_project(
     enabled_connectors: tuple[str, ...] | None = None,
     default_pinned_target: str | None | object = UNSET,
     sub_agent_params: dict[str, dict[str, str]] | object = UNSET,
+    agent_name: str | None | object = UNSET,
 ) -> Project:
     """修改已注册项目的路由规则或名册；``None`` 表示该字段保持原值。
 
@@ -333,6 +361,8 @@ def set_project(
     ``card_id`` 用 ``UNSET`` 表示保持原值：项目设置页显式传 ``null`` 时
     改回跟随全局默认卡片。``enabled_connectors`` 传空元组表示清空。
     ``default_pinned_target`` 同样用 ``UNSET`` 区分「不动」与显式取消 pin。
+    ``agent_name`` 也照这个写法：不传保持原值，显式 ``None`` 或空串表示
+    清空并跟随项目名。
     """
     registry = load_registry()
     project = registry.projects.get(project_id)
@@ -366,6 +396,12 @@ def set_project(
         if sub_agent_params is UNSET
         else _clean_sub_agent_params(sub_agent_params)
     )
+    if agent_name is UNSET:
+        updated_agent_name = project.agent_name
+    elif isinstance(agent_name, str) and agent_name.strip():
+        updated_agent_name = agent_name.strip()
+    else:
+        updated_agent_name = None
     updated = Project(
         id=project.id,
         name=project.name,
@@ -378,10 +414,52 @@ def set_project(
         enabled_connectors=updated_connectors,
         default_pinned_target=updated_pinned,
         sub_agent_params=updated_params,
+        # 设置页的每次自动保存都会重建 Project；手动顺序必须一起带过去，
+        # 否则改一次设置侧栏顺序就归零。
+        sort_key=project.sort_key,
+        agent_name=updated_agent_name,
     )
     registry.projects[project_id] = updated
     save_registry(registry)
     return updated
+
+
+def reorder_projects(ordered_ids: list[str]) -> Registry:
+    """把 ``ordered_ids`` 的位置写成 ``sort_key``（一次性落盘）。
+
+    语义与 Orbital spec 056 一致：调用方传它正在排序的那一整块 id；
+    没列出的项目保持原 key（或保持无序），列表路由让它们按注册顺序排后。
+    未知 id 由调用方先拦（路由层回 404），这里再兜一次。
+    """
+    registry = load_registry()
+    unknown = [pid for pid in ordered_ids if pid not in registry.projects]
+    if unknown:
+        raise RegistryError(f"未注册的项目: {', '.join(unknown)}")
+    for position, project_id in enumerate(ordered_ids):
+        registry.projects[project_id] = replace(
+            registry.projects[project_id], sort_key=position,
+        )
+    save_registry(registry)
+    return registry
+
+
+def delete_project(project_id: str) -> Project:
+    """从注册表移除一个项目；快速工作区不允许删除。
+
+    只动 ``projects.json``——工作区里的文件与项目记忆由调用方决定，见
+    ``keeper/web/app.py`` 的删除路由（只清 keeper 自己的 ``.agent/``）。
+    """
+    registry = load_registry()
+    project = registry.projects.get(project_id)
+    if project is None:
+        raise RegistryError(f"未注册的项目: {project_id}")
+    if project.is_scratch:
+        raise RegistryError("快速工作区不能删除")
+    del registry.projects[project_id]
+    if registry.current == project_id:
+        registry.current = None
+    save_registry(registry)
+    return project
 
 
 def is_scratch_root(root: Path) -> bool:

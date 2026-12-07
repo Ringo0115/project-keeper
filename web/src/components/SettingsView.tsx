@@ -69,7 +69,6 @@ export const PROJECT_SETTINGS_SECTIONS: SettingsRailSection[] = [
   { id: 'connectors', labelKey: 'settingsRail.connectors', groupKey: 'settings.group.capabilities' },
   { id: 'llm', labelKey: 'cards.project.heading', groupKey: 'settings.group.model' },
   { id: 'notifications', labelKey: 'settings.notifications.label', groupKey: 'settings.group.preferences' },
-  { id: 'workbench', labelKey: 'settings.workbench.label', groupKey: 'settings.group.preferences' },
   // No groupKey: a one-entry chapter whose heading repeats the entry is noise.
   { id: 'danger', labelKey: 'settings.danger.title' },
 ];
@@ -103,13 +102,6 @@ export default function SettingsView({
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [notifPrefs, setNotifPrefs] = useState<NotificationPrefs>(
     project.notification_prefs || {},
-  );
-
-  // Workbench privacy toggle (spec §6 "Aggregation & privacy") — excludes this
-  // project's flagged entries from the GLOBAL Workbench view. The
-  // per-project lens is unaffected.
-  const [workbenchExcludeGlobal, setWorkbenchExcludeGlobal] = useState(
-    project.workbench_exclude_global ?? false,
   );
 
   // Skills state
@@ -545,67 +537,43 @@ export default function SettingsView({
 
         </SettingsGroup>
 
-        <SettingsGroup title={t('settings.group.preferences')}>
-        {/* Notification Preferences (remote mode only). */}
+        {/* Notification Preferences (remote mode only). The chapter renders
+            only while it has a section — otherwise the bare heading is noise. */}
         {!project.is_scratch && isRelayMode && (
-          <SettingsSection
-            id="notifications"
-            title={t('settings.notifications.label')}
-            description={t('settings.notifications.hint')}
-          >
-            <div className="space-y-2">
-              {([
-                { key: 'task_completed', labelKey: 'settings.notifications.taskCompleted' },
-                { key: 'errors', labelKey: 'settings.notifications.errors' },
-                { key: 'agent_messages', labelKey: 'settings.notifications.agentMessages' },
-                { key: 'trigger_started', labelKey: 'settings.notifications.triggerStarted' },
-              ] as const).map(({ key, labelKey }) => (
-                <label key={key} className="flex items-center gap-2 cursor-pointer max-md:min-h-[44px]">
-                  <input
-                    type="checkbox"
-                    checked={notifPrefs[key] ?? (key !== 'trigger_started')}
-                    onChange={(e) => {
-                      const updated = { ...notifPrefs, [key]: e.target.checked };
-                      setNotifPrefs(updated);
-                      saveNow({ notification_prefs: updated });
-                    }}
-                    className="rounded border-border accent-accent"
-                  />
-                  <span className="text-body text-primary">{t(labelKey)}</span>
-                </label>
-              ))}
-            </div>
-            <p className="text-caption text-secondary mt-2 italic">
-              {t('settings.notifications.approvalNote')}
-            </p>
-          </SettingsSection>
+          <SettingsGroup title={t('settings.group.preferences')}>
+            <SettingsSection
+              id="notifications"
+              title={t('settings.notifications.label')}
+              description={t('settings.notifications.hint')}
+            >
+              <div className="space-y-2">
+                {([
+                  { key: 'task_completed', labelKey: 'settings.notifications.taskCompleted' },
+                  { key: 'errors', labelKey: 'settings.notifications.errors' },
+                  { key: 'agent_messages', labelKey: 'settings.notifications.agentMessages' },
+                  { key: 'trigger_started', labelKey: 'settings.notifications.triggerStarted' },
+                ] as const).map(({ key, labelKey }) => (
+                  <label key={key} className="flex items-center gap-2 cursor-pointer max-md:min-h-[44px]">
+                    <input
+                      type="checkbox"
+                      checked={notifPrefs[key] ?? (key !== 'trigger_started')}
+                      onChange={(e) => {
+                        const updated = { ...notifPrefs, [key]: e.target.checked };
+                        setNotifPrefs(updated);
+                        saveNow({ notification_prefs: updated });
+                      }}
+                      className="rounded border-border accent-accent"
+                    />
+                    <span className="text-body text-primary">{t(labelKey)}</span>
+                  </label>
+                ))}
+              </div>
+              <p className="text-caption text-secondary mt-2 italic">
+                {t('settings.notifications.approvalNote')}
+              </p>
+            </SettingsSection>
+          </SettingsGroup>
         )}
-
-        {/* Workbench privacy toggle (spec 2026-07-23 §6). Per-project — the
-            per-project Workbench lens is unaffected; this only controls
-            whether the project's flagged entries are aggregated into the
-            GLOBAL Workbench view. */}
-        <SettingsSection
-          id="workbench"
-          title={t('settings.workbench.label')}
-          description={t('settings.workbench.excludeGlobal.hint')}
-        >
-          <label className="flex items-center gap-2 cursor-pointer max-md:min-h-[44px]">
-            <input
-              type="checkbox"
-              checked={workbenchExcludeGlobal}
-              onChange={(e) => {
-                setWorkbenchExcludeGlobal(e.target.checked);
-                saveNow({ workbench_exclude_global: e.target.checked });
-              }}
-              className="rounded border-border accent-accent"
-            />
-            <span className="text-body text-primary">
-              {t('settings.workbench.excludeGlobal.label')}
-            </span>
-          </label>
-        </SettingsSection>
-        </SettingsGroup>
 
         <p className="text-caption text-secondary mt-12" data-testid="settings-autosave-hint">
           {t('settings.autosave.hint')}

@@ -7,6 +7,7 @@ Registry、Approver，便于测试。session 的生命周期由调用方关闭�
 from __future__ import annotations
 
 import asyncio
+import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncGenerator, Callable, Iterator
@@ -46,6 +47,43 @@ class PreparedTaskRun:
     message: str
     resumed: bool
     repaired: int = 0
+
+
+def _human_size(size: int) -> str:
+    """Same units/labels as the chat composer's ``humanSize``."""
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    if size < 1024 * 1024 * 1024:
+        return f"{size / (1024 * 1024):.1f} MB"
+    return f"{size / (1024 * 1024 * 1024):.1f} GB"
+
+
+def _attached_files_block(file_refs: list[str], root: Path) -> str:
+    """Render queued attachments the way chat does: ``- path (mime, size)``.
+
+    Refs are workspace-relative paths written by the queue composer. When a
+    file no longer exists (or its type cannot be guessed) fall back to the
+    bare path line, so the agent at least knows what was attached.
+    """
+    if not file_refs:
+        return ""
+    lines = ["<attached_files>"]
+    for ref in file_refs:
+        path = Path(ref)
+        candidate = path if path.is_absolute() else root / path
+        mime = mimetypes.guess_type(str(candidate))[0]
+        try:
+            size = candidate.stat().st_size if candidate.is_file() else None
+        except OSError:
+            size = None
+        if mime and size is not None:
+            lines.append(f"- {ref} ({mime}, {_human_size(size)})")
+        else:
+            lines.append(f"- {ref}")
+    lines.append("</attached_files>")
+    return "\n".join(lines) + "\n\n"
 
 
 def prepare_task_run(
@@ -102,6 +140,9 @@ def prepare_task_run(
             "\n上一个 attempt 没有显式完成，继续该任务；"
             "完成时必须调用 complete_task。"
         )
+    attached = _attached_files_block(task.file_refs, root)
+    if attached:
+        message = f"{attached}{message}"
 
     return PreparedTaskRun(
         store=store,
