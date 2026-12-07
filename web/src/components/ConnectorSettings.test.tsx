@@ -314,6 +314,7 @@ describe('ConnectorSettings — custom MCP servers', () => {
     expect(opts.method).toBe('POST');
     expect(JSON.parse(opts.body as string)).toEqual({
       name: 'My server',
+      transport: 'streamable-http',
       url: 'https://example.com/mcp',
       auth_type: 'oauth2',
     });
@@ -321,6 +322,43 @@ describe('ConnectorSettings — custom MCP servers', () => {
     expect((screen.getByTestId('connector-custom-name') as HTMLInputElement).value).toBe('');
     expect((screen.getByTestId('connector-custom-url') as HTMLInputElement).value).toBe('');
     expect(callsTo('/api/v2/connectors')).toHaveLength(2);
+  });
+
+  it('submits a local stdio server with command, args and env', async () => {
+    mockList([]);
+    render(<ConnectorSettings />);
+    await screen.findByTestId('connector-custom-name');
+
+    fireEvent.change(screen.getByTestId('connector-custom-name'), {
+      target: { value: 'Local' },
+    });
+    fireEvent.change(screen.getByTestId('connector-custom-transport'), {
+      target: { value: 'stdio' },
+    });
+    // The URL / auth inputs are for remote transports only.
+    expect(screen.queryByTestId('connector-custom-url')).toBeNull();
+    fireEvent.change(screen.getByTestId('connector-custom-command'), {
+      target: { value: 'npx' },
+    });
+    fireEvent.change(screen.getByTestId('connector-custom-args'), {
+      target: { value: '-y\n@modelcontextprotocol/server-demo' },
+    });
+    fireEvent.change(screen.getByTestId('connector-custom-env'), {
+      target: { value: 'DEMO_TOKEN=abc' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('connector-custom-add'));
+    });
+
+    const opts = callsTo('/api/v2/connectors/custom')[0][1] as RequestInit;
+    expect(JSON.parse(opts.body as string)).toEqual({
+      name: 'Local',
+      transport: 'stdio',
+      auth_type: 'none',
+      command: 'npx',
+      args: ['-y', '@modelcontextprotocol/server-demo'],
+      env: { DEMO_TOKEN: 'abc' },
+    });
   });
 
   it('shows the backend detail when adding fails', async () => {

@@ -97,7 +97,7 @@ def test_a_failed_probe_lands_on_the_card(monkeypatch):
     assert "connection refused" in card["enabled_error"]
 
 
-def test_oauth_servers_are_stored_but_cannot_connect():
+def test_oauth_servers_connect_through_the_sdk(monkeypatch):
     client = _client()
     response = client.post(
         "/api/v2/connectors/custom",
@@ -105,10 +105,15 @@ def test_oauth_servers_are_stored_but_cannot_connect():
     )
     assert response.status_code == 200
     assert response.json()["auth_type"] == "oauth2"
+    seen: list = []
+    monkeypatch.setattr(
+        mcp, "probe_server",
+        lambda connector: seen.append(connector.auth_type) or [_tool("search")])
 
     response = client.post("/api/v2/connectors/custom-demo/connect")
-    assert response.status_code == 502
-    assert "unauthenticated" in response.json()["detail"]
+    assert response.status_code == 200
+    assert seen == ["oauth2"]
+    assert response.json()["connected"] is True
 
 
 def test_access_round_trip_and_validation():
@@ -187,3 +192,68 @@ def test_project_update_rejects_a_bad_connector_list(tmp_path):
         json={"enabled_connectors": "custom-demo"},
     )
     assert response.status_code == 400
+
+
+def test_add_stdio_server_returns_its_shape_and_hides_secret_values():
+    client = _client()
+    response = client.post(
+        "/api/v2/connectors/custom",
+        json={
+            "name": "Local",
+            "transport": "stdio",
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-demo"],
+            "env": {"DEMO_TOKEN": "super-secret"},
+        },
+    )
+    assert response.status_code == 200
+    card = response.json()
+    assert card["transport"] == "stdio"
+    assert card["server_url"] is None
+    assert card["command"] == "npx"
+    assert card["args"] == ["-y", "@modelcontextprotocol/server-demo"]
+    assert card["env_names"] == ["DEMO_TOKEN"]
+    assert "super-secret" not in str(card)
+
+
+def test_static_header_values_never_come_back_to_the_card():
+    client = _client()
+    client.post(
+        "/api/v2/connectors/custom",
+        json={
+            "name": "Remote",
+            "url": "https://example.com/mcp",
+            "transport": "sse",
+            "headers": {"Authorization": "Bearer super-secret"},
+        },
+    )
+
+    card = client.get("/api/v2/connectors").json()["connectors"][0]
+    assert card["transport"] == "sse"
+    assert card["header_names"] == ["Authorization"]
+    assert "super-secret" not in str(card)
+
+
+def test_agent_held_connectors_come_from_the_live_registry():
+    from keeper import agent_connectors
+
+    client = _client()
+    agent_connectors.configure()
+    assert client.get("/api/v2/connectors/agent-held").json() == {"agents": []}
+
+    agent_connectors.record("claude-code", [
+        {"name": "claude.ai Gmail", "status": "connected"},
+        {"name": "codex_app", "status": "connected"},
+        {"name": "switched-off", "status": "disabled"},
+    ])
+
+    body = client.get("/api/v2/connectors/agent-held").json()
+    assert len(body["agents"]) == 1
+    row = body["agents"][0]
+    assert row["id"] == "claude-code"
+    assert row["connectors"] == [{
+        "name": "Gmail",
+        "raw_name": "claude.ai Gmail",
+        "status": "connected",
+    }]
+    assert row["last_seen"].endswith("Z")

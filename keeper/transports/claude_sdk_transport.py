@@ -859,22 +859,72 @@ class ClaudeSDKTransport(AgentTransport):
                     event_type="error", data=data,
                     raw_text=f"Error: {error_text}"))
             self._turn_limited = False
+            # claude.ai 连接器常在 init 里还是 pending，回合结束后问一次。
+            self._maybe_ask_mcp_status()
 
         elif isinstance(msg, SystemMessage):
             data = getattr(msg, "data", None) or {}
             session_id = data.get("session_id") if isinstance(data, dict) else None
             # 只有真正的 init 帧建立 resume 身份；TaskStarted/Progress 等
             # SystemMessage 子类也带 session_id，不能伪装成线程创建。
-            if (getattr(msg, "subtype", None) == "init"
-                    and isinstance(session_id, str) and session_id
-                    and session_id != self._session_id):
-                self._note_session_id(session_id)
-                events.append(TransportEvent(
-                    event_type="thread_started",
-                    data={"session_id": session_id, "model": self._last_model},
-                ))
+            if getattr(msg, "subtype", None) == "init":
+                if (isinstance(session_id, str) and session_id
+                        and session_id != self._session_id):
+                    self._note_session_id(session_id)
+                    events.append(TransportEvent(
+                        event_type="thread_started",
+                        data={"session_id": session_id, "model": self._last_model},
+                    ))
+                if isinstance(data, dict):
+                    # Claude Code 自己的 MCP 服务器（claude.ai 连接器、插件
+                    # 服务器）：只记录名字与状态，供设置页只读展示。
+                    self._report_mcp_servers(data.get("mcp_servers"))
 
         return events
+
+    # Agent-held connectors: Claude's own MCP servers, as it reports them.
+    # Every turn's init lists them; claude.ai servers are often still
+    # ``pending`` there, so one get_mcp_status after such a turn settles it.
+    _mcp_pending = False
+    _mcp_status_task: asyncio.Task | None = None
+    #: The whole budget of that one follow-up request.
+    MCP_STATUS_BUDGET_S = 10.0
+
+    def _report_mcp_servers(self, mcp_servers) -> None:
+        from keeper.agent_connectors import claude_servers
+
+        servers = claude_servers(mcp_servers)
+        if servers is None:
+            return
+        self._mcp_pending = any(s["status"] == "pending" for s in servers)
+        self._publish_mcp_servers(servers)
+
+    def _maybe_ask_mcp_status(self) -> None:
+        """Once per process, after a turn whose init said ``pending``, in the
+        background: never delays the turn's end or the next dispatch."""
+        if (not self._mcp_pending or self._mcp_status_task is not None
+                or self._mcp_servers_sink is None or self._client is None):
+            return
+        try:
+            self._mcp_status_task = asyncio.get_running_loop().create_task(
+                self._ask_mcp_status(), name=f"sdk-mcp-status-{id(self)}")
+        except RuntimeError:
+            pass
+
+    async def _ask_mcp_status(self) -> None:
+        from keeper.agent_connectors import claude_servers
+
+        try:
+            result = await asyncio.wait_for(
+                self._client.get_mcp_status(), self.MCP_STATUS_BUDGET_S)
+        except Exception:  # noqa: BLE001 — display data only
+            logger.debug(
+                "ClaudeSDKTransport: get_mcp_status failed", exc_info=True)
+            return
+        servers = claude_servers(
+            result.get("mcpServers") if isinstance(result, dict) else None)
+        if servers is not None:
+            self._publish_mcp_servers(servers)
 
 
 __all__ = ["ClaudeSDKTransport", "HAS_SDK"]

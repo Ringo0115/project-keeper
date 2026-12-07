@@ -4,24 +4,36 @@
 
 """MCP connector client (Settings → Connectors).
 
-keeper's connectors are user-added remote MCP servers (Streamable HTTP). This
-module owns three things:
+keeper's connectors are user-added MCP servers. Three transports are supported:
+
+* ``streamable-http`` (default) — the current remote MCP transport.
+* ``sse`` — the older HTTP+SSE remote transport, kept for servers that never
+  moved to Streamable HTTP.
+* ``stdio`` — a local server spawned as a subprocess (``command`` + ``args`` +
+  ``env`` + ``cwd``), the shape most npx/uvx MCP servers ship in.
+
+This module owns three things:
 
 * ``keeper_home()/mcp_connectors.json`` — the custom servers, their last probe
   (connected flag, tool list, error) and per-connector agent access.
 * A lazily started background event loop that runs the MCP SDK's async
   transports. keeper's ``Tool.execute`` is synchronous and runs in a worker
   thread, so a call hops onto that loop and blocks the tool thread until the
-  remote server answers.
+  server answers.
 * ``MCPTool`` shims: every cached remote tool becomes a keeper ``Tool`` named
   ``mcp__<connector-id>__<tool>``. Risk follows the server's MCP
   ``readOnlyHint`` annotation and fails closed to ``external``, so keeper's
   approval layer asks before every remote write.
 
-The shape follows Orbital's ``agent_os/connectors/{manager,reflection}.py``
-(design only — no code copied). keeper has no OAuth flow: custom servers are
-``auth_type="none"``; the field exists so the settings card keeps the shape the
-SPA expects.
+Authentication: ``none`` (optionally with static headers, e.g. an API key),
+or ``oauth2``. OAuth uses the MCP SDK's OAuth 2.1 client (protected-resource
+and authorization-server discovery, dynamic client registration, PKCE) with a
+loopback callback listener; tokens live in ``keeper_home()/mcp_oauth.json``
+(0600 on POSIX). The blocking Connect request the settings SPA already makes
+is exactly the right shape for that browser flow.
+
+The shape follows Orbital's ``agent_os/connectors/{manager,reflection,oauth}.py``
+(design only — no code copied).
 """
 
 from __future__ import annotations
@@ -29,28 +41,41 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import threading
-from contextlib import asynccontextmanager
+import webbrowser
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Iterable
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from keeper.atomic_write import atomic_write_text
 from keeper.projects import RegistryError, keeper_home, load_registry
 from keeper.tools.base import Tool, ToolResult, error
 
 FILE_NAME = "mcp_connectors.json"
+OAUTH_FILE_NAME = "mcp_oauth.json"
 VERSION = 1
+
+#: How a connector reaches its server. ``stdio`` is local (no URL); the two
+#: HTTP transports are remote. Unknown values fall back to the default so a
+#: hand-edited file never makes the whole store unreadable.
+TRANSPORTS = ("streamable-http", "sse", "stdio")
+DEFAULT_TRANSPORT = "streamable-http"
+REMOTE_TRANSPORTS = frozenset({"streamable-http", "sse"})
 
 AUTH_TYPES = {"none", "oauth2"}
 ACCESS_MODES = ("all", "selected")
 DEFAULT_ACCESS = {"mode": "all", "agents": []}
 
 #: Remote servers are network-bound; these are upper bounds for one probe or
-#: one tool call. The MCP SDK keeps its own HTTP timeouts too.
+#: one tool call. The MCP SDK keeps its own HTTP timeouts too. An OAuth connect
+#: adds a browser round-trip, so it gets the SPA's already-modelled budget.
 PROBE_TIMEOUT_SECONDS = 30.0
+AUTH_TIMEOUT_SECONDS = 300.0
 CALL_TIMEOUT_SECONDS = 60.0
 
 #: OpenAI / Anthropic function names allow ``[A-Za-z0-9_-]{1,64}``.
@@ -73,8 +98,17 @@ class ConnectorError(RuntimeError):
 class MCPConnector:
     id: str
     name: str
-    url: str
+    url: str = ""
     auth_type: str = "none"
+    transport: str = DEFAULT_TRANSPORT
+    #: stdio only. ``env`` is merged over the SDK's safe inherited environment.
+    command: str = ""
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str | None = None
+    #: Static request headers for the two HTTP transports (an API key, a
+    #: tenant header). Never sent to a stdio server.
+    headers: dict[str, str] = field(default_factory=dict)
     connected: bool = False
     last_error: str | None = None
     #: Cached output of ``tools/list``: ``{name, description, input_schema,
@@ -91,6 +125,12 @@ class MCPConnector:
             "name": self.name,
             "url": self.url,
             "auth_type": self.auth_type,
+            "transport": self.transport,
+            "command": self.command,
+            "args": list(self.args),
+            "env": dict(self.env),
+            "cwd": self.cwd,
+            "headers": dict(self.headers),
             "connected": self.connected,
             "last_error": self.last_error,
             "tools": [dict(t) for t in self.tools],
@@ -107,16 +147,29 @@ class MCPConnector:
             raise ValueError("connector entry is not an object")
         cid = data.get("id")
         name = data.get("name")
-        url = data.get("url")
         if not isinstance(cid, str) or not cid:
             raise ValueError("connector id is missing")
         if not isinstance(name, str) or not name:
             raise ValueError(f"connector {cid} name is missing")
-        if not isinstance(url, str) or not url:
+        transport = data.get("transport", DEFAULT_TRANSPORT)
+        if transport not in TRANSPORTS:
+            transport = DEFAULT_TRANSPORT
+        url = data.get("url")
+        command = data.get("command")
+        url = url if isinstance(url, str) else ""
+        command = command if isinstance(command, str) else ""
+        if transport == "stdio":
+            if not command:
+                raise ValueError(f"connector {cid} command is missing")
+        elif not url:
             raise ValueError(f"connector {cid} url is missing")
         auth_type = data.get("auth_type", "none")
         if auth_type not in AUTH_TYPES:
             raise ValueError(f"connector {cid} auth_type is invalid")
+        if transport == "stdio" and auth_type != "none":
+            # A local process authenticates through its environment; keeper's
+            # browser OAuth flow only applies to an HTTP endpoint.
+            auth_type = "none"
         raw_tools = data.get("tools")
         tools = _clean_tools(raw_tools if isinstance(raw_tools, list) else [])
         overrides = data.get("tool_overrides")
@@ -135,12 +188,34 @@ class MCPConnector:
             name=name,
             url=url,
             auth_type=auth_type,
+            transport=transport,
+            command=command,
+            args=_clean_str_list(data.get("args")),
+            env=_clean_str_map(data.get("env")),
+            cwd=data.get("cwd") if isinstance(data.get("cwd"), str) and data.get("cwd") else None,
+            headers=_clean_str_map(data.get("headers")),
             connected=bool(data.get("connected", False)),
             last_error=data.get("last_error") if isinstance(data.get("last_error"), str) else None,
             tools=tools,
             tool_overrides=tool_overrides,
             access={"mode": mode, "agents": agents},
         )
+
+
+def _clean_str_list(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+    return [item for item in raw if isinstance(item, str)]
+
+
+def _clean_str_map(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(key): str(value)
+        for key, value in raw.items()
+        if isinstance(key, str) and key and isinstance(value, str)
+    }
 
 
 def _clean_tools(raw: Iterable[Any]) -> list[dict]:
@@ -213,7 +288,12 @@ def _save(connectors: list[MCPConnector]) -> None:
         "version": VERSION,
         "servers": [connector.to_dict() for connector in connectors],
     }
-    atomic_write_text(_path(), json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    path = _path()
+    atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    # The store may hold static headers / stdio env values (API keys).
+    if os.name != "nt":
+        with suppress(OSError):
+            os.chmod(path, 0o600)
 
 
 def _write(mutate: Callable[[list[MCPConnector]], Any]) -> Any:
@@ -244,15 +324,55 @@ def validate_url(url: str) -> None:
         raise ConnectorError("server URL must be an http(s)://host[/path] address")
 
 
-def add_custom(name: str, url: str, auth_type: str = "none") -> MCPConnector:
-    """Register a Tier-0 custom server. It starts disconnected; Connect probes."""
+def add_custom(
+    name: str,
+    url: str = "",
+    auth_type: str = "none",
+    *,
+    transport: str = DEFAULT_TRANSPORT,
+    command: str = "",
+    args: Iterable[str] | None = None,
+    env: dict[str, str] | None = None,
+    cwd: str | None = None,
+    headers: dict[str, str] | None = None,
+) -> MCPConnector:
+    """Register a Tier-0 custom server. It starts disconnected; Connect probes.
+
+    ``transport`` picks the shape: a remote URL (Streamable HTTP / SSE) or a
+    local stdio command. The keyword arguments keep the old
+    ``add_custom(name, url, auth_type)`` call sites working.
+    """
     name = (name or "").strip()
     url = (url or "").strip()
+    command = (command or "").strip()
     if not name:
         raise ConnectorError("connector name is required")
+    if transport not in TRANSPORTS:
+        raise ConnectorError(f"unsupported transport {transport!r}")
     if auth_type not in AUTH_TYPES:
         raise ConnectorError(f"unsupported auth_type {auth_type!r}")
-    validate_url(url)
+
+    cleaned_args = _clean_str_list(list(args or ()))
+    cleaned_env = _clean_str_map(env)
+    cleaned_headers = _clean_str_map(headers)
+    clean_cwd = (cwd or "").strip() or None
+
+    if transport == "stdio":
+        if not command:
+            raise ConnectorError("local stdio servers need a command")
+        if auth_type != "none":
+            raise ConnectorError(
+                "stdio servers do not use keeper's OAuth flow; "
+                "pass credentials through their environment instead")
+        url = ""
+        cleaned_headers = {}
+    else:
+        validate_url(url)
+        command = ""
+        cleaned_args = []
+        cleaned_env = {}
+        clean_cwd = None
+
     slug = slugify(name)
     if not slug:
         raise ConnectorError("connector name must contain at least one letter or digit")
@@ -261,7 +381,18 @@ def add_custom(name: str, url: str, auth_type: str = "none") -> MCPConnector:
     def mutate(connectors: list[MCPConnector]) -> MCPConnector:
         if any(c.id == cid for c in connectors):
             raise ConnectorError(f"connector {cid} already exists")
-        connector = MCPConnector(id=cid, name=name, url=url, auth_type=auth_type)
+        connector = MCPConnector(
+            id=cid,
+            name=name,
+            url=url,
+            auth_type=auth_type,
+            transport=transport,
+            command=command,
+            args=cleaned_args,
+            env=cleaned_env,
+            cwd=clean_cwd,
+            headers=cleaned_headers,
+        )
         connectors.append(connector)
         return connector
 
@@ -276,7 +407,10 @@ def remove_connector(connector_id: str) -> bool:
                 return True
         return False
 
-    return _write(mutate)
+    removed = _write(mutate)
+    if removed:
+        clear_oauth(connector_id)
+    return removed
 
 
 def _update(connector_id: str, update: Callable[[MCPConnector], None]) -> MCPConnector:
@@ -314,7 +448,9 @@ def disconnect(connector_id: str) -> MCPConnector:
         connector.last_error = None
         connector.tools = []
 
-    return _update(connector_id, update)
+    connector = _update(connector_id, update)
+    clear_oauth(connector_id)
+    return connector
 
 
 def set_access(connector_id: str, mode: str, agents: Iterable[str]) -> MCPConnector:
@@ -335,6 +471,277 @@ def allows(connector: MCPConnector, agent_id: str) -> bool:
     if connector.access.get("mode") != "selected":
         return True
     return agent_id in connector.access.get("agents", [])
+
+
+# ---------------------------------------------------------------------------
+# OAuth 2.1 (MCP SDK) — token store + loopback callback
+# ---------------------------------------------------------------------------
+
+_OAUTH_LOCK = threading.RLock()
+
+
+def _oauth_path() -> Path:
+    return keeper_home() / OAUTH_FILE_NAME
+
+
+def _load_oauth() -> dict:
+    """``{connector_id: {"tokens": ..., "client_info": ...}}``; damaged = {}."""
+    try:
+        raw = _oauth_path().read_text(encoding="utf-8")
+    except (FileNotFoundError, OSError):
+        return {}
+    try:
+        data = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        return {}
+    servers = data.get("servers") if isinstance(data, dict) else None
+    if not isinstance(servers, dict):
+        return {}
+    return {
+        cid: entry for cid, entry in servers.items()
+        if isinstance(cid, str) and isinstance(entry, dict)
+    }
+
+
+def _save_oauth(servers: dict) -> None:
+    path = _oauth_path()
+    atomic_write_text(
+        path,
+        json.dumps({"version": VERSION, "servers": servers},
+                   ensure_ascii=False, indent=2) + "\n",
+    )
+    if os.name != "nt":
+        with suppress(OSError):
+            os.chmod(path, 0o600)
+
+
+def clear_oauth(connector_id: str) -> None:
+    """Drop one connector's tokens and registered client (disconnect/remove)."""
+    with _OAUTH_LOCK:
+        servers = _load_oauth()
+        if connector_id in servers:
+            del servers[connector_id]
+            _save_oauth(servers)
+
+
+class _TokenStore:
+    """The MCP SDK ``TokenStorage`` protocol over keeper's JSON file."""
+
+    def __init__(self, connector_id: str) -> None:
+        self.connector_id = connector_id
+
+    def _entry(self) -> dict:
+        with _OAUTH_LOCK:
+            entry = _load_oauth().get(self.connector_id)
+        return dict(entry) if isinstance(entry, dict) else {}
+
+    def _put(self, key: str, value: dict) -> None:
+        with _OAUTH_LOCK:
+            servers = _load_oauth()
+            entry = servers.get(self.connector_id)
+            entry = dict(entry) if isinstance(entry, dict) else {}
+            entry[key] = value
+            servers[self.connector_id] = entry
+            _save_oauth(servers)
+
+    async def get_tokens(self):
+        from mcp.shared.auth import OAuthToken
+
+        raw = self._entry().get("tokens")
+        if not isinstance(raw, dict):
+            return None
+        try:
+            return OAuthToken.model_validate(raw)
+        except Exception:  # noqa: BLE001 — a stale token reads as no token
+            return None
+
+    async def set_tokens(self, tokens) -> None:
+        self._put("tokens", tokens.model_dump(mode="json", exclude_none=True))
+
+    async def get_client_info(self):
+        from mcp.shared.auth import OAuthClientInformationFull
+
+        raw = self._entry().get("client_info")
+        if not isinstance(raw, dict):
+            return None
+        try:
+            return OAuthClientInformationFull.model_validate(raw)
+        except Exception:  # noqa: BLE001
+            return None
+
+    async def set_client_info(self, client_info) -> None:
+        self._put(
+            "client_info",
+            client_info.model_dump(mode="json", exclude_none=True))
+
+
+class _OAuthCallbackHandler(BaseHTTPRequestHandler):
+    """One ``GET /callback`` from the browser, handed to the waiting flow."""
+
+    loopback: "_OAuthLoopback"
+
+    def do_GET(self) -> None:  # noqa: N802 — BaseHTTPRequestHandler's name
+        parsed = urlparse(self.path)
+        if parsed.path != "/callback":
+            self.send_error(404)
+            return
+        query = parse_qs(parsed.query)
+        error = (query.get("error") or [None])[0]
+        code = (query.get("code") or [None])[0]
+        state = (query.get("state") or [None])[0]
+        iss = (query.get("iss") or [None])[0]
+        if error:
+            self.loopback.fail(f"authorization failed: {error}")
+            heading, detail = "Authorization failed", error
+        elif not code:
+            self.loopback.fail("authorization returned no code")
+            heading, detail = "Authorization failed", "no authorization code"
+        else:
+            self.loopback.resolve(code, state, iss)
+            heading, detail = "keeper is authorized", "You can close this tab."
+        body = (
+            "<!doctype html><meta charset='utf-8'>"
+            f"<title>{heading}</title>"
+            "<body style='font-family:system-ui;padding:2rem'>"
+            f"<h1>{heading}</h1><p>{detail}</p></body>"
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+        return
+
+
+class _OAuthLoopback:
+    """A one-shot ``127.0.0.1`` callback listener for the browser flow.
+
+    The MCP SDK's OAuth client asks keeper to open a URL and then to return
+    the authorization code. Starting the listener first fixes the redirect
+    URI that goes into dynamic client registration.
+    """
+
+    def __init__(self) -> None:
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._future: asyncio.Future | None = None
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.redirect_uri = ""
+
+    def open(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._future = self._loop.create_future()
+        handler = type(
+            "_BoundOAuthCallbackHandler", (_OAuthCallbackHandler,),
+            {"loopback": self},
+        )
+        try:
+            self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        except OSError as exc:
+            raise ConnectorError(
+                f"cannot start the OAuth callback listener: {exc}") from exc
+        self._server.daemon_threads = True
+        port = self._server.server_address[1]
+        self.redirect_uri = f"http://127.0.0.1:{port}/callback"
+        self._thread = threading.Thread(
+            target=self._server.serve_forever,
+            name="keeper-mcp-oauth",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _settle(self, kind: str, value: Any) -> None:
+        loop, future = self._loop, self._future
+        if loop is None or future is None or future.done():
+            return
+
+        def apply() -> None:
+            if future.done():
+                return
+            if kind == "ok":
+                future.set_result(value)
+            else:
+                future.set_exception(ConnectorError(value))
+
+        loop.call_soon_threadsafe(apply)
+
+    def resolve(self, code: str, state: str | None, iss: str | None) -> None:
+        self._settle("ok", (code, state, iss))
+
+    def fail(self, message: str) -> None:
+        self._settle("error", message)
+
+    async def redirect(self, url: str) -> None:
+        await asyncio.to_thread(webbrowser.open, url)
+
+    async def wait(self):
+        from mcp.client.auth import AuthorizationCodeResult
+
+        if self._future is None:
+            raise ConnectorError("OAuth callback listener was not started")
+        try:
+            code, state, iss = await asyncio.wait_for(
+                asyncio.shield(self._future), AUTH_TIMEOUT_SECONDS)
+        except TimeoutError:
+            raise ConnectorError(
+                "timed out waiting for browser authorization") from None
+        return AuthorizationCodeResult(code=code, state=state, iss=iss)
+
+    def close(self) -> None:
+        server = self._server
+        self._server = None
+        if server is not None:
+            with suppress(OSError):
+                server.shutdown()
+            with suppress(OSError):
+                server.server_close()
+
+
+def _oauth_provider(connector: MCPConnector, loopback: _OAuthLoopback | None):
+    """The SDK's OAuth client, backed by keeper's token file.
+
+    Without a live ``loopback`` (tool calls after Connect) the provider still
+    uses stored tokens and can refresh them; a server demanding a fresh
+    browser grant instead surfaces a card-sized error.
+    """
+    from mcp.client.auth import OAuthClientProvider
+    from mcp.shared.auth import OAuthClientMetadata
+
+    redirect_uri = (
+        loopback.redirect_uri if loopback is not None
+        else "http://127.0.0.1:33418/callback"
+    )
+    metadata = OAuthClientMetadata(
+        client_name="keeper",
+        redirect_uris=[redirect_uri],
+        grant_types=["authorization_code", "refresh_token"],
+        response_types=["code"],
+        token_endpoint_auth_method="none",
+    )
+
+    async def redirect_handler(url: str) -> None:
+        if loopback is None:
+            raise ConnectorError(
+                "MCP server needs authorization; connect it again in "
+                "Settings → Connectors")
+        await loopback.redirect(url)
+
+    async def callback_handler():
+        if loopback is None:
+            raise ConnectorError(
+                "MCP server needs authorization; connect it again in "
+                "Settings → Connectors")
+        return await loopback.wait()
+
+    return OAuthClientProvider(
+        connector.url,
+        metadata,
+        _TokenStore(connector.id),
+        redirect_handler=redirect_handler,
+        callback_handler=callback_handler,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -374,40 +781,72 @@ def _tool_info(tool: Any) -> dict:
 
 
 @asynccontextmanager
-async def _open_session(connector: MCPConnector):
+async def _open_session(connector: MCPConnector, loopback: "_OAuthLoopback | None" = None):
     """Open one initialized MCP session; the context owns the transport.
 
     Imports live here so keeper still starts (and every non-MCP feature still
     works) when the optional SDK is missing or fails to load.
     """
     from mcp import ClientSession
-    from mcp.client.streamable_http import streamable_http_client
 
-    async with streamable_http_client(connector.url) as streams:
-        # v2 yields ``(read, write)``; tolerate a 3-tuple from older SDKs too.
-        read, write = streams[0], streams[1]
-        async with ClientSession(read, write) as session:
-            await session.initialize()
-            yield session
+    if connector.transport == "stdio":
+        from mcp import StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        params = StdioServerParameters(
+            command=connector.command,
+            args=list(connector.args),
+            env=dict(connector.env) or None,
+            cwd=connector.cwd,
+        )
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                yield session
+        return
+
+    auth = _oauth_provider(connector, loopback) if connector.auth_type == "oauth2" else None
+    headers = dict(connector.headers) or None
+
+    if connector.transport == "sse":
+        from mcp.client.sse import sse_client
+
+        async with sse_client(connector.url, headers=headers, auth=auth) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                yield session
+        return
+
+    from mcp.client.streamable_http import streamable_http_client
+    from mcp.shared._httpx_utils import create_mcp_http_client
+
+    http_client = create_mcp_http_client(headers=headers, auth=auth)
+    async with http_client:
+        async with streamable_http_client(
+            connector.url, http_client=http_client
+        ) as streams:
+            # v2 yields ``(read, write)``; tolerate a 3-tuple from older SDKs.
+            read, write = streams[0], streams[1]
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                yield session
 
 
 async def _probe_async(connector: MCPConnector) -> list[dict]:
-    if connector.auth_type != "none":
-        raise ConnectorError(
-            "keeper currently supports unauthenticated custom MCP servers only "
-            "(auth_type must be 'none')"
-        )
-    async with _open_session(connector) as session:
-        result = await session.list_tools()
+    loopback = None
+    if connector.auth_type == "oauth2":
+        loopback = _OAuthLoopback()
+        loopback.open()
+    try:
+        async with _open_session(connector, loopback=loopback) as session:
+            result = await session.list_tools()
+    finally:
+        if loopback is not None:
+            loopback.close()
     return [_tool_info(tool) for tool in getattr(result, "tools", []) or []]
 
 
 async def _call_async(connector: MCPConnector, tool: str, arguments: dict):
-    if connector.auth_type != "none":
-        raise ConnectorError(
-            "keeper currently supports unauthenticated custom MCP servers only "
-            "(auth_type must be 'none')"
-        )
     async with _open_session(connector) as session:
         return await session.call_tool(tool, arguments or {})
 
@@ -453,9 +892,18 @@ _RUNTIME = _LoopThread()
 
 
 def probe_server(connector: MCPConnector) -> list[dict]:
-    """Connect, initialize, and list tools. Blocking; called from a thread."""
+    """Connect, initialize, and list tools. Blocking; called from a thread.
+
+    An OAuth connect also waits for browser consent, so it gets the longer
+    budget the SPA's blocking Connect call was designed around.
+    """
+    timeout = (
+        AUTH_TIMEOUT_SECONDS
+        if connector.auth_type == "oauth2"
+        else PROBE_TIMEOUT_SECONDS
+    )
     try:
-        return _RUNTIME.run(_probe_async(connector), PROBE_TIMEOUT_SECONDS)
+        return _RUNTIME.run(_probe_async(connector), timeout)
     except ConnectorError:
         raise
     except Exception as exc:  # noqa: BLE001 — surfaced on the settings card

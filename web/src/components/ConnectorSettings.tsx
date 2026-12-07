@@ -60,6 +60,30 @@ function isCustom(c: Connector): boolean {
   return c.id.startsWith('custom-');
 }
 
+type ConnectorTransport = 'streamable-http' | 'sse' | 'stdio';
+
+/** One entry per non-empty line (args are passed verbatim). */
+function lines(value: string): string[] {
+  return value
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** ``KEY=value`` (env) or ``Name: value`` (headers); the first separator wins
+ *  so a header value may itself contain a colon. */
+function pairs(value: string, separator: '=' | ':'): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of lines(value)) {
+    const index = line.indexOf(separator);
+    if (index <= 0) continue;
+    const key = line.slice(0, index).trim();
+    const val = line.slice(index + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
+
 /**
  * The slot for a small "comes from" mark beside a connector's name: the
  * logo of the agent the connector came from. Nothing supplies an origin yet
@@ -94,10 +118,18 @@ export default function ConnectorSettings() {
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [cardError, setCardError] = useState<CardError | null>(null);
 
-  // Custom MCP server add form.
+  // Custom MCP server add form. Remote transports take a URL (+ optional
+  // static headers); stdio takes a command line, args, env and cwd.
   const [customName, setCustomName] = useState('');
+  const [customTransport, setCustomTransport] =
+    useState<ConnectorTransport>('streamable-http');
   const [customUrl, setCustomUrl] = useState('');
   const [customAuth, setCustomAuth] = useState<'none' | 'oauth2'>('none');
+  const [customHeaders, setCustomHeaders] = useState('');
+  const [customCommand, setCustomCommand] = useState('');
+  const [customArgs, setCustomArgs] = useState('');
+  const [customEnv, setCustomEnv] = useState('');
+  const [customCwd, setCustomCwd] = useState('');
   const [adding, setAdding] = useState(false);
   const [customError, setCustomError] = useState('');
 
@@ -230,23 +262,44 @@ export default function ConnectorSettings() {
     }
   }
 
+  const isStdio = customTransport === 'stdio';
+  const canAdd = Boolean(customName.trim()) && (isStdio ? Boolean(customCommand.trim()) : Boolean(customUrl.trim()));
+
   async function handleAddCustom(ev: React.FormEvent) {
     ev.preventDefault();
-    if (!customName.trim() || !customUrl.trim()) return;
+    if (!canAdd) return;
     setCustomError('');
     setAdding(true);
+    const payload: Record<string, unknown> = {
+      name: customName.trim(),
+      transport: customTransport,
+      // A local process authenticates through its env, not a browser flow.
+      auth_type: isStdio ? 'none' : customAuth,
+    };
+    if (isStdio) {
+      payload.command = customCommand.trim();
+      payload.args = lines(customArgs);
+      payload.env = pairs(customEnv, '=');
+      if (customCwd.trim()) payload.cwd = customCwd.trim();
+    } else {
+      payload.url = customUrl.trim();
+      const headers = pairs(customHeaders, ':');
+      if (Object.keys(headers).length) payload.headers = headers;
+    }
     try {
       await api('/api/v2/connectors/custom', {
         method: 'POST',
-        body: JSON.stringify({
-          name: customName.trim(),
-          url: customUrl.trim(),
-          auth_type: customAuth,
-        }),
+        body: JSON.stringify(payload),
       });
       setCustomName('');
+      setCustomTransport('streamable-http');
       setCustomUrl('');
       setCustomAuth('none');
+      setCustomHeaders('');
+      setCustomCommand('');
+      setCustomArgs('');
+      setCustomEnv('');
+      setCustomCwd('');
       await refresh();
     } catch (e) {
       setCustomError(e instanceof ApiError ? e.detail : t('connectors.custom.error'));
@@ -424,7 +477,7 @@ export default function ConnectorSettings() {
       <AgentHeldConnectors />
 
       {/* Custom MCP server (Tier-0, Spec 011 §3): a power-user escape hatch —
-          paste a server URL, no catalog work required. */}
+          a remote URL or a local stdio command, no catalog work required. */}
       <form onSubmit={handleAddCustom} className="mt-4 pt-3 border-t border-border">
         <LabelWithHint hint={t('connectors.custom.hint')}>
           {t('connectors.custom.heading')}
@@ -440,26 +493,95 @@ export default function ConnectorSettings() {
               data-testid="connector-custom-name"
               className="w-40 max-md:w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150"
             />
-            <input
-              type="text"
-              value={customUrl}
-              onChange={(e) => setCustomUrl(e.target.value)}
-              placeholder={t('connectors.custom.url.placeholder')}
-              aria-label={t('connectors.custom.url.label')}
-              data-testid="connector-custom-url"
-              className="flex-1 text-body font-mono bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150"
-            />
             <Select
-              value={customAuth}
-              onChange={(e) => setCustomAuth(e.target.value as 'none' | 'oauth2')}
-              aria-label={t('connectors.custom.auth.label')}
-              data-testid="connector-custom-auth"
+              value={customTransport}
+              onChange={(e) => setCustomTransport(e.target.value as ConnectorTransport)}
+              aria-label={t('connectors.custom.transport.label')}
+              data-testid="connector-custom-transport"
               className="text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary focus:outline-none focus:border-accent transition-all duration-150"
             >
-              <option value="none">{t('connectors.custom.auth.none')}</option>
-              <option value="oauth2">{t('connectors.custom.auth.oauth2')}</option>
+              <option value="streamable-http">{t('connectors.custom.transport.http')}</option>
+              <option value="sse">{t('connectors.custom.transport.sse')}</option>
+              <option value="stdio">{t('connectors.custom.transport.stdio')}</option>
             </Select>
+            {!isStdio && (
+              <input
+                type="text"
+                value={customUrl}
+                onChange={(e) => setCustomUrl(e.target.value)}
+                placeholder={t('connectors.custom.url.placeholder')}
+                aria-label={t('connectors.custom.url.label')}
+                data-testid="connector-custom-url"
+                className="flex-1 text-body font-mono bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150"
+              />
+            )}
+            {!isStdio && (
+              <Select
+                value={customAuth}
+                onChange={(e) => setCustomAuth(e.target.value as 'none' | 'oauth2')}
+                aria-label={t('connectors.custom.auth.label')}
+                data-testid="connector-custom-auth"
+                className="text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary focus:outline-none focus:border-accent transition-all duration-150"
+              >
+                <option value="none">{t('connectors.custom.auth.none')}</option>
+                <option value="oauth2">{t('connectors.custom.auth.oauth2')}</option>
+              </Select>
+            )}
           </div>
+
+          {isStdio ? (
+            <>
+              <div className="flex gap-2 max-md:flex-col">
+                <input
+                  type="text"
+                  value={customCommand}
+                  onChange={(e) => setCustomCommand(e.target.value)}
+                  placeholder={t('connectors.custom.command.placeholder')}
+                  aria-label={t('connectors.custom.command.label')}
+                  data-testid="connector-custom-command"
+                  className="flex-1 text-body font-mono bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150"
+                />
+                <input
+                  type="text"
+                  value={customCwd}
+                  onChange={(e) => setCustomCwd(e.target.value)}
+                  placeholder={t('connectors.custom.cwd.placeholder')}
+                  aria-label={t('connectors.custom.cwd.label')}
+                  data-testid="connector-custom-cwd"
+                  className="w-64 max-md:w-full text-body font-mono bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150"
+                />
+              </div>
+              <textarea
+                value={customArgs}
+                onChange={(e) => setCustomArgs(e.target.value)}
+                placeholder={t('connectors.custom.args.placeholder')}
+                aria-label={t('connectors.custom.args.label')}
+                data-testid="connector-custom-args"
+                rows={2}
+                className="w-full text-body font-mono bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y"
+              />
+              <textarea
+                value={customEnv}
+                onChange={(e) => setCustomEnv(e.target.value)}
+                placeholder={t('connectors.custom.env.placeholder')}
+                aria-label={t('connectors.custom.env.label')}
+                data-testid="connector-custom-env"
+                rows={2}
+                className="w-full text-body font-mono bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y"
+              />
+            </>
+          ) : (
+            <textarea
+              value={customHeaders}
+              onChange={(e) => setCustomHeaders(e.target.value)}
+              placeholder={t('connectors.custom.headers.placeholder')}
+              aria-label={t('connectors.custom.headers.label')}
+              data-testid="connector-custom-headers"
+              rows={2}
+              className="w-full text-body font-mono bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y"
+            />
+          )}
+
           {customError && (
             <p className="text-caption text-error" role="alert" data-testid="connector-custom-error">
               {customError}
@@ -469,7 +591,7 @@ export default function ConnectorSettings() {
             <button
               type="submit"
               data-testid="connector-custom-add"
-              disabled={adding || !customName.trim() || !customUrl.trim()}
+              disabled={adding || !canAdd}
               className="text-caption font-medium text-white bg-accent rounded-lg px-4 py-2 hover:bg-accent/90 transition-all duration-150 disabled:opacity-50 max-md:min-h-[44px]"
             >
               {adding ? t('connectors.custom.adding') : t('connectors.custom.add')}

@@ -355,6 +355,7 @@ class CodexAppServerTransport(AgentTransport):
             await self._shutdown()
             raise
         await self._emit_thread_started()
+        self._schedule_mcp_status()
 
     async def _open_thread(self, workspace: str) -> None:
         # 续跑同一个 transport（例如 interrupt 后重启）也走 resume：
@@ -1161,6 +1162,31 @@ class CodexAppServerTransport(AgentTransport):
             self._turn_id = None
         await self._shutdown()
 
+    # Agent-held connectors: Codex's own MCP servers, asked once per start.
+    _mcp_status_task: asyncio.Task | None = None
+    MCP_STATUS_BUDGET_S = 10.0
+
+    def _schedule_mcp_status(self) -> None:
+        if self._mcp_servers_sink is None:
+            return
+        self._mcp_status_task = asyncio.create_task(
+            self._publish_mcp_status(), name=f"codex-mcpstatus-{id(self)}")
+
+    async def _publish_mcp_status(self) -> None:
+        from keeper.agent_connectors import codex_servers
+
+        try:
+            result = await self._request(
+                "mcpServerStatus/list",
+                {"threadId": self._thread_id, "detail": "toolsAndAuthOnly"},
+                timeout=self.MCP_STATUS_BUDGET_S,
+            )
+        except Exception:  # noqa: BLE001 — display data only
+            logger.debug(
+                "CodexTransport: mcpServerStatus/list failed", exc_info=True)
+            return
+        self._publish_mcp_servers(codex_servers(result))
+
     async def _shutdown(self) -> None:
         self._closing = True
         self._cancel_turn_timer()
@@ -1170,6 +1196,10 @@ class CodexAppServerTransport(AgentTransport):
                 await asyncio.gather(task, return_exceptions=True)
         self._reader_task = None
         self._stderr_task = None
+        if self._mcp_status_task is not None and not self._mcp_status_task.done():
+            self._mcp_status_task.cancel()
+            await asyncio.gather(self._mcp_status_task, return_exceptions=True)
+        self._mcp_status_task = None
         if self._popen is not None:
             if self._popen.stdin is not None:
                 try:

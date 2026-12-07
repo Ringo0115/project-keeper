@@ -47,11 +47,23 @@ _MANAGER_AGENT = {
 
 
 class CustomConnectorRequest(BaseModel):
-    """Body of ``POST /api/v2/connectors/custom`` (the SPA's add form)."""
+    """Body of ``POST /api/v2/connectors/custom`` (the SPA's add form).
+
+    ``url`` is required for the two HTTP transports and ignored for ``stdio``;
+    a stdio entry supplies ``command`` / ``args`` / ``env`` / ``cwd`` instead.
+    ``headers`` are static request headers for an HTTP server (an API key or
+    tenant header) and are never echoed back with their values.
+    """
 
     name: str
-    url: str
+    url: str = ""
     auth_type: str = "none"
+    transport: str = "streamable-http"
+    command: str = ""
+    args: list[str] = []
+    env: dict[str, str] = {}
+    cwd: str | None = None
+    headers: dict[str, str] = {}
 
 
 class AccessRequest(BaseModel):
@@ -69,7 +81,15 @@ def _serialize(connector: mcp.MCPConnector) -> dict:
         "icon": mcp.CONNECTOR_ICON,
         "auth_provider": connector.id,
         "auth_type": connector.auth_type,
-        "server_url": connector.url,
+        "server_url": connector.url or None,
+        "transport": connector.transport,
+        "command": connector.command,
+        "args": list(connector.args),
+        "cwd": connector.cwd,
+        # Names only: the values are secrets (an API key), and the card has no
+        # editor that would need them back.
+        "header_names": sorted(connector.headers),
+        "env_names": sorted(connector.env),
         "oauth_scopes": [],
         "tool_overrides": dict(connector.tool_overrides),
         "featured": False,
@@ -109,11 +129,37 @@ def register_connector_routes(app: FastAPI, runtimes=None) -> None:
     async def list_connector_agents():
         return {"agents": [dict(_MANAGER_AGENT)]}
 
+    @app.get("/api/v2/connectors/agent-held")
+    async def list_agent_held_connectors():
+        """The MCP servers a pinned Claude/Codex session reported as its own.
+
+        Read-only and names-only: the agent keeps its credentials; keeper just
+        shows what exists (``keeper/agent_connectors.py``).
+        """
+        from keeper import agent_connectors
+
+        rows = []
+        for agent in agent_connectors.known_agents():
+            row = agent_connectors.roster(agent)
+            if row is not None:
+                rows.append(row)
+        return {"agents": rows}
+
     @app.post("/api/v2/connectors/custom")
     async def add_custom_connector(body: CustomConnectorRequest):
         try:
             connector = await asyncio.to_thread(
-                mcp.add_custom, body.name, body.url, body.auth_type
+                lambda: mcp.add_custom(
+                    body.name,
+                    body.url,
+                    body.auth_type,
+                    transport=body.transport,
+                    command=body.command,
+                    args=body.args,
+                    env=body.env,
+                    cwd=body.cwd,
+                    headers=body.headers,
+                )
             )
         except mcp.ConnectorError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

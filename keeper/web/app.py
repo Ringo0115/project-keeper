@@ -135,6 +135,12 @@ def create_app() -> FastAPI:
     app = FastAPI(title="keeper", version="2.0")
     ws_manager = WebSocketManager()
 
+    # Agent-held connectors (the MCP servers a pinned Claude/Codex session
+    # reports as its own) live beside keeper's other runtime state.
+    from keeper import agent_connectors
+
+    agent_connectors.configure()
+
     # 8. WebSocket endpoint
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):

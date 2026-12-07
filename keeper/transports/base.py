@@ -158,5 +158,25 @@ class AgentTransport(ABC):
         """
         return False
 
+    # Agent-held connectors: the MCP servers the agent reports as its own
+    # (Claude's init / get_mcp_status, Codex's mcpServerStatus/list), as
+    # ``[{name, status}]``, handed to keeper's registry. Never raises.
+    _mcp_servers_sink = None
+
+    def set_mcp_servers_sink(self, sink) -> None:
+        """``sink(servers)`` receives each report."""
+        self._mcp_servers_sink = sink
+
+    def _publish_mcp_servers(self, servers) -> None:
+        sink = self._mcp_servers_sink
+        if sink is None or servers is None:
+            return
+        try:
+            sink(servers)
+        except Exception:  # noqa: BLE001 — display data only
+            import logging
+            logging.getLogger(__name__).debug(
+                "mcp servers sink failed", exc_info=True)
+
 
 __all__ = ["AgentTransport", "EVENT_TYPES", "TransportEvent"]

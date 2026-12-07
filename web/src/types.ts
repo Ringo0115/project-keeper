@@ -425,7 +425,16 @@ export interface Connector {
   icon: string;
   auth_provider: string;
   auth_type: ConnectorAuthType;
+  /** How keeper reaches the server; older daemons omit it (remote HTTP). */
+  transport?: 'streamable-http' | 'sse' | 'stdio';
   server_url: string | null;
+  /** stdio entries only: the spawned command line. */
+  command?: string;
+  args?: string[];
+  cwd?: string | null;
+  /** Header / env variable names only — values are never sent back. */
+  header_names?: string[];
+  env_names?: string[];
   oauth_scopes: string[];
   tool_overrides: Record<string, 'read' | 'write'>;
   /** Drives the onboarding "connect your accounts" card. */

@@ -82,15 +82,8 @@ async def settings_sub_agent_login_job_input(slug: str, jid: str):
 # ---------------------------------------------------------------------------
 # §5 connectors
 # ---------------------------------------------------------------------------
-# The real routes live in web/connector_routes.py (Settings → Connectors).
-# ``GET /api/v2/connectors/agent-held`` stays here: discovering the MCP servers
-# a CLI agent holds itself needs that agent's own report, which keeper does not
-# collect yet.
-
-@router.get("/api/v2/connectors/agent-held")
-async def connectors_agent_held():
-    # AgentHeldConnectorsResponse (types.ts:500)
-    return {"agents": []}
+# The real routes live in web/connector_routes.py (Settings → Connectors),
+# including GET /api/v2/connectors/agent-held (keeper/agent_connectors.py).
 
 
 # ---------------------------------------------------------------------------

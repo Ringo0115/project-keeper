@@ -574,6 +574,7 @@ class WorkerSessionRuntime:
                 rate_limit_sink=self._record_rate_limit,
                 seen_native_uuids=self.session.seen_native_uuids,
             )
+            self._attach_mcp_sink(transport, slug)
             return transport, argv
         if slug == "codex":
             from keeper.transports.codex_app_server import CodexAppServerTransport
@@ -586,8 +587,21 @@ class WorkerSessionRuntime:
                 thread_sink=self._on_thread_started,
                 rate_limit_sink=self._record_rate_limit,
             )
+            self._attach_mcp_sink(transport, slug)
             return transport, argv
         raise RuntimeError(f"unsupported worker agent: {slug}")
+
+    @staticmethod
+    def _attach_mcp_sink(transport: AgentTransport, slug: str) -> None:
+        """Route the agent's own MCP-server reports into keeper's registry."""
+        try:
+            from keeper.agent_connectors import make_sink
+
+            transport.set_mcp_servers_sink(make_sink(slug))
+        except Exception:  # noqa: BLE001 — discovery is optional
+            import logging
+            logging.getLogger(__name__).debug(
+                "could not attach the MCP-server sink", exc_info=True)
 
 
 __all__ = ["TransportApprover", "WorkerSessionRuntime"]

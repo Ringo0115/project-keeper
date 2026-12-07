@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import threading
+import urllib.request
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
@@ -47,7 +51,7 @@ def _patch_session(monkeypatch, tools, result=None):
     session = FakeSession(tools, result or _text_result("ok"))
 
     @asynccontextmanager
-    async def fake_open(connector):
+    async def fake_open(connector, loopback=None):
         yield session
 
     monkeypatch.setattr(mcp, "_open_session", fake_open)
@@ -128,7 +132,7 @@ def test_probe_failure_disconnects_and_keeps_a_card_error(monkeypatch):
     mcp.add_custom("Demo", "https://example.com/mcp")
 
     @asynccontextmanager
-    async def broken(connector):
+    async def broken(connector, loopback=None):
         raise RuntimeError("connection refused")
         yield  # pragma: no cover
 
@@ -143,12 +147,135 @@ def test_probe_failure_disconnects_and_keeps_a_card_error(monkeypatch):
     assert "connection refused" in connector.last_error
 
 
-def test_probe_rejects_oauth_servers_with_a_plain_message(monkeypatch):
+def test_probe_with_oauth_opens_the_loopback_and_closes_it(monkeypatch):
     mcp.add_custom("Demo", "https://example.com/mcp", "oauth2")
-
     connector = mcp.get_connector("custom-demo")
-    with pytest.raises(mcp.ConnectorError, match="unauthenticated"):
-        mcp.probe_server(connector)
+    seen: dict = {}
+
+    @asynccontextmanager
+    async def fake_open(conn, loopback=None):
+        seen["loopback"] = loopback
+        yield FakeSession([_tool("search")], _text_result("ok"))
+
+    monkeypatch.setattr(mcp, "_open_session", fake_open)
+
+    tools = mcp.probe_server(connector)
+
+    assert [tool["name"] for tool in tools] == ["search"]
+    loopback = seen["loopback"]
+    assert loopback is not None
+    assert loopback.redirect_uri.startswith("http://127.0.0.1:")
+    assert loopback._server is None  # closed after the probe
+
+
+def test_oauth_tokens_round_trip_and_disconnect_clears_them():
+    from mcp.shared.auth import OAuthToken
+
+    mcp.add_custom("Demo", "https://example.com/mcp", "oauth2")
+    store = mcp._TokenStore("custom-demo")
+
+    asyncio.run(store.set_tokens(OAuthToken(
+        access_token="access", token_type="Bearer", refresh_token="refresh")))
+    assert asyncio.run(store.get_tokens()).access_token == "access"
+    assert json.loads((mcp.keeper_home() / mcp.OAUTH_FILE_NAME).read_text(
+        encoding="utf-8"))["servers"]["custom-demo"]["tokens"]["access_token"] == "access"
+
+    mcp.disconnect("custom-demo")
+    assert asyncio.run(store.get_tokens()) is None
+
+
+def test_the_loopback_listener_accepts_a_browser_callback():
+    async def run():
+        loopback = mcp._OAuthLoopback()
+        loopback.open()
+
+        def hit():
+            urllib.request.urlopen(
+                loopback.redirect_uri + "?code=abc&state=s1", timeout=5).read()
+
+        threading.Thread(target=hit, daemon=True).start()
+        try:
+            return await loopback.wait()
+        finally:
+            loopback.close()
+
+    result = asyncio.run(run())
+    assert result.code == "abc"
+    assert result.state == "s1"
+
+
+# ---------------------------------------------------------------------------
+# Transports and static headers
+# ---------------------------------------------------------------------------
+
+
+def test_stdio_round_trips_command_args_env_and_cwd():
+    connector = mcp.add_custom(
+        "Local Tools",
+        transport="stdio",
+        command="npx",
+        args=["-y", "@modelcontextprotocol/server-demo"],
+        env={"DEMO_TOKEN": "secret"},
+        cwd="C:/work",
+    )
+
+    assert connector.transport == "stdio"
+    assert connector.url == ""
+    assert connector.auth_type == "none"
+
+    loaded = mcp.get_connector("custom-local-tools")
+    assert loaded is not None
+    assert loaded.transport == "stdio"
+    assert loaded.command == "npx"
+    assert loaded.args == ["-y", "@modelcontextprotocol/server-demo"]
+    assert loaded.env == {"DEMO_TOKEN": "secret"}
+    assert loaded.cwd == "C:/work"
+
+
+def test_stdio_needs_a_command_and_refuses_the_oauth_flow():
+    with pytest.raises(mcp.ConnectorError, match="need a command"):
+        mcp.add_custom("Local", transport="stdio")
+
+    with pytest.raises(mcp.ConnectorError, match="environment"):
+        mcp.add_custom(
+            "Local", transport="stdio", command="npx", auth_type="oauth2")
+
+
+def test_sse_and_static_headers_round_trip():
+    connector = mcp.add_custom(
+        "Old Remote",
+        "https://example.com/sse",
+        transport="sse",
+        headers={"Authorization": "Bearer token", "X-Tenant": "acme"},
+    )
+
+    assert connector.transport == "sse"
+    loaded = mcp.get_connector("custom-old-remote")
+    assert loaded.transport == "sse"
+    assert loaded.headers == {
+        "Authorization": "Bearer token", "X-Tenant": "acme"}
+
+
+def test_remote_transports_still_require_an_http_url():
+    with pytest.raises(mcp.ConnectorError):
+        mcp.add_custom("No Url", transport="sse")
+    with pytest.raises(mcp.ConnectorError):
+        mcp.add_custom("No Url", "ftp://example.com", transport="streamable-http")
+
+
+def test_a_file_from_before_transports_reads_as_streamable_http():
+    path = mcp.keeper_home() / mcp.FILE_NAME
+    path.write_text(json.dumps({"version": 1, "servers": [{
+        "id": "custom-legacy",
+        "name": "Legacy",
+        "url": "https://example.com/mcp",
+        "auth_type": "none",
+    }]}), encoding="utf-8")
+
+    loaded = mcp.get_connector("custom-legacy")
+    assert loaded is not None
+    assert loaded.transport == "streamable-http"
+    assert loaded.command == ""
 
 
 # ---------------------------------------------------------------------------
