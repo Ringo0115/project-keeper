@@ -9,6 +9,7 @@ channel, and the project list read from keeper's own registry.
 """
 
 import asyncio
+import json
 import os
 import shutil
 from datetime import datetime
@@ -31,7 +32,15 @@ from keeper.projects import (
     reorder_projects,
     set_project,
 )
-from keeper.session import SESSIONS_DIR, Session, read_session_meta, session_title
+from keeper.session import (
+    SESSIONS_DIR,
+    Session,
+    _normalise_session_id,
+    _safe_session_path,
+    read_session_meta,
+    session_title,
+)
+from keeper.session_tree import SessionTree
 from keeper.session_stats import empty_view
 from keeper.skill_catalog import SkillCatalog
 from keeper.skill_prefix import format_skill_prefix, inside_root, read_skill_body
@@ -50,7 +59,12 @@ from keeper.web.project_skills_routes import register_project_skills_routes
 from keeper.web.provider_routes import register_provider_routes
 from keeper.web.queue_runner import QueueRunnerRegistry
 from keeper.web.remote_access import register_remote_access
-from keeper.web.runtime import RuntimeRegistry
+from keeper.web.runtime import (
+    BranchSummaryError,
+    RuntimeRegistry,
+    SessionBusy,
+    TreeTargetNotFound,
+)
 from keeper.web.scratch import (
     configured_scratch_workspace,
     ensure_scratch_project,
@@ -79,6 +93,38 @@ def _project(project_id: str):
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
     return project
+
+
+def _session_jsonl(project_root: Path, session_id: str) -> Path:
+    """Validate a session id and return its flat JSONL path."""
+    normalised = _normalise_session_id(session_id)
+    if normalised is None:
+        raise HTTPException(status_code=404, detail="session_not_found")
+    try:
+        path = _safe_session_path(Path(project_root), normalised)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=404, detail="session_not_found") from exc
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="session_not_found")
+    return path
+
+
+def _tree_from_file(path: Path) -> dict:
+    """Read-only tree payload for a session no live runtime owns."""
+    records: list[dict] = []
+    with Path(path).open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return SessionTree.from_records(records).payload()
 
 
 def _project_payload(project) -> dict:
@@ -1171,6 +1217,56 @@ def create_app() -> FastAPI:
         except session_admin.SessionAdminError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.code) from exc
         return result
+
+    # ---- /tree: session-internal branches (ported from pi's session tree) --
+    #
+    # GET returns the append-only tree (nodes + leaf + active path). POST moves
+    # the leaf to a node; a user message is re-opened for editing (the node's
+    # parent becomes the leaf and its text goes back to the composer). Old
+    # branches stay in the JSONL and can be selected again at any time.
+
+    @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/tree")
+    async def get_session_tree(project_id: str, session_id: str):
+        project = _project(project_id)
+        path = _session_jsonl(Path(project.root), session_id)
+        runtime = runtimes.get_session(project_id, session_id)
+        if runtime is not None:
+            return runtime.session.tree_payload()
+        return await asyncio.to_thread(_tree_from_file, path)
+
+    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/branch")
+    async def branch_session(project_id: str, session_id: str, request: Request):
+        project = _project(project_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        target_id = body.get("target_id")
+        if not isinstance(target_id, str) or not target_id.strip():
+            raise HTTPException(
+                status_code=400, detail="target_id must not be empty")
+        path = _session_jsonl(Path(project.root), session_id)
+        meta = await asyncio.to_thread(read_session_meta, path)
+        if meta.get("agent") not in (None, "manager"):
+            # A worker-owned session's real context lives in the agent's own
+            # native thread; moving keeper's leaf would silently desync it.
+            raise HTTPException(
+                status_code=409, detail="branch_unsupported_for_worker_session")
+        runtime = runtimes.get_session(project_id, session_id)
+        if runtime is None:
+            runtime = runtimes.get_or_create_session(
+                project_id, project.root, session_id, project.card_id)
+        if runtime is None:
+            raise HTTPException(status_code=404, detail="session_not_found")
+        summarize = bool(body.get("summarize", False))
+        try:
+            return await runtime.branch_session(
+                target_id.strip(), summarize=summarize)
+        except SessionBusy:
+            raise HTTPException(status_code=409, detail="session_running")
+        except TreeTargetNotFound:
+            raise HTTPException(status_code=404, detail="tree_node_not_found")
+        except BranchSummaryError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/move")
     async def move_session(project_id: str, session_id: str, request: Request):

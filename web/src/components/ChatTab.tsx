@@ -60,7 +60,9 @@ import {
   touchedFiles,
   viewForEvent,
 } from '../utils/panelSelectors';
-import ChatView from './ChatView';
+import { GitBranch } from 'lucide-react';
+import ChatView, { clearChatHistoryForSession } from './ChatView';
+import SessionTreeDialog from './session-tree/SessionTreeDialog';
 import TrajectoryView from './trajectory/TrajectoryView';
 import FilePreviewDrawer from './FilePreviewDrawer';
 import WorkspacePanel, { WorkspacePanelBar } from './panel/WorkspacePanel';
@@ -631,6 +633,35 @@ export default function ChatTab({
     [selectSession, projectId],
   );
 
+  // /tree: the session's branch picker. A successful branch bumps
+  // `historyVersion` (the view is not remounted, so drafts and live state
+  // survive) and optionally prefills the composer with the selected user
+  // message's text.
+  const [treeOpen, setTreeOpen] = useState(false);
+  const [historyVersion, setHistoryVersion] = useState(0);
+  const [composerPrefill, setComposerPrefill] = useState<
+    { text: string; version: number } | null
+  >(null);
+  const prefillVersionRef = useRef(0);
+  const handleBranched = useCallback(
+    (editorText: string | null) => {
+      setTreeOpen(false);
+      if (editorText !== null) {
+        prefillVersionRef.current += 1;
+        setComposerPrefill({
+          text: editorText,
+          version: prefillVersionRef.current,
+        });
+      }
+      if (routeSessionId) {
+        // The cache holds the abandoned path; drop it before reloading.
+        clearChatHistoryForSession(projectId, routeSessionId);
+      }
+      setHistoryVersion((version) => version + 1);
+    },
+    [projectId, routeSessionId],
+  );
+
   // The panel's chrome and body, shared by the docked column and the
   // narrow overlay / phone sheet.
   const panelBar = (
@@ -698,6 +729,14 @@ export default function ChatTab({
           onOpenPath={openLandingFile}
         />
       )}
+      {treeOpen && routeSessionId && (
+        <SessionTreeDialog
+          projectId={projectId}
+          sessionId={routeSessionId}
+          onClose={() => setTreeOpen(false)}
+          onBranched={handleBranched}
+        />
+      )}
       <div
         data-testid="chat-tab-conversation"
         // Under an open file the page keeps its state but takes no focus,
@@ -721,7 +760,7 @@ export default function ChatTab({
           )
         )}
         {!landing && (
-          <div className="shrink-0 px-7 pb-1">
+          <div className="flex shrink-0 items-center justify-between gap-3 px-7 pb-1">
             <div
               role="tablist"
               aria-label={t('trajectory.tab')}
@@ -749,6 +788,17 @@ export default function ChatTab({
                 );
               })}
             </div>
+            {surface === 'chat' && routeSessionId && (
+              <button
+                type="button"
+                onClick={() => setTreeOpen(true)}
+                data-testid="session-tree-open"
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-micro font-medium text-secondary transition-colors duration-150 hover:bg-nav hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+              >
+                <GitBranch className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('sessionTree.open')}
+              </button>
+            )}
           </div>
         )}
         <div className="flex-1 min-w-0 min-h-0">
@@ -763,6 +813,8 @@ export default function ChatTab({
             sessionId={routeSessionId}
             initialDraft={route.draft}
             initialAskReply={route.askReply}
+            historyVersion={historyVersion}
+            composerPrefill={composerPrefill}
             onDraftConsumed={handleDraftConsumed}
             onRefreshProject={onRefreshProject}
             onOpenSession={selectSession}

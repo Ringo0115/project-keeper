@@ -1001,6 +1001,14 @@ export function __clearChatHistoryCacheForTests() {
   chatHistoryCache.clear();
 }
 
+/** /tree: drop a session's cached transcript after its leaf moved. */
+export function clearChatHistoryForSession(
+  projectId: string,
+  sessionId: string,
+) {
+  chatHistoryCache.delete(`${projectId}:${sessionId}`);
+}
+
 /**
  * True when a queued message's wire content carries an attachments or a
  * skill block: recall can't rebuild those chips, so it stays off (§12 R4;
@@ -1137,6 +1145,18 @@ interface ChatViewProps {
    *  Reply). Consumed once, through `onDraftConsumed`. */
   initialAskReply?: { id: string; text: string };
   onDraftConsumed?: () => void;
+  /**
+   * /tree: bumped by ChatTab after the session's leaf moved. Re-runs the
+   * history load for the SAME session (bypassing the module cache, which
+   * still holds the old branch) without remounting the view.
+   */
+  historyVersion?: number;
+  /**
+   * /tree: text put back into the composer after branching from a user
+   * message. `version` changes on every branch so an identical text still
+   * re-applies (and re-focuses) exactly once.
+   */
+  composerPrefill?: { text: string; version: number } | null;
   /**
    * Re-fetch this project's runtime fields and merge
    * them into the App-level projects list. Called on the running→idle
@@ -1334,7 +1354,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, onDraftConsumed, historyVersion = 0, composerPrefill = null, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -2601,7 +2621,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       //    cached at that moment is `messages: []`; repainting it hard-blanked
       //    a pane that has since filled up. Same site, same root — treat an
       //    empty entry as a miss and let the fetch decide.
-      const cached = chatHistoryCache.get(cacheKey);
+      // /tree: after a branch the cached entry holds the abandoned path, so
+      // a bumped historyVersion always revalidates from the backend.
+      const cached = historyVersion > 0 ? undefined : chatHistoryCache.get(cacheKey);
       // Committed refs, not effect-closure state: this effect is deliberately
       // NOT keyed on agentStatus (see the seed effect's dep-array note). Same
       // definition as the seed guard (spec 185).
@@ -2690,7 +2712,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       cancelled = true;
       controller.abort();
     };
-  }, [projectId, sessionId, project.workspace, reconcilePending]);
+  }, [projectId, sessionId, project.workspace, reconcilePending, historyVersion]);
 
   const hasMore = totalMessages > loadedOffset;
 
@@ -3046,6 +3068,25 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     onDraftConsumed?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // /tree: after branching from a user message, put its text back into the
+  // composer (the view is NOT remounted, so drafts and live state survive).
+  const appliedPrefillVersionRef = useRef(0);
+  useEffect(() => {
+    if (!composerPrefill) return;
+    if (composerPrefill.version <= appliedPrefillVersionRef.current) return;
+    appliedPrefillVersionRef.current = composerPrefill.version;
+    setInputText(composerPrefill.text);
+    const raf = requestAnimationFrame(() => {
+      adjustTextareaHeight();
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus({ preventScroll: true });
+      const end = ta.value.length;
+      ta.setSelectionRange(end, end);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [composerPrefill]);
 
   const showLanding = landing !== undefined && !loading && items.length === 0 && !stream;
 

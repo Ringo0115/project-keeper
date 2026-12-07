@@ -37,6 +37,18 @@ from keeper.web.settings_store import load_ui_settings
 logger = logging.getLogger(__name__)
 
 
+class SessionBusy(Exception):
+    """A turnaround is still running; the tree cannot move the leaf yet."""
+
+
+class TreeTargetNotFound(Exception):
+    """The selected node is not in this session's tree."""
+
+
+class BranchSummaryError(Exception):
+    """The abandoned branch could not be summarized; the leaf stayed put."""
+
+
 class WebApprover:
     """Approver backed by the chat panel's approval card.
 
@@ -132,6 +144,9 @@ class SessionRuntime:
         self.task: asyncio.Task | None = None
         self._warm_task: asyncio.Task | None = None
         self._compacting = False
+        # /tree: a branch summary is being generated; sends wait in the
+        # steering queue instead of racing the leaf move.
+        self._tree_busy = False
 
         self.session = self._open_session()
         self.llm = _make_llm(self.config)
@@ -491,7 +506,7 @@ class SessionRuntime:
             return await self.worker_runtime(target).send(content, nonce=nonce)
         self.apply_pending_reload()
         self._cancel_cache_warming()
-        if self._compacting:
+        if self._compacting or self._tree_busy:
             self.loop.steering_queue.enqueue(
                 self._steering_entry(content, attachments))
             return {"status": "queued", "nonce": nonce}
@@ -529,6 +544,82 @@ class SessionRuntime:
                 worker.cancel()
             except Exception:
                 logger.exception("worker cancel failed")
+
+    BRANCH_SUMMARY_PROMPT = (
+        "用户此前探索了另一条对话分支，现在回到了较早的位置。请为那段被"
+        "放弃的对话写一份结构化摘要，供之后继续时参考。只输出摘要本身，"
+        "不要调用工具。格式：\n\n"
+        "## 目标\n[用户在那条分支里想完成什么]\n\n"
+        "## 约束与偏好\n[提到的约束、偏好或要求；没有就写（无）]\n\n"
+        "## 进展\n### 已完成\n- [x] …\n### 进行中\n- [ ] …\n"
+        "### 受阻\n[阻塞点，没有就写（无）]\n\n"
+        "## 关键决定\n- **[决定]**：[简要理由]\n\n"
+        "## 下一步\n1. [要继续时应做什么]\n\n"
+        "保留精确的文件路径、函数名和错误信息。"
+    )
+
+    async def branch_session(
+        self, target_id: str, *, summarize: bool = False
+    ) -> dict:
+        """把会话的 leaf 移到树上某个节点（/tree 的分支动作）。
+
+        正在跑回合时拒绝：和 pi 一样，先等当前响应结束再改上下文。
+        ``summarize`` 时先用一次 LLM 调用总结被放弃的分支，再移动 leaf；
+        摘要失败则 leaf 不动（和 pi 的 generateBranchSummary 一致）。
+        分支后重建 loop 的用量/补丁下标，下一次请求就按新路径组装。
+        """
+        if self.status != "idle":
+            raise SessionBusy()
+        from_id = self.session.tree.leaf_id
+        summary: str | None = None
+        if summarize:
+            branch_text = self.session.abandoned_text(target_id)
+            if branch_text.strip():
+                self._tree_busy = True
+                try:
+                    summary = await self._summarize_branch(branch_text)
+                finally:
+                    self._tree_busy = False
+        try:
+            editor_text = self.session.branch(
+                target_id, summary=summary, from_id=from_id)
+        except ValueError as exc:
+            raise TreeTargetNotFound() from exc
+        self.loop.set_session(self.session)
+        self._broadcast_stats()
+        return {
+            "session_id": self.session.session_id,
+            "leaf_id": self.session.tree.leaf_id,
+            "active_path": self.session.active_path(),
+            "editor_text": editor_text,
+            "summary": summary,
+            "tree": self.session.tree_payload(),
+        }
+
+    async def _summarize_branch(self, conversation: str) -> str:
+        messages = [{
+            "role": "user",
+            "content": (
+                "<conversation>\n" + conversation + "\n</conversation>\n\n"
+                + self.BRANCH_SUMMARY_PROMPT
+            ),
+        }]
+        try:
+            response = await self.llm.chat(messages)
+        except Exception as exc:
+            raise BranchSummaryError("branch_summary_failed") from exc
+        message = getattr(response, "message", None)
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, list):
+            content = "".join(
+                block.get("text", "")
+                for block in content
+                if isinstance(block, dict)
+                and block.get("type") == "text"
+            )
+        if not isinstance(content, str) or not content.strip():
+            raise BranchSummaryError("branch_summary_empty")
+        return content.strip()
 
     async def compact_now(self) -> dict:
         """手动压缩（/compact）；空闲时运行，与自动压缩共用 loop 的流程。"""

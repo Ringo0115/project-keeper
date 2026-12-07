@@ -18,6 +18,14 @@ from keeper.session_stats import (
     validate_state,
     view as stats_view,
 )
+from keeper.session_tree import (
+    SUMMARY_PREFIX,
+    SessionTree,
+    message_full_text,
+    message_text,
+    new_node_id,
+    summary_message as _summary_message,
+)
 
 SESSIONS_DIR = Path(".agent") / "sessions"
 
@@ -29,8 +37,8 @@ LEGACY_WORKER_AGENT = "built-in"
 # 每写这么多条 stat_event 落一个 checkpoint；turn_end 也会强制落一个。
 _STATS_CHECKPOINT_EVERY = 32
 
-# 压缩后放进有效消息列表的第一条；和 compaction 记录回放共用。
-SUMMARY_PREFIX = "[历史摘要]\n"
+# 压缩后放进有效消息列表的第一条；定义在 session_tree，这里 re-export，
+# 避免 compaction / loop 的既有导入失效。
 
 # M5.1a 会话证据的边界。session id 只允许这些字符，避免把任意路径交给
 # 读取函数；真实 id 形如 20261122-191353-094559-6f0ff6。
@@ -276,11 +284,22 @@ class Session:
         pinned: bool = False,
         sub_agent_params: dict[str, dict[str, str]] | None = None,
         scope: dict[str, Any] | None = None,
+        tree: SessionTree | None = None,
+        message_ids: list[str | None] | None = None,
     ):
         self.path = path
         self.root = root
         self.session_id = session_id
         self.messages = messages
+        # 会话树（/tree）：节点按 id/parent_id 组成分支；leaf 之前的消息
+        # 才是有效上下文。旧会话没有这些字段，加载时由 SessionTree 按
+        # 文件顺序补齐，不改写文件。
+        self.tree = tree if tree is not None else SessionTree()
+        self._message_ids = (
+            list(message_ids)
+            if message_ids is not None and len(message_ids) == len(messages)
+            else [None] * len(messages)
+        )
         # 会话归属与 pin（D-046 / D-047）：agent="manager" 是管理者会话，
         # worker slug 是 worker 会话；pinned_target 是管理者会话「正在和谁
         # 说话」的粘性选择，None = 管理者自己。字段只做追加，旧会话缺省。
@@ -380,7 +399,7 @@ class Session:
         if not path.exists():
             raise FileNotFoundError(path)
         meta: dict[str, Any] = {}
-        messages: list[dict[str, Any]] = []
+        records: list[dict[str, Any]] = []
         stats_state = initial_state()
         last_event_seq = 0
         last_system_prompt: str | None = None
@@ -405,71 +424,77 @@ class Session:
                 except json.JSONDecodeError:
                     # 进程被杀时可能留下半行，忽略即可
                     continue
-                if record.get("type") == "meta":
-                    meta = record
-                    agent = _read_meta_agent(record, agent)
-                    pinned_target = _read_meta_pinned(record, pinned_target)
-                    native_session_id, seen_native_uuids = _read_meta_native(
-                        record, native_session_id, seen_native_uuids)
-                    name = _read_meta_name(record, name)
-                    pinned = _read_meta_pinned_flag(record, pinned)
-                    sub_agent_params = _read_meta_params(
-                        record, sub_agent_params)
-                    scope = _read_meta_scope(record, scope)
-                elif record.get("type") == "meta_update":
-                    # 追加式元数据更新（set_pinned_target 等）。只带被改的
-                    # 字段；显式 null 表示清空 pin，所以按「键是否存在」判断。
-                    agent = _read_meta_agent(record, agent)
-                    pinned_target = _read_meta_pinned(record, pinned_target)
-                    native_session_id, seen_native_uuids = _read_meta_native(
-                        record, native_session_id, seen_native_uuids)
-                    name = _read_meta_name(record, name)
-                    pinned = _read_meta_pinned_flag(record, pinned)
-                    sub_agent_params = _read_meta_params(
-                        record, sub_agent_params)
-                    scope = _read_meta_scope(record, scope)
-                elif record.get("type") == "message" and isinstance(record.get("message"), dict):
-                    messages.append(record["message"])
-                elif record.get("type") == "compaction":
-                    messages = cls._apply_compaction(record, messages)
-                elif record.get("type") == "system_prompt":
-                    text = record.get("text")
-                    if isinstance(text, str) and text:
-                        last_system_prompt = text
-                        tools = record.get("tools")
-                        last_system_tools = (
-                            [tool for tool in tools if isinstance(tool, str)]
-                            if isinstance(tools, list)
-                            else []
-                        )
-                elif record.get("type") == "context":
-                    text = record.get("text")
-                    if isinstance(text, str) and text:
-                        last_context_text = text
-                        last_context_update = bool(record.get("update"))
-                elif record.get("type") == "stat_state":
-                    candidate = validate_state(record.get("state"))
-                    # A checkpoint is written immediately after its last event,
-                    # so a seq beyond anything we have seen is corrupt and must
-                    # not be allowed to shadow the real event log.
-                    if (
-                        candidate is not None
-                        and candidate["seq"] <= last_event_seq
-                        and candidate["seq"] >= stats_state["seq"]
-                    ):
-                        stats_state = candidate
-                elif record.get("type") == "stat_event":
-                    seq = record.get("seq")
-                    event = record.get("event")
-                    if isinstance(seq, int) and not isinstance(seq, bool):
-                        last_event_seq = max(last_event_seq, seq)
-                    if (
-                        isinstance(seq, int)
-                        and not isinstance(seq, bool)
-                        and seq > stats_state["seq"]
-                        and isinstance(event, dict)
-                    ):
-                        stats_state = fold(stats_state, seq, event)
+                if isinstance(record, dict):
+                    records.append(record)
+
+        for record in records:
+            kind = record.get("type")
+            if kind == "meta":
+                meta = record
+                agent = _read_meta_agent(record, agent)
+                pinned_target = _read_meta_pinned(record, pinned_target)
+                native_session_id, seen_native_uuids = _read_meta_native(
+                    record, native_session_id, seen_native_uuids)
+                name = _read_meta_name(record, name)
+                pinned = _read_meta_pinned_flag(record, pinned)
+                sub_agent_params = _read_meta_params(
+                    record, sub_agent_params)
+                scope = _read_meta_scope(record, scope)
+            elif kind == "meta_update":
+                # 追加式元数据更新（set_pinned_target 等）。只带被改的
+                # 字段；显式 null 表示清空 pin，所以按「键是否存在」判断。
+                agent = _read_meta_agent(record, agent)
+                pinned_target = _read_meta_pinned(record, pinned_target)
+                native_session_id, seen_native_uuids = _read_meta_native(
+                    record, native_session_id, seen_native_uuids)
+                name = _read_meta_name(record, name)
+                pinned = _read_meta_pinned_flag(record, pinned)
+                sub_agent_params = _read_meta_params(
+                    record, sub_agent_params)
+                scope = _read_meta_scope(record, scope)
+            elif kind == "system_prompt":
+                text = record.get("text")
+                if isinstance(text, str) and text:
+                    last_system_prompt = text
+                    tools = record.get("tools")
+                    last_system_tools = (
+                        [tool for tool in tools if isinstance(tool, str)]
+                        if isinstance(tools, list)
+                        else []
+                    )
+            elif kind == "context":
+                text = record.get("text")
+                if isinstance(text, str) and text:
+                    last_context_text = text
+                    last_context_update = bool(record.get("update"))
+            elif kind == "stat_state":
+                candidate = validate_state(record.get("state"))
+                # A checkpoint is written immediately after its last event,
+                # so a seq beyond anything we have seen is corrupt and must
+                # not be allowed to shadow the real event log.
+                if (
+                    candidate is not None
+                    and candidate["seq"] <= last_event_seq
+                    and candidate["seq"] >= stats_state["seq"]
+                ):
+                    stats_state = candidate
+            elif kind == "stat_event":
+                seq = record.get("seq")
+                event = record.get("event")
+                if isinstance(seq, int) and not isinstance(seq, bool):
+                    last_event_seq = max(last_event_seq, seq)
+                if (
+                    isinstance(seq, int)
+                    and not isinstance(seq, bool)
+                    and seq > stats_state["seq"]
+                    and isinstance(event, dict)
+                ):
+                    stats_state = fold(stats_state, seq, event)
+
+        # message / compaction / branch 记录由树统一回放：沿 leaf 路径
+        # 组装有效消息，旧文件（无 id）按线性顺序补齐。
+        tree = SessionTree.from_records(records)
+        messages, message_ids = tree.render_messages()
         return cls(
             path,
             Path(root).resolve(),
@@ -488,6 +513,8 @@ class Session:
             pinned=pinned,
             sub_agent_params=sub_agent_params,
             scope=scope,
+            tree=tree,
+            message_ids=message_ids,
         )
 
     @staticmethod
@@ -519,8 +546,20 @@ class Session:
     # ---------- 写入 ----------
 
     def append(self, message: dict[str, Any]) -> None:
-        self._write({"type": "message", "ts": time.time(), "message": message})
+        node_id = new_node_id("m")
+        parent_id = self.tree.leaf_id
+        ts = time.time()
+        record = {
+            "type": "message",
+            "id": node_id,
+            "parent_id": parent_id,
+            "ts": ts,
+            "message": message,
+        }
+        self._write(record)
+        self.tree.add_node(node_id, parent_id, "message", record, message)
         self.messages.append(message)
+        self._message_ids.append(node_id)
         # 状态栏的 surface 只在 baseline 建立之后按增量记；legacy session 由
         # AgentLoop 在启动时一次性 baseline，避免重复计数。
         if self.stats_state.get("baseline"):
@@ -706,18 +745,29 @@ class Session:
     ) -> None:
         """追加一条 compaction 记录，并把内存消息换成「摘要 + 切点之后」。
 
-        旧 message 记录原样留在 JSONL 里；加载时按顺序回放 compaction。
+        旧 message 记录原样留在 JSONL 里；加载时沿 leaf 路径回放
+        compaction。新记录带 ``first_kept_id``（切点处消息的节点 id），
+        分支回放不再依赖当时的下标。
         ``degraded`` 记录这次摘要是否由确定性兜底生成。
         """
         if type(cut_index) is not int or not 0 <= cut_index <= len(self.messages):
             raise ValueError(f"invalid cut_index: {cut_index!r}")
 
         messages_before = len(self.messages)
+        node_id = new_node_id("c")
+        parent_id = self.tree.leaf_id
+        first_kept_id = (
+            self._message_ids[cut_index]
+            if cut_index < len(self._message_ids) else None
+        )
         record = {
             "type": "compaction",
+            "id": node_id,
+            "parent_id": parent_id,
             "ts": time.time(),
             "summary": summary,
             "cut_index": cut_index,
+            "first_kept_id": first_kept_id,
             "messages_before": messages_before,
             "tokens_before": tokens_before,
         }
@@ -727,7 +777,9 @@ class Session:
             record["degraded"] = True
         prefix = self.messages[:cut_index]
         self._write(record)
+        self.tree.add_node(node_id, parent_id, "compaction", record)
         self.messages = [_summary_message(summary), *self.messages[cut_index:]]
+        self._message_ids = [None, *self._message_ids[cut_index:]]
         if self.stats_state.get("baseline"):
             try:
                 # 同一个固定估算器给被替换区间和摘要定价，增量才是可比的。
@@ -742,6 +794,127 @@ class Session:
                 "tokensBefore": int(tokens_before),
                 **({"tokensAfter": int(tokens_after)} if tokens_after is not None else {}),
             })
+
+    # ---------- 会话树（/tree） ----------
+
+    def branch(
+        self,
+        target_id: str,
+        *,
+        summary: str | None = None,
+        from_id: str | None = None,
+    ) -> str | None:
+        """回到树上的某个节点，后续消息从这里分出新的分支。
+
+        与 pi 一致：选中 user 消息 = 回到它之前、把它的文本放回输入框
+        （重新编辑）；选中其它节点 = leaf 直接停在该节点。旧分支的记录
+        原样留在 JSONL 里，``/tree`` 随时可以切回去。
+
+        ``summary``（由调用方先用 LLM 生成）会作为 branch_summary 节点
+        挂在目标位置，进入之后的模型上下文；``from_id`` 记录被放弃的
+        旧 leaf，供后续树视图/再摘要使用。
+        返回需要回填到输入框的文本（没有则为 None）。
+        """
+        node = self.tree.get(target_id)
+        if node is None:
+            raise ValueError(f"unknown tree node: {target_id!r}")
+        if node.kind == "message" and node.role == "user":
+            new_leaf = node.parent_id
+            editor_text = message_full_text(node.message or {})
+        else:
+            new_leaf = node.id
+            editor_text = None
+        self.tree.move_leaf(new_leaf)
+        self._write({
+            "type": "branch",
+            "ts": time.time(),
+            "leaf_id": new_leaf,
+        })
+        if summary:
+            summary_id = new_node_id("s")
+            summary_record = {
+                "type": "branch_summary",
+                "id": summary_id,
+                "parent_id": new_leaf,
+                "ts": time.time(),
+                "summary": summary,
+                "from_id": from_id,
+            }
+            self._write(summary_record)
+            self.tree.add_node(
+                summary_id, new_leaf, "branch_summary", summary_record)
+        self.messages, self._message_ids = self.tree.render_messages()
+        return editor_text
+
+    def collect_abandoned(self, target_id: str) -> list[dict[str, Any]]:
+        """旧 leaf 到目标节点公共祖先之间的树节点（时间顺序）。
+
+        这些是「被放弃的分支」，供调用方生成 branch summary。与 pi 的
+        ``collectEntriesForBranchSummary`` 相同：包含 message、compaction
+        与已有 branch_summary，不含目标路径上的节点。
+        """
+        old_leaf = self.tree.leaf_id
+        if not old_leaf:
+            return []
+        old_path = [node.id for node in self.tree.active_path()]
+        old_set = set(old_path)
+        target = self.tree.get(target_id)
+        if target is None:
+            raise ValueError(f"unknown tree node: {target_id!r}")
+        target_path: list[str] = []
+        current: str | None = target_id
+        seen: set[str] = set()
+        while current and current not in seen:
+            seen.add(current)
+            target_path.append(current)
+            current = self.tree.get(current).parent_id if self.tree.get(current) else None
+        # target_path 是 leaf-first；第一个也在旧路径上的节点就是最深的
+        # 公共祖先（pi 那边是 root-first，所以从末尾找）。
+        common: str | None = None
+        for node_id in target_path:
+            if node_id in old_set:
+                common = node_id
+                break
+        collected: list[dict[str, Any]] = []
+        current = old_leaf
+        while current and current != common:
+            node = self.tree.get(current)
+            if node is None:
+                break
+            collected.append(node)
+            current = node.parent_id
+        collected.reverse()
+        return collected
+
+    def abandoned_text(self, target_id: str, *, limit: int = 24000) -> str:
+        """把被放弃分支压成一段适合放进 summarization prompt 的文本。"""
+        lines: list[str] = []
+        for node in self.collect_abandoned(target_id):
+            if node.kind == "message" and node.message is not None:
+                role = node.role or "user"
+                if role == "tool":
+                    continue
+                text = message_full_text(node.message)
+                if not text:
+                    text = message_text(node.message)
+                if not text:
+                    continue
+                lines.append(f"{role}: {text}")
+            elif node.kind in ("compaction", "branch_summary"):
+                summary = node.record.get("summary")
+                if isinstance(summary, str) and summary.strip():
+                    label = "compaction summary" if node.kind == "compaction" else "branch summary"
+                    lines.append(f"{label}: {summary.strip()}")
+        text = "\n\n".join(lines)
+        if len(text) > limit:
+            text = "…" + text[-limit:]
+        return text
+
+    def active_path(self) -> list[str]:
+        return [node.id for node in self.tree.active_path()]
+
+    def tree_payload(self) -> dict[str, Any]:
+        return self.tree.payload()
 
     def _write(self, record: dict[str, Any]) -> None:
         self._fh.write(json.dumps(record, ensure_ascii=False) + "\n")

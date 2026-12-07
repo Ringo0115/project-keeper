@@ -14,6 +14,7 @@ from datetime import datetime
 from pathlib import Path
 
 from keeper.session import SESSIONS_DIR, Session
+from keeper.session_tree import SessionTree
 
 _SOURCE_BY_ROLE = {
     "user": "user",
@@ -143,7 +144,7 @@ def read_messages(
 
     rows: list[dict] = []
     agent: str | None = None
-    raw_rows: list[tuple[dict, float | None]] = []
+    records: list[dict] = []
     try:
         with path.open("r", encoding="utf-8") as handle:
             for line in handle:
@@ -159,15 +160,19 @@ def read_messages(
                 if record.get("type") in ("meta", "meta_update"):
                     if "agent" in record and isinstance(record.get("agent"), str):
                         agent = record["agent"]
-                    continue
-                if record.get("type") != "message":
-                    continue
-                message = record.get("message")
-                if not isinstance(message, dict):
-                    continue
-                raw_rows.append((message, record.get("ts")))
+                records.append(record)
     except OSError:
         return [], 0
+
+    # /tree 分支后的会话：只显示当前 leaf 路径上的消息；旧分支仍留在
+    # 文件里，由树选择器切回。旧文件（无 id/parent_id）解析成线性链，
+    # 结果与按文件顺序读取一致。
+    tree = SessionTree.from_records(records)
+    raw_rows = [
+        (node.message, node.ts)
+        for node in tree.active_message_nodes()
+        if node.message is not None
+    ]
 
     # A worker-owned session labels every reply with its slug. A manager
     # session pinned to a worker carries per-row provenance instead (a pin
