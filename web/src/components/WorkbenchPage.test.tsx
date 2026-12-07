@@ -163,7 +163,7 @@ describe('Workbench — list', () => {
     expect(greeting.textContent).toBe('What are we doing today?');
     const kids = [...greeting.parentElement!.children].map((el) => el.getAttribute('data-testid') ?? el.className);
     expect(kids[0]).toBe('workbench-greeting');
-    // The head of the list (summary + 任务来源), then the cards.
+    // The head of the list (the summary), then the cards.
     expect(kids.indexOf('workbench-cards')).toBe(kids.indexOf('workbench-bar') + 1);
     expect(within(screen.getByTestId('workbench-bar')).getByTestId('workbench-summary')).toBeInTheDocument();
     expect(screen.queryByTestId('workbench-mark')).toBeNull();

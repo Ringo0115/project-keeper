@@ -3,11 +3,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ChatMessage from './ChatMessage';
 import type { DisplayItem } from '../utils/chatTransform';
 import { QUOTES_HEADING } from '../utils/annotations';
-import { LocaleProvider } from '../i18n/LocaleContext';
 
 type UserMessage = Extract<DisplayItem, { type: 'user_message' }>;
 type AgentMessage = Extract<DisplayItem, { type: 'agent_message' }>;
