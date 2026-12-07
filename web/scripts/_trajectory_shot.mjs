@@ -1,0 +1,18 @@
+import { chromium } from 'playwright';
+const browser = await chromium.launch({ channel: 'msedge', headless: true });
+const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+await page.goto('http://127.0.0.1:8124/', { waitUntil: 'networkidle' });
+await page.waitForTimeout(1200);
+await page.getByRole('button', { name: '项目', exact: true }).click();
+await page.waitForTimeout(600);
+await page.getByText('tests', { exact: true }).click();
+await page.waitForTimeout(1000);
+const row = page.locator('[data-testid="session-list-item-20261206-211523-564691-1e9d55"]');
+if (await row.count()) await row.click();
+else await page.locator('[data-testid^="session-list-item-"]').first().click();
+await page.waitForTimeout(1200);
+await page.getByTestId('chat-surface-trajectory').click();
+await page.waitForTimeout(1200);
+await page.screenshot({ path: 'scripts/_shot-current.png' });
+console.log((await page.getByTestId('trajectory-view').innerText()).slice(0, 1200));
+await browser.close();

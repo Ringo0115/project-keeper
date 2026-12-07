@@ -2,7 +2,25 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
+
+
+def pytest_collection_modifyitems(config, items):
+    """Keep live agent tests opt-in (ported from Orbital's conftest).
+
+    They spawn a real claude/codex process and cost live turns. Default
+    ``pytest -q`` must stay offline and fast.
+    """
+    if os.environ.get("KEEPER_LIVE_DAEMON_TESTS") == "1":
+        return
+    skip_live = pytest.mark.skip(
+        reason="live agent test (opt in: "
+               "KEEPER_LIVE_DAEMON_TESTS=1 pytest -m live_daemon)")
+    for item in items:
+        if "live_daemon" in item.keywords:
+            item.add_marker(skip_live)
 
 
 @pytest.fixture(autouse=True)

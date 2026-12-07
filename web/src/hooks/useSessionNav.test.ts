@@ -17,7 +17,7 @@ vi.mock('./useSession', () => ({
   useSession: () => ({ activeSessionId: null, setActiveSessionId: mockSetActiveSessionId }),
 }));
 
-const mockNewSession = vi.fn(async (_projectId: string) => ({ status: 'ok', session_id: 'sess_minted_new' }));
+const mockNewSession = vi.fn(async () => ({ status: 'ok', session_id: 'sess_minted_new' }));
 vi.mock('./useAgent', () => ({
   useAgent: () => ({ newSession: mockNewSession }),
 }));
@@ -51,7 +51,7 @@ describe('useSessionNav', () => {
     const setRoute = vi.fn();
     const { result } = renderHook(() => useSessionNav('proj-1', setRoute));
     act(() => result.current.selectSession('sess-b'));
-    const from = route({ page: 'tasks', queuePane: 'automations' });
+    const from = route({ page: 'tasks' });
     expect(lastUpdate(setRoute, from)).toEqual({ ...from, sessionId: 'sess-b', page: undefined });
     expect(mockSetActiveSessionId).toHaveBeenCalledWith('sess-b');
   });

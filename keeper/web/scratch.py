@@ -64,7 +64,6 @@ def _scratch_project(root: Path, project_id: str) -> Project:
         root=root,
         workers=(DEFAULT_WORKER,),
         default_worker=DEFAULT_WORKER,
-        instructions="",
         card_id=None,
         is_scratch=True,
     )
@@ -94,7 +93,6 @@ def ensure_scratch_project() -> Project:
                 root=root,
                 workers=existing.workers,
                 default_worker=existing.default_worker,
-                instructions=existing.instructions,
                 card_id=existing.card_id,
                 is_scratch=True,
                 enabled_connectors=existing.enabled_connectors,

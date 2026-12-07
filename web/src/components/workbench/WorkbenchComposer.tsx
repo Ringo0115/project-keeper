@@ -44,8 +44,9 @@
  * the project's pin (`effective_pinned_target`), else keeper's own entries.
  * The project is the picked one, or on 自动 Quick Tasks: a pick never goes
  * through routing (sendTask), so the list is the one of the project it lands
- * in. A worker command prefills its invocation; a skill or `/automate` is a
- * chip, as in the chat.
+ * in. A worker command prefills its invocation; a skill is a chip, as in the
+ * chat. Keeper's own `/compact` and `/new` are not offered here: a Workbench
+ * send mints its own session, so there is nothing to compact or replace yet.
  */
 
 import {
@@ -336,7 +337,6 @@ export default function WorkbenchComposer({
   const slash = useSlashPicker({
     projectId: slashProject?.project_id ?? null,
     worker: recipient,
-    managerMissing: slashProject?.manager_ready === false,
     text,
   });
 
@@ -346,18 +346,18 @@ export default function WorkbenchComposer({
   }
 
   /** A pick from the `/` menu: a worker command prefills its invocation (no
-   *  chip, any earlier chip goes); a built-in chips and prefills its example,
-   *  selected; a catalog skill chips and clears the `/query`. */
+   *  chip, any earlier chip goes); a catalog skill chips and clears the
+   *  `/query`. */
   function pickSkill(entry: SkillCatalogEntry) {
     slash.resetIndex();
-    const prefill = entry.invoke ?? entry.builtin?.prefill ?? '';
+    const prefill = entry.invoke ?? '';
     setSkill(entry.invoke ? null : entry);
     setText(prefill);
     requestAnimationFrame(() => {
       const el = inputRef.current;
       if (!el) return;
       el.focus({ preventScroll: true });
-      el.setSelectionRange(entry.builtin ? 0 : prefill.length, prefill.length);
+      el.setSelectionRange(prefill.length, prefill.length);
     });
   }
 

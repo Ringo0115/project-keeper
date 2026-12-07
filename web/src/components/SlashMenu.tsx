@@ -8,25 +8,25 @@
  * recipient and behave alike.
  *
  * `useSlashPicker` owns the picker state: the catalog for (project, worker)
- * from the per-project module cache (skill-catalog.ts), the built-ins
- * (`/automate`, not offered when the project has no manager), the sticky Esc
+ * from the per-project module cache (skill-catalog.ts), keeper's own commands
+ * (`/compact`, `/new`) when the message goes to the manager, the sticky Esc
  * and the highlighted row. Open/closed is derived from the composer text
  * (`slashQuery`), never stored. `SlashMenu` renders the list.
  *
- * What a pick does is the caller's: a worker command (`invoke`) prefills its
- * invocation, a built-in chips + prefills, a catalog skill chips.
+ * What a pick does is the caller's: a keeper command runs, a worker command
+ * (`invoke`) prefills its invocation, a catalog skill chips.
  */
 
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useT, translate } from '../i18n/useT';
 import { useLocale } from '../i18n/LocaleContext';
 import {
-  builtinSkills,
   cachedSkillCatalog,
+  hostCommandEntries,
   loadSkillCatalog,
   matchSkills,
   slashQuery,
-  withBuiltinSkills,
+  withHostCommands,
   type SkillCatalogEntry,
 } from '../lib/skill-catalog';
 
@@ -35,23 +35,22 @@ export interface SlashPickerOptions {
   projectId: string | null;
   /** Who receives the message: a worker slug, or null = keeper. */
   worker: string | null;
-  /** The project has no manager to run a built-in (keyless). */
-  managerMissing: boolean;
+  /** Offer keeper's own commands (`/compact`, `/new`). Only the chat composer
+   *  passes this: it has a manager session to run them in. */
+  hostCommands?: boolean;
   /** The composer text. */
   text: string;
   /**
-   * Read the catalog up front when nothing built-in is offered (keyless), so
-   * `empty` is known before the first `/` (the chat composer's placeholder
-   * drops its "/" half then). Off: the catalog loads on the first `/`.
+   * Read the catalog up front, so `empty` is known before the first `/` (the
+   * chat composer's placeholder drops its "/" half then). Off: the catalog
+   * loads on the first `/`.
    */
   probeEmpty?: boolean;
 }
 
 export interface SlashPicker {
-  /** The client-side entries (`/automate`), for seeding a chip. */
-  builtins: SkillCatalogEntry[];
-  /** Known to list nothing: no built-in, and the catalog loaded empty. A
-   *  catalog not loaded yet is not empty. */
+  /** Known to list nothing: no host commands, and the catalog loaded empty.
+   *  A catalog not loaded yet is not empty. */
   empty: boolean;
   /** The rows the menu shows now; empty = closed. */
   filtered: SkillCatalogEntry[];
@@ -66,42 +65,39 @@ export interface SlashPicker {
   menuRef: React.RefObject<HTMLDivElement | null>;
 }
 
-function browserTimeZone(): string {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-  } catch {
-    return 'UTC';
-  }
-}
-
-export function useSlashPicker({ projectId, worker, managerMissing, text, probeEmpty = false }: SlashPickerOptions): SlashPicker {
+export function useSlashPicker({
+  projectId, worker, hostCommands = false, text, probeEmpty = false,
+}: SlashPickerOptions): SlashPicker {
   const { locale } = useLocale();
   // The catalog lives in the module cache; this counter re-renders when a
   // fetch lands.
   const [, setVersion] = useState(0);
   const installed = projectId ? cachedSkillCatalog(projectId, worker) : null;
-  // Bound to `locale` (their description and prefill are translated), not to
-  // the unstable `t`. Keyless: `/automate` needs the manager's trigger tools.
-  const builtins = useMemo(
+  // Bound to `locale` (descriptions are translated), not to the unstable
+  // `t`. A worker pin has its own command namespace, so keeper's commands
+  // are offered only when the message goes to the manager.
+  const commands = useMemo(
     () =>
-      managerMissing ? [] : builtinSkills(
-        {
-          description: translate(locale, 'chat.skill.automate.description'),
-          prefill: translate(locale, 'automations.example.schedule'),
-        },
-        browserTimeZone(),
-      ),
-    [locale, managerMissing],
+      hostCommands && worker === null
+        ? hostCommandEntries({
+            compactDescription: translate(locale, 'chat.skill.compact.description'),
+            newDescription: translate(locale, 'chat.skill.new.description'),
+          })
+        : [],
+    [locale, hostCommands, worker],
   );
-  const catalog = withBuiltinSkills(installed, builtins);
-  const empty = builtins.length === 0 && installed !== null && installed.length === 0;
+  // Host commands are known before the catalog arrives, so a bare `/` can
+  // open at once; installed skills join when the fetch lands.
+  const catalog = installed === null
+    ? (commands.length > 0 ? commands : null)
+    : withHostCommands(installed, commands);
+  const empty = commands.length === 0 && installed !== null && installed.length === 0;
 
   // Spec 166: warm a worker's list as soon as the recipient is known, so the
   // first `/` doesn't wait on its cold probe and a recipient switch
-  // re-renders an open menu with the new list.
-  // With nothing built-in (keyless) and `probeEmpty`, keeper's own list is
-  // read up front too, for `empty`.
-  const warm = !!worker || (probeEmpty && builtins.length === 0);
+  // re-renders an open menu with the new list. Keeper's own list only needs
+  // warming when nothing else would make the menu non-empty (`empty`).
+  const warm = !!worker || (probeEmpty && commands.length === 0);
   useEffect(() => {
     if (!projectId || !warm) return;
     let live = true;
@@ -177,7 +173,6 @@ export function useSlashPicker({ projectId, worker, managerMissing, text, probeE
   }
 
   return {
-    builtins,
     empty,
     filtered,
     open,

@@ -56,11 +56,10 @@ const project: Project = {
   api_key: '',
   base_url: null,
   autonomy: 'hands_off',
-  instructions: '',
   sub_agent_deployment_instructions: 'Stale list value',
 };
 
-describe('SettingsView sub-agent deployment instructions', () => {
+describe('SettingsView routing rules', () => {
   beforeEach(() => {
     localStorage.clear();
     mockApi.mockReset();
@@ -81,7 +80,7 @@ describe('SettingsView sub-agent deployment instructions', () => {
     render(<SettingsView project={project} onSave={onSave} onDelete={vi.fn()} />);
 
     const textarea = screen.getByRole('textbox', {
-      name: 'Sub-agent deployment instructions',
+      name: 'Routing rules',
     });
     expect(textarea).toHaveAttribute('rows', '4');
     expect(textarea).toHaveAttribute('maxlength', '4000');
@@ -107,7 +106,7 @@ describe('SettingsView sub-agent deployment instructions', () => {
     );
   });
 
-  it('renders the deployment field in Simplified Chinese', async () => {
+  it('renders the routing rules field in Simplified Chinese', async () => {
     localStorage.setItem('keeper.locale', 'zh');
     render(
       <LocaleProvider>
@@ -115,21 +114,21 @@ describe('SettingsView sub-agent deployment instructions', () => {
       </LocaleProvider>,
     );
 
-    const textarea = screen.getByRole('textbox', { name: '子Agent派发指示' });
+    const textarea = screen.getByRole('textbox', { name: '路由规则' });
     await waitFor(() => expect(textarea).not.toBeDisabled());
     expect(textarea).toHaveAttribute(
       'placeholder',
-      '示例：使用 Gemini 进行调研，Claude Code 负责规划和审查，Codex 负责实现。除非任务无关，否则继续使用现有会话。',
+      '示例：编码和重构交给 Claude Code，独立实现与测试交给 Codex，读文件和短问答自己处理。',
     );
     // The hint is behind the label's ⓘ now, not printed under it.
-    expect(screen.queryByText(/留空则由管理Agent自行决定/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/留空则由管理 ?Agent 自行决定/)).not.toBeInTheDocument();
     // The ⓘ that belongs to THIS label — a positional index would silently
     // follow whichever other section happens to gain or lose a description.
     const hintToggle = screen
-      .getByText('子Agent派发指示')
+      .getByText('路由规则')
       .parentElement!.querySelector('button');
     fireEvent.click(hintToggle!);
-    expect(screen.getByText(/留空则由管理Agent自行决定/)).toBeInTheDocument();
+    expect(screen.getByText(/留空则由管理 ?Agent 自行决定/)).toBeInTheDocument();
   });
 });
 

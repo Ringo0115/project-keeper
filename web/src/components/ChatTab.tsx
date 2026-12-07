@@ -56,16 +56,15 @@ import { isRelayMode } from '../config';
 import {
   eventAsMessage,
   isFailedToolResult,
-  latestScreenshot,
   pathForEvent,
   touchedFiles,
   viewForEvent,
 } from '../utils/panelSelectors';
 import ChatView from './ChatView';
+import TrajectoryView from './trajectory/TrajectoryView';
 import FilePreviewDrawer from './FilePreviewDrawer';
 import WorkspacePanel, { WorkspacePanelBar } from './panel/WorkspacePanel';
 import FilesView from './panel/FilesView';
-import BrowserView from './panel/BrowserView';
 import PanelHandle from './panel/PanelHandle';
 import FileExplorer from './FileExplorer';
 import TurnUndoSheet, { type TurnRef } from './history/TurnUndoSheet';
@@ -164,6 +163,10 @@ export default function ChatTab({
   const { selectSession, sessionMoved } = useSessionNav(projectId, setRoute);
 
   const routeSessionId = route.sessionId;
+  // The chat's two surfaces: the conversation or its trajectory ledger. The
+  // chat stays mounted while the ledger shows, so a live stream and the
+  // composer draft survive a look at the trajectory.
+  const [surface, setSurface] = useState<'chat' | 'trajectory'>('chat');
   // The project context page (2026-11-29): a project opened on desktop with
   // no session named lands here, not on its most recent session. Quick
   // Tasks and the phone keep today's behaviour.
@@ -203,8 +206,7 @@ export default function ChatTab({
   // hides (CSS only — the chat stays mounted, composer draft and stream
   // intact). The project column beside it stays (spec 137 item 12).
   const panelFillsRow = docked && maximized;
-  const { annotating, setAnnotating, annotations, add: addAnnotation } =
-    useAnnotations(routeSessionId);
+  const { annotating, add: addAnnotation } = useAnnotations(routeSessionId);
   // Spec 078 §11.5: ChatView owns the session transcript and publishes it by
   // reference; the panel reads that same array. useChatHistory remains only
   // as a fallback for the window before ChatView has published anything.
@@ -530,7 +532,6 @@ export default function ChatTab({
   }, [messages, liveEvents]);
 
   const touched = useMemo(() => touchedFiles(panelMessages), [panelMessages]);
-  const screenshot = useMemo(() => latestScreenshot(messages), [messages]);
   const handleSave = useCallback(
     (path: string, content: string) => saveFileContent(projectId, path, content),
     [saveFileContent, projectId],
@@ -561,7 +562,7 @@ export default function ChatTab({
   function handleDraftConsumed() {
     setRoute((prev) =>
       prev.name === 'project' && prev.projectId === projectId
-        ? { ...prev, draft: undefined, draftSkill: undefined, askReply: undefined }
+        ? { ...prev, draft: undefined, askReply: undefined }
         : prev,
     );
   }
@@ -636,8 +637,6 @@ export default function ChatTab({
     <WorkspacePanelBar
       view={panelView}
       onViewChange={setPanelView}
-      annotating={annotating}
-      onToggleAnnotate={() => setAnnotating(!annotating)}
       onUpload={canUpload && !maximized ? handleUploadClick : undefined}
       uploading={uploading}
       onToggleMaximize={canMaximize ? toggleMaximize : undefined}
@@ -662,17 +661,6 @@ export default function ChatTab({
       )}
       <WorkspacePanel
         view={panelView}
-        browser={
-          <BrowserView
-            projectId={projectId}
-            sessionId={routeSessionId}
-            active={panelOpen && panelView === 'browser'}
-            fallback={screenshot ? { path: screenshot.path, title: screenshot.title } : null}
-            annotating={annotating}
-            annotations={annotations}
-            onAddAnnotation={addAnnotation}
-          />
-        }
         files={
           maximized ? (
             // Maximized Files = the old Files tab: tree left, file right.
@@ -717,7 +705,7 @@ export default function ChatTab({
         inert={contextFile ? true : undefined}
         className={`flex-1 min-w-0 min-h-0 flex flex-col bg-card ${
           docked ? 'md:min-w-[520px]' : ''
-        } ${panelFillsRow ? 'hidden' : ''}`}
+        } ${surface === 'chat' && panelFillsRow ? 'hidden' : ''}`}
       >
         {/* Spec 137 follow-up: the chat's heading, aligned with the project
             name at the top of the column. The phone keeps its own header. */}
@@ -732,8 +720,40 @@ export default function ChatTab({
             />
           )
         )}
+        {!landing && (
+          <div className="shrink-0 px-7 pb-1">
+            <div
+              role="tablist"
+              aria-label={t('trajectory.tab')}
+              data-testid="chat-surface-switch"
+              className="inline-flex gap-0.5 rounded-lg border border-border bg-nav p-0.5"
+            >
+              {(['chat', 'trajectory'] as const).map((key) => {
+                const active = surface === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    data-testid={`chat-surface-${key}`}
+                    onClick={() => setSurface(key)}
+                    className={`text-micro font-medium px-2.5 py-1 rounded-md transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                      active
+                        ? 'bg-segment-on text-segment-on-text shadow-[0_1px_2px_rgb(0_0_0/0.06)]'
+                        : 'text-secondary hover:text-primary'
+                    }`}
+                  >
+                    {t(key === 'chat' ? 'trajectory.chat' : 'trajectory.tab')}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
         <div className="flex-1 min-w-0 min-h-0">
-          <ChatView
+          <div className={surface === 'chat' ? 'h-full' : 'hidden'}>
+            <ChatView
             key={projectId}
             projectId={projectId}
             project={project}
@@ -742,7 +762,6 @@ export default function ChatTab({
             agents={agents}
             sessionId={routeSessionId}
             initialDraft={route.draft}
-            initialSkill={route.draftSkill}
             initialAskReply={route.askReply}
             onDraftConsumed={handleDraftConsumed}
             onRefreshProject={onRefreshProject}
@@ -765,14 +784,23 @@ export default function ChatTab({
               onStartSession: startLandingSession,
               onLandingSent: landingSent,
             } : {})}
-          />
+            />
+          </div>
+          {surface === 'trajectory' && (
+            <TrajectoryView
+              key={routeSessionId ?? 'none'}
+              projectId={projectId}
+              sessionId={routeSessionId}
+              agentStatus={agentStatus}
+            />
+          )}
         </div>
       </div>
       {/* Spec 078 §5.1 — beside the chat: the panel when expanded, the 20px
           edge handle when collapsed. Only above the push threshold. Spec
           137: a full-height sibling with a left edge only; maximized, it
           takes the whole right area (the project column stays). */}
-      {docked && workerTarget && !undoTurn ? (
+      {surface === 'chat' && docked && workerTarget && !undoTurn ? (
         <FilePreviewDrawer
           docked
           open
@@ -785,7 +813,7 @@ export default function ChatTab({
         >
           {workerBody}
         </FilePreviewDrawer>
-      ) : docked && undoTurn ? (
+      ) : surface === 'chat' && docked && undoTurn ? (
         <FilePreviewDrawer
           docked
           open
@@ -798,7 +826,7 @@ export default function ChatTab({
         >
           {undoSheet}
         </FilePreviewDrawer>
-      ) : docked &&
+      ) : surface === 'chat' && docked &&
         (panelExpanded ? (
           <FilePreviewDrawer
             docked
@@ -820,7 +848,7 @@ export default function ChatTab({
           the strip/list), and on a phone the drawer's bottom sheet. Opened
           from the header button; Esc restores a maximized overlay, then
           closes it. */}
-      {!docked && (
+      {surface === 'chat' && !docked && (
         <FilePreviewDrawer
           open={overlayOpen}
           maximized={maximized}

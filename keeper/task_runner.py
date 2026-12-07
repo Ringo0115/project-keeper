@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from typing import AsyncGenerator, Iterator
+from typing import AsyncGenerator, Callable, Iterator
 
 from keeper.approval import Approver
 from keeper.config import (
@@ -25,7 +25,9 @@ from keeper.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from keeper.prompts import TaskContext
 from keeper.projects import Project, is_scratch_root
 from keeper.session import SESSIONS_DIR, Session
-from keeper.tasks import Task, TaskStore
+from keeper.tasks import Task, TaskStore, TaskStoreError
+from keeper.tools.fs import ListDirTool, ReadFileTool, SearchTool
+from keeper.tools.glob import GlobTool
 from keeper.tools.registry import Registry
 from keeper.tools.tasks import BlockTaskTool, CompleteTaskTool
 
@@ -351,6 +353,102 @@ def _previous_session_path(task: Task, root: Path) -> Path | None:
     return None
 
 
+def run_manager_verdict(
+    project: Project,
+    store: TaskStore,
+    task_id: str,
+    record: CompletionRecord,
+    *,
+    llm: ChatLLM,
+    approver: Approver | None,
+    model: str,
+    max_steps: int = 30,
+    permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE,
+    context_window: int = DEFAULT_CONTEXT_WINDOW,
+    reserve_tokens: int = DEFAULT_RESERVE_TOKENS,
+    keep_tokens: int = DEFAULT_KEEP_TOKENS,
+) -> Iterator[Event]:
+    """``review_before_advance``：worker 跑完后由管理者复核并给出终态。
+
+    对应 Orbital `on_worker_terminal` 的「把判定留给管理者唤醒回合」：worker
+    的终态不直接落成 done/blocked，管理者在新会话里读完成记录，再调用
+    ``complete_task`` / ``block_task``。复核失败或没有给判定时 fail-closed
+    成 blocked，避免任务永远停在 running。
+    """
+    task = store.get(task_id)
+    if task is None:
+        raise TaskRunError(f"任务不存在: {task_id}")
+    root = Path(project.root).resolve()
+    session = Session.create(root, model)
+    tools = [
+        ReadFileTool(root),
+        ListDirTool(root),
+        SearchTool(root),
+        GlobTool(root),
+        CompleteTaskTool(store, task.id, transcript=record.transcript),
+        BlockTaskTool(store, task.id, transcript=record.transcript),
+    ]
+    loop = AgentLoop(
+        llm=llm,
+        registry=Registry(tools),
+        session=session,
+        root=root,
+        max_steps=max_steps,
+        approver=approver,
+        permission_mode=permission_mode,
+        context_window=context_window,
+        reserve_tokens=reserve_tokens,
+        keep_tokens=keep_tokens,
+        include_project_memory=not is_scratch_root(root),
+        task=TaskContext(
+            id=task.id,
+            title=task.title,
+            attempt_number=len(task.attempts),
+            session_id=session.session_id,
+        ),
+    )
+    prompt = (
+        f"[review] 任务 {task.id}「{task.title}」已由 worker "
+        f"{record.worker} 执行完毕。\n"
+        f"worker 结果：{record.result}\n"
+        f"摘要：{record.summary or '(空)'}\n"
+        f"回复：{record.reply or '(空)'}\n"
+        f"日志：{record.transcript or '(无)'}\n\n"
+        "请复核这次执行。任务确实完成时调用 complete_task；没有完成或需要"
+        "人工处理时调用 block_task 并写清原因。不要重复执行 worker 已经"
+        "完成的工作。"
+    )
+
+    error: Exception | None = None
+    try:
+        for event in _async_events(loop.run(prompt)):
+            yield event
+    except Exception as exc:  # 复核回合自身失败也要收尾
+        error = exc
+    finally:
+        try:
+            session.close()
+        except Exception:
+            pass
+
+    current = store.get(task_id)
+    if current is not None and current.status == "running":
+        reason = (
+            f"review_before_advance: 管理者复核失败（{type(error).__name__}: {error}）"
+            if error is not None
+            else "review_before_advance: 管理者复核未给出 complete_task / block_task"
+        )
+        try:
+            store.block(task_id, reason, transcript=record.transcript)
+        except TaskStoreError:
+            pass
+        yield TaskEvent(
+            action="block", task_id=task_id, status="blocked", detail=reason
+        )
+    if error is not None:
+        raise TaskRunError(f"管理者复核失败: {error}") from error
+
+
 def run_task_worker(
     project: Project,
     store: TaskStore,
@@ -362,6 +460,8 @@ def run_task_worker(
     llm: ChatLLM | None = None,
     max_steps: int = 30,
     timeout: float = DEFAULT_TIMEOUT,
+    review: bool = False,
+    verdict: Callable[[CompletionRecord], None] | None = None,
 ) -> CompletionRecord:
     """把一条队列项交给指定 worker，在新会话里跑一次并记录 attempt。
 
@@ -399,5 +499,14 @@ def run_task_worker(
         candidate = Path(record.transcript)
         if candidate.parent == Path(project.root).resolve() / SESSIONS_DIR:
             resolved_session = candidate.stem
-    _finish_from_record(store, task_id, record, session_id=resolved_session)
+    if review:
+        if verdict is None:
+            raise TaskRunError(
+                "review_before_advance 需要管理者复核回调；任务保持 running"
+            )
+        # Orbital parity: the worker's terminal outcome does NOT settle the
+        # item; the manager reviews the record and calls complete/block.
+        verdict(record)
+    else:
+        _finish_from_record(store, task_id, record, session_id=resolved_session)
     return record

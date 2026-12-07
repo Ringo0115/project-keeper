@@ -12,6 +12,7 @@ import asyncio
 import os
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
@@ -26,16 +27,18 @@ from keeper.projects import (
     register_project,
     set_project,
 )
-from keeper.session import SESSIONS_DIR, session_title
+from keeper.session import SESSIONS_DIR, Session, read_session_meta, session_title
 from keeper.session_stats import empty_view
 from keeper.tasks import TaskLockError, TaskStore, TaskStoreError
+from keeper.web import agent_quota
 from keeper.web.cards import register_card_routes
 from keeper.web.connector_routes import register_connector_routes
 from keeper.web.context import project_context_payload
 from keeper.web.files import register_file_routes
-from keeper.web.history import read_left_off, read_messages
+from keeper.web.history import read_left_off, read_messages, resolve_session_path
 from keeper.web.live_models import augment_sub_agents
 from keeper.web.platform import register_platform_routes
+from keeper.web.pinned_memory import PinnedMemoryCoordinator
 from keeper.web.queue import queue_item, queue_snapshot
 from keeper.web.provider_routes import register_provider_routes
 from keeper.web.queue_runner import QueueRunnerRegistry
@@ -46,12 +49,20 @@ from keeper.web.scratch import (
     ensure_scratch_project,
 )
 from keeper.web.settings_store import SettingsError, apply_settings_patch, load_ui_settings
+from keeper.web import session_admin
 from keeper.web.skills_routes import register_skills_routes
 from keeper.web.spa import attach_spa
 from keeper.web.stats import read_session_stats
+from keeper.web.trajectory import read_trajectory
 from keeper.web.stubs_misc import register_misc_stubs
 from keeper.web.stubs_projects import register_project_stubs
 from keeper.web.stubs_settings import register_settings_stubs
+from keeper.web.sub_agent_setup import (
+    available_agents_payload,
+    is_cli_slug,
+    launch_env,
+)
+from keeper.web import sub_agent_setup
 from keeper.web.worker_settings import register_worker_settings, sub_agents_payload
 from keeper.web.ws import WebSocketManager
 
@@ -64,16 +75,39 @@ def _project(project_id: str):
 
 
 def _project_payload(project) -> dict:
+    try:
+        config = load_config(card_id=project.card_id)
+        manager_ready = bool(config.api_key) or config.api_key_source == "card"
+    except Exception:
+        manager_ready = False
+    workers = [
+        worker for worker in project.workers
+        if isinstance(worker, str) and is_cli_slug(worker)
+    ]
+    default_pin = project.default_pinned_target
+    if default_pin in workers:
+        effective_pin = default_pin
+    elif not manager_ready and workers:
+        effective_pin = workers[0]
+    else:
+        effective_pin = None
     return {
         "project_id": project.id,
         "name": project.name,
         "workspace": str(project.root),
-        "instructions": project.instructions,
+        "sub_agent_deployment_instructions": (
+            project.sub_agent_deployment_instructions
+        ),
         "card_id": project.card_id,
         "autonomy": "hands_off",
         "agent_name": project.name,
         "is_scratch": project.is_scratch,
         "enabled_connectors": list(project.enabled_connectors),
+        # D-047：pin 的项目级默认与实际生效值（新建会话继承后者）。
+        "manager_ready": manager_ready,
+        "default_pinned_target": default_pin,
+        "effective_pinned_target": effective_pin,
+        "available_workers": workers,
     }
 
 
@@ -148,7 +182,6 @@ def create_app() -> FastAPI:
         body = await request.json()
         name = body.get("name")
         workspace = body.get("workspace")
-        instructions = body.get("instructions")
         if not isinstance(name, str) or not name.strip():
             raise HTTPException(status_code=400, detail="name is required")
         if (
@@ -161,7 +194,6 @@ def create_app() -> FastAPI:
             project = register_project(
                 Path(workspace),
                 name=name.strip(),
-                instructions=instructions if isinstance(instructions, str) else "",
             )
         except RegistryError as exc:
             message = str(exc)
@@ -174,7 +206,7 @@ def create_app() -> FastAPI:
     async def get_project(project_id: str):
         return _project_payload(_project(project_id))
 
-    # Project settings save. keeper owns instructions / workers / default
+    # Project settings save. keeper owns the routing rules / workers / default
     # worker and the project's credential card; other keeper-only fields
     # (safe_mode, pins, budgets…) are accepted and ignored so the panel's save
     # does not error. Route order matters: this must stay below /projects and
@@ -183,13 +215,31 @@ def create_app() -> FastAPI:
     async def update_project(project_id: str, request: Request):
         _project(project_id)
         body = await request.json()
-        instructions = body.get("instructions")
+        routing_present = "sub_agent_deployment_instructions" in body
+        routing_rules = body.get("sub_agent_deployment_instructions")
         workers = body.get("workers")
         default_worker = body.get("default_worker")
         card_present = "card_id" in body
         card_id = body.get("card_id")
         connectors_present = "enabled_connectors" in body
         enabled_connectors = body.get("enabled_connectors")
+        pin_present = "default_pinned_target" in body
+        default_pin = body.get("default_pinned_target")
+        if pin_present and default_pin is not None:
+            if not isinstance(default_pin, str) or not default_pin.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="default_pinned_target must be a slug or null",
+                )
+            default_pin = default_pin.strip()
+            if default_pin.lower() in ("manager", "built-in") or not is_cli_slug(default_pin):
+                raise HTTPException(
+                    status_code=422, detail=f"unknown sub-agent {default_pin!r}")
+        if routing_present and not isinstance(routing_rules, str):
+            raise HTTPException(
+                status_code=400,
+                detail="sub_agent_deployment_instructions must be a string",
+            )
         if connectors_present and (
             not isinstance(enabled_connectors, list)
             or any(not isinstance(item, str) or not item for item in enabled_connectors)
@@ -216,21 +266,29 @@ def create_app() -> FastAPI:
                     },
                 )
         if (
-            instructions is not None
+            routing_present
             or workers is not None
             or default_worker is not None
             or card_present
             or connectors_present
+            or pin_present
         ):
             try:
                 updated = set_project(
                     project_id,
-                    instructions=instructions,
+                    sub_agent_deployment_instructions=(
+                        routing_rules.strip()
+                        if routing_present and isinstance(routing_rules, str)
+                        else None
+                    ),
                     workers=tuple(workers) if isinstance(workers, list) else None,
                     default_worker=default_worker,
                     card_id=card_id if card_present else UNSET,
                     enabled_connectors=(
                         tuple(enabled_connectors) if connectors_present else None
+                    ),
+                    default_pinned_target=(
+                        default_pin if pin_present else UNSET
                     ),
                 )
             except RegistryError as exc:
@@ -341,7 +399,42 @@ def create_app() -> FastAPI:
     # shape from web/src/types.ts. Real data arrives panel by panel.
     @app.get("/api/v2/agents/available")
     async def agents_available():
-        return []
+        # Real installed-agent list (Orbital parity): the queue composer and
+        # the chat pin menu render nothing when this is empty, so a stub here
+        # hid worker selection entirely. Login state / quota are best-effort
+        # (Batch 5): a probe that cannot answer says "unknown", never fails.
+        payload = await asyncio.to_thread(available_agents_payload)
+        codex = next(
+            (entry for entry in payload
+             if entry.get("slug") == "codex" and entry.get("installed")),
+            None,
+        )
+        if codex is not None and codex.get("binary_path"):
+            # 读穿刷新，不等待：新值通过 agent.quota_updated 回来。
+            from keeper.transports.codex_app_server import fetch_rate_limits
+
+            binary = codex["binary_path"]
+            try:
+                env = await asyncio.to_thread(launch_env, "codex")
+            except Exception:
+                env = None
+
+            async def _read() -> dict | None:
+                return await fetch_rate_limits(binary, env=env)
+
+            task = agent_quota.ensure_codex_fresh(_read)
+            if task is not None:
+                task.add_done_callback(_broadcast_codex_quota)
+        return payload
+
+    def _broadcast_codex_quota(_task) -> None:
+        snapshot = agent_quota.snapshots().get("codex")
+        if snapshot is not None:
+            ws_manager.broadcast_global({
+                "type": "agent.quota_updated",
+                "agent": "codex",
+                "snapshot": snapshot,
+            })
 
     @app.get("/api/v2/workbench/feed")
     async def workbench_feed():
@@ -351,10 +444,6 @@ def create_app() -> FastAPI:
     async def session_asks(project_id: str, session_id: str | None = None):
         _project(project_id)
         return {"asks": []}
-
-    @app.get("/api/v2/sources")
-    async def sources_list():
-        return {"sources": [], "waiting": 0}
 
     # Onboarding stays outside keeper's scope (D-025): return the keeper
     # shapes as empty state instead of letting the SPA catch-all answer with
@@ -388,21 +477,139 @@ def create_app() -> FastAPI:
     @app.get("/api/v2/agents/{project_id}/sub-agents/status")
     async def sub_agents_status(project_id: str, session_id: str | None = None):
         _project(project_id)
-        return {"session_id": session_id, "agents": []}
+        from keeper.web.worker_runtime import WorkerSessionRuntime
+
+        agents = []
+        for runtime in runtimes.all_for_project(project_id):
+            if session_id and runtime.session.session_id != session_id:
+                continue
+            entries = getattr(runtime, "sub_agent_entries", None)
+            if callable(entries):
+                agents.extend(entries())
+            elif isinstance(runtime, WorkerSessionRuntime):
+                running = runtime.status in ("running", "pending_approval")
+                agents.append({
+                    "handle": runtime.agent,
+                    "display_name": runtime.agent,
+                    "status": "running" if running else "idle",
+                    "awaiting_approval": runtime.status == "pending_approval",
+                    "background_commands": [],
+                })
+        return {"session_id": session_id, "agents": agents}
 
     @app.get("/api/v2/agents/{project_id}/sub-agent-params")
-    @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/sub-agent-params")
-    async def sub_agent_params(project_id: str, session_id: str | None = None):
-        _project(project_id)
-        return {"params": {}}
+    async def project_sub_agent_params(project_id: str):
+        project = _project(project_id)
+        return {"params": project.sub_agent_params}
+
+    @app.get(
+        "/api/v2/agents/{project_id}/sessions/{session_id}/sub-agent-params")
+    async def session_sub_agent_params(project_id: str, session_id: str):
+        project = _project(project_id)
+        runtime = runtimes.get_session(project_id, session_id)
+        if runtime is not None:
+            return {"params": runtime.session.sub_agent_params}
+        path = Path(project.root).resolve() / SESSIONS_DIR / f"{session_id}.jsonl"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Session not found")
+        meta = await asyncio.to_thread(read_session_meta, path)
+        return {"params": meta.get("sub_agent_params") or {}}
+
+    def _params_patch(body: dict) -> tuple[str, Any, Any]:
+        slug = body.get("slug")
+        if not isinstance(slug, str) or not slug.strip():
+            raise HTTPException(status_code=400, detail="slug is required")
+        slug = slug.strip()
+        if not is_cli_slug(slug):
+            raise HTTPException(
+                status_code=400, detail=f"unknown sub-agent {slug!r}")
+        values = []
+        for key in ("model", "effort"):
+            if key not in body:
+                values.append(...)
+                continue
+            value = body.get(key)
+            if value is not None and not isinstance(value, str):
+                raise HTTPException(
+                    status_code=400, detail=f"{key} must be a string or null")
+            values.append(value)
+        return slug, values[0], values[1]
+
+    @app.patch("/api/v2/agents/{project_id}/sub-agent-params")
+    async def patch_project_sub_agent_params(project_id: str, request: Request):
+        project = _project(project_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        slug, model, effort = _params_patch(body)
+        params = {name: dict(value)
+                  for name, value in project.sub_agent_params.items()}
+        entry = dict(params.get(slug) or {})
+        for key, value in (("model", model), ("effort", effort)):
+            if value is ...:
+                continue
+            text = value.strip() if isinstance(value, str) else None
+            if text:
+                entry[key] = text
+            else:
+                entry.pop(key, None)
+        if entry:
+            params[slug] = entry
+        else:
+            params.pop(slug, None)
+        try:
+            set_project(project_id, sub_agent_params=params)
+        except RegistryError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        # Live worker transports rebuild with the new pick on their next turn.
+        for runtime in runtimes.all_for_project(project_id):
+            if hasattr(runtime, "transport"):
+                runtime.mark_stale()
+        return {"params": entry}
+
+    @app.patch(
+        "/api/v2/agents/{project_id}/sessions/{session_id}/sub-agent-params")
+    async def patch_session_sub_agent_params(
+        project_id: str, session_id: str, request: Request
+    ):
+        project = _project(project_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        slug, model, effort = _params_patch(body)
+        path = Path(project.root).resolve() / SESSIONS_DIR / f"{session_id}.jsonl"
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Session not found")
+        runtime = runtimes.get_session(project_id, session_id)
+        close_after = runtime is None
+        session = runtime.session if runtime is not None else Session.load(
+            path, Path(project.root))
+        try:
+            entry = session.set_sub_agent_params(
+                slug, model=model, effort=effort)
+        finally:
+            if close_after:
+                session.close()
+        if runtime is not None:
+            # The live transport was built with the old params; rebuild on
+            # the next turn so the pick applies without dropping the current
+            # one (no mid-approval kill).
+            runtime.mark_stale()
+        return {"params": entry}
 
     # Queue panel reads the project's persistent tasks.json. The snapshot
     # reads disk, so keep it off the event loop.
     @app.get("/api/v2/projects/{project_id}/queue")
     async def project_queue(project_id: str):
         project = _project(project_id)
+        runner = queue_runners.get(project_id)
         try:
-            return await asyncio.to_thread(queue_snapshot, project.root)
+            return await asyncio.to_thread(
+                queue_snapshot,
+                project.root,
+                runner_state=runner.state() if runner is not None else None,
+                paused_until=runner.paused_until() if runner is not None else None,
+            )
         except TaskStoreError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
@@ -416,9 +623,23 @@ def create_app() -> FastAPI:
         agent = body.get("agent")
         if agent is not None and not isinstance(agent, str):
             raise HTTPException(status_code=400, detail="agent must be a string or null")
+        priority = body.get("priority", 0)
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise HTTPException(status_code=400, detail="priority must be an integer")
+        review = body.get("review_before_advance", False)
+        if not isinstance(review, bool):
+            raise HTTPException(
+                status_code=400, detail="review_before_advance must be a boolean"
+            )
         store = TaskStore.load(project.root)
         try:
-            task = await asyncio.to_thread(store.add, content, worker=agent)
+            task = await asyncio.to_thread(
+                store.add,
+                content,
+                worker=agent,
+                priority=priority,
+                review_before_advance=review,
+            )
         except TaskLockError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except TaskStoreError as exc:
@@ -445,6 +666,21 @@ def create_app() -> FastAPI:
                 kwargs["clear_worker"] = True
             else:
                 kwargs["worker"] = body.get("agent")
+        if "priority" in body:
+            priority = body.get("priority")
+            if isinstance(priority, bool) or not isinstance(priority, int):
+                raise HTTPException(
+                    status_code=400, detail="priority must be an integer"
+                )
+            kwargs["priority"] = priority
+        if "review_before_advance" in body:
+            review = body.get("review_before_advance")
+            if not isinstance(review, bool):
+                raise HTTPException(
+                    status_code=400,
+                    detail="review_before_advance must be a boolean",
+                )
+            kwargs["review_before_advance"] = review
         store = TaskStore.load(project.root)
         try:
             task = await asyncio.to_thread(store.edit_queued, item_id, **kwargs)
@@ -474,11 +710,23 @@ def create_app() -> FastAPI:
         return {"status": "removed"}
 
     @app.post("/api/v2/projects/{project_id}/queue/stop")
-    async def stop_queue(project_id: str):
+    async def stop_queue(project_id: str, request: Request):
         runner = queue_runners.get(project_id)
         if runner is None:
             return {"status": "idle"}
-        return await asyncio.to_thread(runner.stop)
+        body: dict = {}
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        duration = body.get("duration_seconds")
+        if duration is not None and (
+            isinstance(duration, bool) or not isinstance(duration, (int, float))
+        ):
+            raise HTTPException(
+                status_code=400, detail="duration_seconds must be a number"
+            )
+        return await asyncio.to_thread(runner.stop, duration)
 
     @app.post("/api/v2/projects/{project_id}/queue/resume")
     async def resume_queue(project_id: str):
@@ -506,14 +754,15 @@ def create_app() -> FastAPI:
 
     # ---- chat (3b-1: history, inject, streaming text, cancel, sessions) ----
 
-    runtimes = RuntimeRegistry(ws_manager)
+    # D-048：user_pinned 回合结束后的记忆记录（静默期 + 改 pin 触发）。
+    pinned_memory = PinnedMemoryCoordinator()
+    runtimes = RuntimeRegistry(ws_manager, memory_coordinator=pinned_memory)
     queue_runners = QueueRunnerRegistry(ws_manager)
 
     @app.get("/api/v2/projects/{project_id}/sessions")
     async def list_project_sessions(project_id: str):
         project = _project(project_id)
         sessions_dir = Path(project.root).resolve() / SESSIONS_DIR
-        runtime = runtimes.get(project_id)
         entries = []
         if sessions_dir.is_dir():
             files = sorted(
@@ -523,25 +772,31 @@ def create_app() -> FastAPI:
             )
             for path in files:
                 session_id = path.stem
-                status = "idle"
-                if runtime is not None and runtime.session.session_id == session_id:
-                    status = runtime.status
+                meta = read_session_meta(path)
+                session_runtime = runtimes.get_session(project_id, session_id)
+                status = (
+                    session_runtime.status if session_runtime is not None
+                    else "idle"
+                )
+                last_terminal = (
+                    session_runtime.last_terminal_event
+                    if session_runtime is not None else None
+                )
                 entries.append({
                     "session_id": session_id,
                     "session_uuid": session_id,
                     "status": status,
                     "worker_running": False,
-                    "last_terminal_event": (
-                        runtime.last_terminal_event
-                        if runtime is not None and runtime.session.session_id == session_id
-                        else None
-                    ),
+                    "last_terminal_event": last_terminal,
                     "last_activity_at": datetime.fromtimestamp(
                         path.stat().st_mtime
                     ).isoformat(timespec="seconds"),
-                    "name": session_title(path),
-                    "pinned": False,
+                    "name": meta.get("name") or session_title(path),
+                    "pinned": bool(meta.get("pinned")),
                     "origin": "chat",
+                    # D-046 / D-047：会话归属与当前 pin。
+                    "agent": meta.get("agent"),
+                    "pinned_target": meta.get("pinned_target"),
                 })
         return {"project_id": project_id, "sessions": entries}
 
@@ -553,14 +808,25 @@ def create_app() -> FastAPI:
     async def session_context(project_id: str, session_id: str):
         _project(project_id)
         config = load_config()
-        runtime = runtimes.get(project_id)
+        runtime = runtimes.get_session(project_id, session_id)
         used = None
-        if runtime is not None and runtime.session.session_id == session_id:
-            if runtime.loop._usage_tokens is not None:
+        if runtime is not None:
+            loop = getattr(runtime, "loop", None)
+            if loop is not None and getattr(loop, "_usage_tokens", None) is not None:
                 try:
-                    used = int(runtime.loop._context_tokens())
+                    used = int(loop._context_tokens())
                 except Exception:
                     used = None
+            else:
+                # Worker actor: the turn's own context report (SDK /
+                # app-server), or nothing.
+                context = getattr(
+                    getattr(runtime, "transport", None), "reported_context", None)
+                if context is None:
+                    context_of = getattr(runtime, "worker_context", None)
+                    context = context_of() if callable(context_of) else None
+                if isinstance(context, tuple) and len(context) == 2:
+                    used = int(context[1])
         return {
             "used": used,
             "window": config.context_window,
@@ -577,13 +843,305 @@ def create_app() -> FastAPI:
     @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/stats")
     async def session_stats(project_id: str, session_id: str):
         project = _project(project_id)
-        runtime = runtimes.get(project_id)
-        if runtime is not None and runtime.session.session_id == session_id:
+        runtime = runtimes.get_session(project_id, session_id)
+        if runtime is not None:
             return {"session_id": session_id, **runtime.session.stats_view()}
         stats = await asyncio.to_thread(read_session_stats, project.root, session_id)
         if stats is None:
             return {"session_id": session_id, **empty_view()}
         return stats
+
+    # Trajectory tab: the session JSONL projected into turn sections (user /
+    # assistant / tool / compaction rows with timing and usage). Read-only;
+    # the projection lives in keeper/web/trajectory.py.
+    @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/trajectory")
+    async def session_trajectory(project_id: str, session_id: str, limit: int = 0):
+        project = _project(project_id)
+        payload = await asyncio.to_thread(
+            read_trajectory, project.root, session_id, limit
+        )
+        if payload is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        return payload
+
+    # Session PATCH: display label, sidebar pin, and the sub-agent pin
+    # (spec 067 / 074). ``pinned_target`` is tri-state: absent = untouched,
+    # explicit null = unpin (management agent), a slug = pin.
+    @app.patch("/api/v2/agents/{project_id}/sessions/{session_id}")
+    async def patch_session(project_id: str, session_id: str, request: Request):
+        project = _project(project_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        name_present = "name" in body
+        pinned_present = "pinned" in body
+        target_present = "pinned_target" in body
+        if not (name_present or pinned_present or target_present):
+            raise HTTPException(status_code=400, detail="nothing to update")
+        name = body.get("name")
+        if name_present:
+            if not isinstance(name, str) or not name.strip():
+                raise HTTPException(status_code=400, detail="name must not be empty")
+            name = name.strip()
+        pinned = body.get("pinned")
+        if pinned_present and not isinstance(pinned, bool):
+            raise HTTPException(status_code=400, detail="pinned must be a boolean")
+        target = body.get("pinned_target")
+        if target_present and target is not None:
+            if not isinstance(target, str) or not target.strip():
+                raise HTTPException(
+                    status_code=422, detail="pinned_target must be a slug or null")
+            target = target.strip()
+            if target.lower() in ("manager", "built-in"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="the management agent cannot be pinned",
+                )
+            if not is_cli_slug(target):
+                raise HTTPException(
+                    status_code=422, detail=f"unknown sub-agent {target!r}")
+            installed = await asyncio.to_thread(
+                lambda: {
+                    slug for slug, detection in sub_agent_setup.detect_all().items()
+                    if detection.installed
+                })
+            if target not in installed:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"unknown or uninstalled sub-agent {target!r}",
+                )
+
+        # The project's sticky pin follows the user's last choice even before
+        # the session file exists (a +-new-session id is minted client-side).
+        if target_present:
+            try:
+                set_project(project_id, default_pinned_target=target)
+            except RegistryError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        path = Path(project.root).resolve() / SESSIONS_DIR / f"{session_id}.jsonl"
+        runtime = runtimes.get_session(project_id, session_id)
+        previous_target = (
+            runtime.session.pinned_target if runtime is not None
+            else read_session_meta(path).get("pinned_target")
+        )
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="Session not found")
+        close_after = runtime is None
+        session = runtime.session if runtime is not None else await asyncio.to_thread(
+            lambda: _load_session_quietly(path, project.root))
+        if session is None:
+            raise HTTPException(status_code=404, detail="Session not found")
+        try:
+            if name_present:
+                session.set_name(name)
+            if pinned_present:
+                session.set_pinned(pinned)
+            if target_present:
+                session.set_pinned_target(target)
+        finally:
+            if close_after:
+                session.close()
+
+        result: dict = {"status": "patched", "session_id": session_id}
+        if name_present:
+            result["name"] = name
+        if pinned_present:
+            result["pinned"] = pinned
+        if target_present:
+            result["pinned_target"] = target
+            # Orbital's model: the session (and its manager) keeps running;
+            # the pin only routes the NEXT send. No executor swap.
+            if previous_target and previous_target != target:
+                pinned_memory.trigger(
+                    project_id, project.root, session_id,
+                    reason="retarget" if target else "unpin",
+                )
+        return result
+
+    def _session_is_running(runtime: Any) -> bool:
+        if runtime is None:
+            return False
+        task = getattr(runtime, "task", None)
+        if task is not None and not task.done():
+            return True
+        return getattr(runtime, "status", "idle") in (
+            "running", "pending_approval")
+
+    @app.delete("/api/v2/agents/{project_id}/sessions/{session_id}")
+    async def delete_session(project_id: str, session_id: str):
+        """Delete one session's JSONL; workspace files stay."""
+        project = _project(project_id)
+        runtime = runtimes.get_session(project_id, session_id)
+        if _session_is_running(runtime):
+            raise HTTPException(status_code=409, detail="session_running")
+        runtimes.close_session(project_id, session_id)
+        try:
+            deleted = await asyncio.to_thread(
+                session_admin.delete_session_file, Path(project.root), session_id)
+        except session_admin.SessionAdminError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.code) from exc
+        return {"status": "deleted", "session_id": deleted}
+
+    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/fork")
+    async def fork_session(project_id: str, session_id: str, request: Request):
+        """Copy the history before an edited user row into a new session."""
+        project = _project(project_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        at = body.get("at")
+        if not isinstance(at, str) or not at.strip():
+            raise HTTPException(status_code=400, detail="at must not be empty")
+        name = body.get("name")
+        if name is not None and not isinstance(name, str):
+            raise HTTPException(status_code=400, detail="name must be a string")
+        runtime = runtimes.get_session(project_id, session_id)
+        if _session_is_running(runtime):
+            raise HTTPException(status_code=409, detail="session_running")
+        try:
+            result = await asyncio.to_thread(
+                session_admin.fork_session_file,
+                Path(project.root), session_id, at=at, name=name)
+        except session_admin.SessionAdminError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.code) from exc
+        return result
+
+    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/move")
+    async def move_session(project_id: str, session_id: str, request: Request):
+        """Move one session to another project, keeping its id."""
+        project = _project(project_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        to_project_id = body.get("to_project_id")
+        if not isinstance(to_project_id, str) or not to_project_id.strip():
+            raise HTTPException(
+                status_code=400, detail="to_project_id must not be empty")
+        to_project_id = to_project_id.strip()
+        if to_project_id == project_id:
+            raise HTTPException(status_code=400, detail="same_project")
+        destination = load_registry().projects.get(to_project_id)
+        if destination is None:
+            raise HTTPException(status_code=400, detail="destination_missing")
+        runtime = runtimes.get_session(project_id, session_id)
+        if _session_is_running(runtime):
+            raise HTTPException(status_code=409, detail="session_running")
+        runtimes.close_session(project_id, session_id)
+        try:
+            moved = await asyncio.to_thread(
+                session_admin.move_session_file,
+                Path(project.root), Path(destination.root), session_id)
+        except session_admin.SessionAdminError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.code) from exc
+        for pid in (project_id, to_project_id):
+            ws_manager.broadcast(pid, {"type": "workbench.changed",
+                                       "project_id": pid})
+        return {"project_id": to_project_id, "session_id": moved}
+
+    @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/scope")
+    async def get_session_scope(project_id: str, session_id: str):
+        project = _project(project_id)
+        return await asyncio.to_thread(
+            session_admin.read_scope,
+            Path(project.root), session_id, is_scratch=project.is_scratch)
+
+    @app.put("/api/v2/agents/{project_id}/sessions/{session_id}/scope")
+    async def put_session_scope(project_id: str, session_id: str, request: Request):
+        project = _project(project_id)
+        if not project.is_scratch:
+            raise HTTPException(
+                status_code=409,
+                detail="Cross-project scope is only settable on the Quick Tasks project")
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        mode = body.get("mode")
+        if mode not in session_admin.SCOPE_MODES:
+            raise HTTPException(status_code=422, detail="invalid scope mode")
+        selected = body.get("selected_project_ids", [])
+        if not isinstance(selected, list) or any(
+                not isinstance(item, str) or not item for item in selected):
+            raise HTTPException(
+                status_code=422, detail="selected_project_ids must be strings")
+        selected = list(dict.fromkeys(selected))
+        known = set(load_registry().projects)
+        unknown = [pid for pid in selected if pid not in known]
+        if unknown:
+            raise HTTPException(
+                status_code=422, detail=f"Unknown project ids: {unknown}")
+        try:
+            result = await asyncio.to_thread(
+                session_admin.write_scope,
+                Path(project.root), session_id,
+                {"mode": mode, "selected_project_ids": selected})
+        except session_admin.SessionAdminError as exc:
+            raise HTTPException(status_code=exc.status, detail=exc.code) from exc
+        runtime = runtimes.get_session(project_id, session_id)
+        if runtime is not None:
+            runtime.rebuild_registry()
+        return result
+
+    @app.get("/api/v2/agents/{project_id}/sub-agents/{handle}/transcript")
+    async def sub_agent_transcript(
+        project_id: str, handle: str, session_id: str | None = None
+    ):
+        """Read-only playback for the drill-in view (Orbital spec 009 shape).
+
+        keeper has no separate worker transcript: the worker's turns live in
+        the shared session JSONL with per-row provenance (``target`` /
+        ``sub_agent_handle``). Return the rows authored by ``handle``.
+        """
+        project = _project(project_id)
+        if not is_cli_slug(handle):
+            raise HTTPException(status_code=400, detail="Invalid agent handle")
+        path = await asyncio.to_thread(
+            resolve_session_path, project.root, session_id)
+        if path is None:
+            raise HTTPException(
+                status_code=404, detail="No transcript found for this handle")
+        meta = await asyncio.to_thread(read_session_meta, path)
+        rows, _total = await asyncio.to_thread(
+            read_messages, project.root, path.stem, 0, 0)
+        worker = (
+            meta.get("agent") if meta.get("agent") not in (None, "manager")
+            else meta.get("pinned_target")
+        )
+
+        def authored(row: dict) -> bool:
+            if row.get("sub_agent_handle") == handle:
+                return True
+            if row.get("target") == handle:
+                return True
+            return worker == handle and row.get("role") in ("user", "assistant")
+
+        entries = [
+            {
+                "source": handle,
+                "content": row.get("content") or "",
+                "timestamp": row.get("timestamp") or "",
+                "chunk_type": (
+                    "user" if row.get("role") == "user" else "response"),
+            }
+            for row in rows if authored(row)
+        ]
+        if not entries:
+            raise HTTPException(
+                status_code=404, detail="No transcript found for this handle")
+        return {
+            "handle": handle,
+            "display_name": handle,
+            "kind": "cli",
+            "resumable": True,
+            "entries": entries,
+            "session_uuid": path.stem,
+        }
+
+    def _load_session_quietly(path: Path, root):
+        try:
+            return Session.load(path, root)
+        except Exception:
+            return None
 
     @app.get("/api/v2/agents/{project_id}/chat")
     async def chat_history(
@@ -614,16 +1172,76 @@ def create_app() -> FastAPI:
         if not content:
             raise HTTPException(status_code=400, detail="content is required")
         project = _project(project_id)
-        runtime = runtimes.get_or_create(project_id, project.root, project.card_id)
-        return await runtime.send(
+        target_present = "target" in body
+        target = body.get("target")
+        if target_present and target is not None:
+            if not isinstance(target, str) or not target.strip():
+                raise HTTPException(
+                    status_code=400, detail="target must be a string or null")
+            target = target.strip()
+            if target.lower() in ("manager", "built-in"):
+                raise HTTPException(
+                    status_code=422,
+                    detail="the management agent cannot be pinned as a target",
+                )
+            if not is_cli_slug(target):
+                raise HTTPException(
+                    status_code=422, detail=f"unknown sub-agent {target!r}")
+            installed = await asyncio.to_thread(
+                lambda: {
+                    slug for slug, detection in sub_agent_setup.detect_all().items()
+                    if detection.installed
+                })
+            if target not in installed:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"sub-agent {target!r} is not installed",
+                )
+        session_id = body.get("session_id")
+        if isinstance(session_id, str) and session_id:
+            runtime = runtimes.get_or_create_session(
+                project_id, project.root, session_id, project.card_id)
+            if runtime is None:
+                raise HTTPException(status_code=404, detail="Session not found")
+            if target_present and target is not None:
+                set_project(project_id, default_pinned_target=target)
+        elif target is not None:
+            # A first send with a pin creates the project's chat session
+            # already pinned (D-047) — no management turn runs for it.
+            runtime = runtimes.create_chat_session(
+                project_id, project.root, project.card_id,
+                pinned_target=target)
+        else:
+            runtime = runtimes.get_or_create(
+                project_id, project.root, project.card_id)
+        if target_present and target is not None:
+            try:
+                set_project(project_id, default_pinned_target=target)
+            except RegistryError:
+                pass
+        result = await runtime.send(
             content,
             nonce=body.get("nonce"),
             session_id=body.get("session_id"),
+            target=target if target_present else None,
         )
+        if isinstance(result, dict):
+            result.setdefault("session_id", runtime.session.session_id)
+        return result
 
     @app.post("/api/v2/agents/{project_id}/cancel")
-    async def cancel_message(project_id: str):
-        runtime = runtimes.get(project_id)
+    async def cancel_message(project_id: str, request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        session_id = body.get("session_id")
+        if isinstance(session_id, str) and session_id:
+            runtime = runtimes.get_session(project_id, session_id)
+        else:
+            runtime = runtimes.get(project_id)
         if runtime is not None:
             runtime.cancel()
         return {"status": "cancelled"}
@@ -637,25 +1255,45 @@ def create_app() -> FastAPI:
             body = {}
         if not isinstance(body, dict):
             body = {}
-        runtime = runtimes.get_or_create(project_id, project.root, project.card_id)
         requested = body.get("session_id")
         if isinstance(requested, str) and requested:
-            runtime.switch_session(requested)
-            if runtime.session.session_id != requested:
-                return {"status": "not_found"}
-        return await runtime.compact_now()
+            runtime = runtimes.get_session(project_id, requested)
+            if runtime is None:
+                runtime = runtimes.ensure_executor(
+                    project_id, project.root, project.card_id, requested)
+                if runtime in (None, "busy"):
+                    return {"status": "not_found"}
+        else:
+            runtime = runtimes.get_or_create(
+                project_id, project.root, project.card_id)
+        compact_now = getattr(runtime, "compact_now", None)
+        if compact_now is None:
+            return {"status": "unsupported"}
+        return await compact_now()
 
     @app.post("/api/v2/agents/{project_id}/new-session")
     async def new_session(project_id: str, request: Request):
         project = _project(project_id)
-        runtime = runtimes.get_or_create(project_id, project.root, project.card_id)
-        session_id = runtime.new_session()
+        effective = _project_payload(project).get("effective_pinned_target")
+        current = runtimes.get(project_id)
+        if current is not None:
+            current.cancel()
+        runtime = runtimes.create_chat_session(
+            project_id, project.root, project.card_id,
+            pinned_target=effective)
+        session_id = runtime.session.session_id
         return {"status": "ok", "session_id": session_id, "session_uuid": session_id}
 
     @app.get("/api/v2/agents/{project_id}/run-status")
     async def agent_run_status(project_id: str, session_id: str | None = None):
         _project(project_id)
-        runtime = runtimes.get(project_id)
+        runtimes_for_project = runtimes.all_for_project(project_id)
+        if session_id:
+            runtime = runtimes.get_session(project_id, session_id)
+        else:
+            runtime = runtimes.get(project_id)
+            if runtime is None and runtimes_for_project:
+                runtime = runtimes_for_project[0]
         if runtime is None:
             return {
                 "project_id": project_id,
@@ -666,15 +1304,21 @@ def create_app() -> FastAPI:
                 "last_terminal_event": None,
                 "sub_agents_running": False,
             }
+        statuses = {
+            project_runtime.session.session_id: project_runtime.status
+            for project_runtime in runtimes_for_project
+        }
         sid = runtime.session.session_id
+        statuses.setdefault(sid, runtime.status)
+        running = any(value != "idle" for value in statuses.values())
         return {
             "project_id": project_id,
             "status": runtime.status,
-            "session_statuses": {sid: runtime.status},
+            "session_statuses": statuses,
             "current_holder_session_id": sid,
             "pending_count": 0,
             "last_terminal_event": runtime.last_terminal_event,
-            "sub_agents_running": False,
+            "sub_agents_running": running,
         }
 
     # ---- approval cards (3b-2) ----
@@ -685,6 +1329,10 @@ def create_app() -> FastAPI:
         tool_call_id = body.get("tool_call_id")
         runtime = runtimes.get(project_id)
         if runtime is not None and runtime.approver.resolve(tool_call_id, True):
+            return {"status": "approved"}
+        # Session-scoped worker runtimes own their own transport approvals.
+        if tool_call_id and runtimes.resolve_permission(
+                project_id, tool_call_id, True):
             return {"status": "approved"}
         runner = queue_runners.get(project_id)
         if runner is not None and runner.approver.resolve(tool_call_id, True):
@@ -698,6 +1346,9 @@ def create_app() -> FastAPI:
         runtime = runtimes.get(project_id)
         if runtime is not None and runtime.approver.resolve(tool_call_id, False):
             return {"status": "denied"}
+        if tool_call_id and runtimes.resolve_permission(
+                project_id, tool_call_id, False):
+            return {"status": "denied"}
         runner = queue_runners.get(project_id)
         if runner is not None and runner.approver.resolve(tool_call_id, False):
             return {"status": "denied"}
@@ -707,21 +1358,73 @@ def create_app() -> FastAPI:
     async def pending_approval(project_id: str):
         _project(project_id)
         runtime = runtimes.get(project_id)
-        if runtime is not None and runtime.approver.current is not None:
-            return {"pending": True, **runtime.approver.current}
+        if runtime is not None:
+            card_of = getattr(runtime, "pending_approval_card", None)
+            card = card_of() if callable(card_of) else getattr(
+                getattr(runtime, "approver", None), "current", None)
+            if card is not None:
+                return {"pending": True, **card}
+        for session_runtime in runtimes.all_for_project(project_id):
+            card_of = getattr(session_runtime, "pending_approval_card", None)
+            card = card_of() if callable(card_of) else getattr(
+                getattr(session_runtime, "approver", None), "current", None)
+            if card is not None:
+                return {"pending": True, **card}
         runner = queue_runners.get(project_id)
         if runner is not None and runner.approver.current is not None:
             return {"pending": True, **runner.approver.current}
         return {"pending": False}
 
     @app.get("/api/v2/agents/{project_id}/pending")
-    async def get_pending(project_id: str):
+    async def get_pending(project_id: str, session_id: str | None = None):
         _project(project_id)
-        return {"holder": None, "pending": []}
+        pending = []
+        for runtime in runtimes.all_for_project(project_id):
+            if session_id and runtime.session.session_id != session_id:
+                continue
+            entries = getattr(runtime, "pending_entries", None)
+            if callable(entries):
+                pending.extend(entries())
+        return {"holder": None, "pending": pending}
 
-    @app.get("/api/v2/projects/{project_id}/triggers")
-    async def project_triggers(project_id: str):
-        return []
+    @app.post("/api/v2/agents/{project_id}/pending/cancel")
+    async def cancel_pending_input(project_id: str, request: Request):
+        _project(project_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+        dispatch_id = body.get("dispatch_id")
+        nonce = body.get("nonce")
+        runtime = runtimes.get_session(
+            project_id, body.get("session_id") or "") or runtimes.get(project_id)
+        removed = False
+        for candidate in runtimes.all_for_project(project_id):
+            cancel = getattr(candidate, "cancel_pending", None)
+            if callable(cancel) and cancel(
+                dispatch_id=dispatch_id if isinstance(dispatch_id, str) else None,
+                nonce=nonce if isinstance(nonce, str) else None,
+            ):
+                removed = True
+        return {"status": "ok", "removed": removed}
+
+    @app.post("/api/v2/agents/{project_id}/pending/send-now")
+    async def send_pending_now(project_id: str, request: Request):
+        _project(project_id)
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+        dispatch_id = body.get("dispatch_id")
+        nonce = body.get("nonce")
+        sent = False
+        for candidate in runtimes.all_for_project(project_id):
+            send_now = getattr(candidate, "send_now", None)
+            if callable(send_now) and await send_now(
+                dispatch_id=dispatch_id if isinstance(dispatch_id, str) else None,
+                nonce=nonce if isinstance(nonce, str) else None,
+            ):
+                sent = True
+                break
+        return {"status": "ok", "sent": sent}
 
     # "Pick up where you left off" cards in an empty chat (spec 138). The scan
     # reads the newest session files, so keep it off the event loop.

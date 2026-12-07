@@ -14,7 +14,7 @@ touch the project registry — a bogus ``project_id`` still gets the empty
 shape rather than a 404.
 """
 
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 
 _NOT_SUPPORTED = {"detail": "not supported in keeper"}
@@ -183,78 +183,20 @@ def register_project_stubs(app: FastAPI) -> None:
         return []
 
     # ------------------------------------------------------------------
-    # projects: triggers / unsandboxed runs
+    # projects: unsandboxed runs
     # ------------------------------------------------------------------
-
-    @app.post("/api/v2/projects/{project_id}/triggers")
-    def _stub_create_trigger(project_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.patch("/api/v2/projects/{project_id}/triggers/{item_id}")
-    def _stub_patch_trigger(project_id: str, item_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.delete("/api/v2/projects/{project_id}/triggers/{item_id}")
-    def _stub_delete_trigger(project_id: str, item_id: str) -> JSONResponse:
-        return _not_supported()
 
     @app.post("/api/v2/projects/{project_id}/unsandboxed-runs/{item_id}/resolve")
     def _stub_resolve_unsandboxed_run(project_id: str, item_id: str) -> JSONResponse:
         return _not_supported()
 
     # ------------------------------------------------------------------
-    # agents / sessions: session lifecycle
+    # agents: claudemd warning
     # ------------------------------------------------------------------
-
-    @app.patch("/api/v2/agents/{project_id}/sessions/{session_id}")
-    def _stub_patch_session(project_id: str, session_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.delete("/api/v2/agents/{project_id}/sessions/{session_id}")
-    def _stub_delete_session(project_id: str, session_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/fork")
-    def _stub_fork_session(project_id: str, session_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/move")
-    def _stub_move_session(project_id: str, session_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/scope")
-    def _stub_session_scope(project_id: str, session_id: str) -> dict:
-        # SessionScope @ web/src/types.ts:410
-        return {"mode": "off", "selected_project_ids": []}
-
-    @app.put("/api/v2/agents/{project_id}/sessions/{session_id}/scope")
-    def _stub_update_session_scope(project_id: str, session_id: str) -> JSONResponse:
-        return _not_supported()
-
-    # ------------------------------------------------------------------
-    # agents: pending messages / claudemd warning
-    # ------------------------------------------------------------------
-
-    @app.post("/api/v2/agents/{project_id}/pending/cancel")
-    def _stub_cancel_pending(project_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.post("/api/v2/agents/{project_id}/pending/send-now")
-    def _stub_send_pending_now(project_id: str) -> JSONResponse:
-        return _not_supported()
 
     @app.post("/api/v2/agents/{project_id}/claudemd-warning/dismiss")
     def _stub_dismiss_claudemd_warning(project_id: str) -> JSONResponse:
         return _not_supported()
-
-    # ------------------------------------------------------------------
-    # agents: browser live WebSocket (stub connection)
-    # ------------------------------------------------------------------
-
-    @app.websocket("/api/v2/agents/{project_id}/browser/live")
-    async def _stub_browser_live(websocket: WebSocket, project_id: str) -> None:
-        await websocket.accept()
-        await websocket.close()
 
     # ------------------------------------------------------------------
     # agents: sub-agents

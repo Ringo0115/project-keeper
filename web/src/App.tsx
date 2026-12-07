@@ -6,7 +6,6 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { PanelLeft } from 'lucide-react';
 import { usePlatform } from './hooks/usePlatform';
 import { useProjects } from './hooks/useProjects';
-import { useTriggers } from './hooks/useTriggers';
 import {
   applyQuotaUpdate,
   fetchAgentAvailability,
@@ -49,7 +48,6 @@ import { refreshFeed, useWorkbenchFeed, useWorkbenchFeedSync } from './hooks/use
 import {
   dismissBackgroundImport, importIndicator, retryBackgroundImport, useBackgroundImport,
 } from './utils/backgroundImport';
-import { useSourcesSync } from './components/sources/sourcesStore';
 import { useCheckedMarks } from './hooks/useSeenReplies';
 import { useHomeShortcut } from './hooks/useHomeShortcut';
 import { useAgentRecheckOnFocus } from './hooks/useAgentRecheckOnFocus';
@@ -198,21 +196,6 @@ export default function App() {
   // localStorage is no longer read.
   const [tourReplay, setTourReplay] = useState(false);
   const closeTour = useCallback(() => setTourReplay(false), []);
-
-  const { triggers, fetchTriggers, toggleTrigger, deleteTrigger } = useTriggers(selectedProjectId ?? '');
-
-  // Fetch triggers when selected project changes or agent goes idle
-  const selectedStatus = selectedProjectId ? agentStatuses[selectedProjectId] : undefined;
-  useEffect(() => {
-    if (selectedProjectId) {
-      fetchTriggers();
-    }
-  }, [selectedProjectId, fetchTriggers]);
-  useEffect(() => {
-    if (selectedProjectId && selectedStatus === 'idle') {
-      fetchTriggers();
-    }
-  }, [selectedProjectId, selectedStatus, fetchTriggers]);
 
   // Fetch agent availability ONCE at app mount. Pre-filtered to the shape the
   // composer pin mark consumes: installed
@@ -369,8 +352,6 @@ export default function App() {
   // Spec 154 §5.2: one App-level feed behind the Workbench, the strip
   // glyph's dot and the project-list counts (one predicate, one feed).
   useWorkbenchFeedSync(setupComplete === true);
-  // Task sources: the 任务来源 count and the panel, live (sources.* events).
-  useSourcesSync(setupComplete === true);
   const feed = useWorkbenchFeed();
   const checkedMarks = useCheckedMarks();
   const feedGroups = useMemo(() => buildFeedGroups(feed, checkedMarks), [feed, checkedMarks]);
@@ -925,11 +906,7 @@ export default function App() {
               statusSummary={statusSummaries[selectedProject.project_id]}
               route={route}
               setRoute={setRoute}
-              triggers={triggers}
-              onTriggerToggle={toggleTrigger}
-              onTriggerDelete={deleteTrigger}
               globalDefaultModel={defaultModel}
-              agentsAvailable={agentsAvailable ?? []}
               projects={projects}
               pageContent={{
                 tasks: (

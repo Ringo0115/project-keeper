@@ -134,14 +134,77 @@ def test_add_load_roundtrip_keeps_queue_order(tmp_path: Path) -> None:
         "block_reason",
         "worker",
         "attempts",
+        "priority",
+        "review_before_advance",
     }
     assert raw["worker"] is None
+    assert raw["priority"] == 0
+    assert raw["review_before_advance"] is False
     assert raw["attempts"] == []
     assert datetime.fromisoformat(raw["created_at"]).utcoffset() is not None
 
     reloaded = TaskStore.load(tmp_path)
     assert [task.id for task in reloaded.tasks] == [first.id, second.id]
     assert [task.title for task in reloaded.tasks] == ["第一个任务", "第二个任务"]
+
+
+def test_pinned_item_jumps_to_head_of_queued(tmp_path: Path) -> None:
+    store = TaskStore.load(tmp_path)
+    first = store.add("普通一")
+    pinned = store.add("置顶", priority=1, review_before_advance=True)
+    last = store.add("普通二")
+
+    assert [task.id for task in store.tasks] == [pinned.id, first.id, last.id]
+    reloaded = TaskStore.load(tmp_path)
+    assert reloaded.get(pinned.id).priority == 1
+    assert reloaded.get(pinned.id).review_before_advance is True
+    assert reloaded.next_queued().id == pinned.id
+
+
+def test_pinned_item_never_jumps_ahead_of_running(tmp_path: Path) -> None:
+    store = TaskStore.load(tmp_path)
+    running = store.add("正在跑")
+    store.start_attempt(running.id, "session-a")
+    pinned = store.add("置顶", priority=1)
+
+    assert [task.id for task in store.tasks] == [running.id, pinned.id]
+
+
+def test_edit_queued_updates_priority_and_review(tmp_path: Path) -> None:
+    store = TaskStore.load(tmp_path)
+    task = store.add("任务")
+    store.edit_queued(task.id, priority=1, review_before_advance=True)
+
+    reloaded = TaskStore.load(tmp_path)
+    assert reloaded.get(task.id).priority == 1
+    assert reloaded.get(task.id).review_before_advance is True
+
+
+def test_pre_parity_tasks_json_loads_with_defaults(tmp_path: Path) -> None:
+    """M3 之前的 tasks.json 没有 priority / review_before_advance，必须仍可加载。"""
+    path = _tasks_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps({
+            "version": 1,
+            "tasks": [{
+                "id": "t-old",
+                "title": "旧任务",
+                "status": "queued",
+                "created_at": "2026-01-01T00:00:00+00:00",
+                "updated_at": "2026-01-01T00:00:00+00:00",
+                "block_reason": None,
+                "worker": None,
+                "attempts": [],
+            }],
+        }),
+        encoding="utf-8",
+    )
+
+    task = TaskStore.load(tmp_path).get("t-old")
+    assert task is not None
+    assert task.priority == 0
+    assert task.review_before_advance is False
 
 
 # ---------------------------------------------------------------------------

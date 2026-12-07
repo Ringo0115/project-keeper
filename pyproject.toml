@@ -35,3 +35,6 @@ include = ["keeper*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = [
+    "live_daemon: spawns a real claude/codex process (opt-in: KEEPER_LIVE_DAEMON_TESTS=1)",
+]

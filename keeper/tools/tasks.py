@@ -21,6 +21,10 @@ class CompleteTaskTool(Tool):
         "把当前任务标记为 done。只有确认任务真正完成时才调用；"
         "纯文本回答“做完了”不算完成。不需要参数。"
     )
+    snippet: ClassVar[str] = "把当前任务标记为 done"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "只有确认任务真正完成时才调用 complete_task；纯文本说“做完了”不算完成。",
+    )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {},
@@ -47,6 +51,10 @@ class BlockTaskTool(Tool):
     description: ClassVar[str] = (
         "把当前任务标记为 blocked，并把具体原因写入任务记录。"
         "无法完成任务时必须调用；reason 不能为空，需要写清卡在哪里、需要人处理什么。"
+    )
+    snippet: ClassVar[str] = "把当前任务标记为 blocked，并写入原因"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "无法完成任务时必须调用 block_task，reason 要写清卡在哪里、需要人处理什么。",
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",

@@ -57,7 +57,6 @@ vi.mock('../lib/attachment-upload', async (importOriginal) => {
 
 import WorkbenchPage from './WorkbenchPage';
 import { __resetWorkbenchFeed, refreshFeed } from '../hooks/useWorkbenchFeed';
-import { __resetSources } from './sources/sourcesStore';
 import { __resetCheckedMarks } from '../hooks/useSeenReplies';
 import { getWindowCovered } from '../hooks/useWindowCover';
 import { DRAFT_KEY } from './workbench/sendTask';
@@ -131,7 +130,6 @@ beforeEach(() => {
   __resetWorkbenchFeed();
   __resetCheckedMarks();
   localStorage.clear();
-  __resetSources();
 });
 
 describe('Workbench — list', () => {
@@ -255,8 +253,6 @@ describe('Workbench — list', () => {
   it('empty: the composer alone, with no placeholder (the headline says it)', async () => {
     await renderPage([]);
     expect(screen.queryByTestId('workbench-summary')).toBeNull();
-    // 任务来源 stays: it is where tasks come from.
-    expect(screen.getByTestId('workbench-sources')).toHaveTextContent('Task sources');
     expect(cards()).toHaveLength(0);
     expect(screen.getByTestId('wb-composer-input')).not.toHaveAttribute('placeholder');
   });
@@ -1254,60 +1250,6 @@ describe('Workbench — spec 180: where a task goes, and moving it', () => {
   });
 });
 
-describe('Workbench — task sources', () => {
-  const SRC_DETAIL = {
-    id: 'src_1', type: 'github', family: 'account', name: '', display_name: 'GitHub', label: 'mira', on: true,
-    is_new: false, registered_by: null, status: 'ok', failure: null, last_check_at: iso(1), waiting: 0, held: 0,
-    catch_up: null, created_at: iso(60), kinds: { assigned: {} }, account: 'mira', config: {}, secrets: {}, command: null,
-    instruction: '', history_more: false,
-    history: [{
-      id: 'arr_1', kind: 'item', state: 'routed', title: 'Cart total is wrong', sender: null, place: null, url: null,
-      arrived_at: iso(20), count: 1, updates: [], project_id: 'proj-a', project_name: 'Marketing', routed_by: 'model',
-      session_id: 's1', session_state: 'running', recovered_at: null, reason: null,
-    }],
-  };
-
-  it('任务来源 sits at the head of the list and opens the panel in the docked pane; a second press closes it', async () => {
-    await renderPage(FEED, { 'GET /api/v2/sources': () => ({ sources: [], waiting: 0 }) });
-    const entry = screen.getByTestId('workbench-sources');
-    expect(within(screen.getByTestId('workbench-bar')).getByTestId('workbench-sources')).toBe(entry);
-    expect(entry).toHaveAttribute('aria-expanded', 'false');
-    fireEvent.click(entry);
-    expect(screen.getByTestId('wb-sources-pane')).toHaveAttribute('data-variant', 'dock');
-    expect(entry).toHaveAttribute('aria-expanded', 'true');
-    fireEvent.click(entry);
-    expect(screen.queryByTestId('wb-sources-pane')).toBeNull();
-  });
-
-  it('a card that came from a source carries its mark; the mark opens the panel at that source and entry', async () => {
-    const feed = [row({ session_id: 's1', name: 'Cart total is wrong', source: { source_id: 'src_1', type: 'github', name: 'GitHub', arrival_id: 'arr_1' } })];
-    const { setRoute } = await renderPage(feed, {
-      'GET /api/v2/sources/src_1': () => SRC_DETAIL,
-      'GET /api/v2/sources': () => ({ sources: [SRC_DETAIL], waiting: 0 }),
-    });
-    const mark = within(cards()[0]).getByTestId('wb-card-source');
-    expect(mark).toHaveTextContent('GitHub');
-    await act(async () => { fireEvent.click(mark); });
-    const detail = await screen.findByTestId('src-detail');
-    expect(detail).toHaveAttribute('data-id', 'src_1');
-    const entry = within(detail).getByTestId('src-arv');
-    expect(entry.className).toContain('hl');
-    // The title is the one link to the session.
-    fireEvent.click(within(entry).getByTestId('src-arv-title'));
-    expect(setRoute).toHaveBeenCalledWith({ name: 'project', projectId: 'proj-a', sessionId: 's1' });
-  });
-
-  it('opening a card in the reading pane closes the sources panel (one pane at a time)', async () => {
-    await renderPage(FEED, { 'GET /api/v2/sources': () => ({ sources: [], waiting: 0 }) });
-    fireEvent.click(screen.getByTestId('workbench-sources'));
-    expect(screen.getByTestId('wb-sources-pane')).toBeInTheDocument();
-    const selectable = cards().find((c) => c.className.includes('is-selectable'))!;
-    fireEvent.click(selectable);
-    expect(screen.queryByTestId('wb-sources-pane')).toBeNull();
-    expect(screen.getByTestId('wb-pane')).toBeInTheDocument();
-  });
-});
-
 describe('Workbench — 最近 / Recent (batch 1123)', () => {
   const REC = [
     { project_id: 'proj-a', project_name: 'Marketing', session_id: 'r1', title: 'Fix the pricing table', agent: 'claude-code', updated_at: '2026-11-04T09:00:00Z' },
@@ -1348,7 +1290,7 @@ describe('Workbench — 最近 / Recent (batch 1123)', () => {
     const only: Project[] = [{ project_id: 'proj-q', name: 'Quick Tasks', workspace: '/ws/q', is_scratch: true } as Project];
     render(<WorkbenchPage setRoute={vi.fn()} projects={only} agents={AGENTS} phone={false} />);
     const examples = screen.getByTestId('workbench-examples');
-    expect(examples.querySelectorAll('button')).toHaveLength(3);
+    expect(examples.querySelectorAll('button')).toHaveLength(2);
     expect(screen.queryByTestId('workbench-recent')).toBeNull();
     fireEvent.click(within(examples).getByText("Look through this folder and tell me what's here"));
     await waitFor(() => expect(screen.getByTestId('wb-composer-input')).toHaveValue("Look through this folder and tell me what's here"));

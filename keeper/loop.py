@@ -190,6 +190,7 @@ class AgentLoop:
                 task,
                 context_window=context_window,
                 include_project_memory=include_project_memory,
+                registry=registry,
             )
             self.system = self._prompt_plan.static
             self._context_sections = dict(self._prompt_plan.sections)
@@ -207,6 +208,7 @@ class AgentLoop:
         self.last_request: tuple[list[dict[str, Any]], list[dict[str, Any]] | None] | None = None
         self.last_usage: dict[str, Any] | None = None
         self._ensure_stats()
+        self._record_prompt_snapshot()
 
     def set_session(self, session: Session) -> None:
         """切换会话：清掉旧会话的下标、用量和尾部补丁，重建初始上下文。"""
@@ -226,6 +228,25 @@ class AgentLoop:
             self._context_sections = dict(sections)
             self._initial_context = render_context_message(sections)
         self._ensure_stats()
+        self._record_prompt_snapshot()
+
+    def set_registry(self, registry: Registry) -> None:
+        """替换工具注册表；system 里的工具清单和规则跟着重建。
+
+        权限模式或 MCP 连接器变化时由 Web runtime 调用。只重建静态头，
+        不重置启动时的上下文快照。
+        """
+        self.registry = registry
+        if self._system_override is None:
+            self._prompt_plan = system_prompt_plan(
+                self.root,
+                self._task,
+                context_window=self.context_window,
+                include_project_memory=self.include_project_memory,
+                registry=registry,
+            )
+            self.system = self._prompt_plan.static
+            self._record_prompt_snapshot()
 
     def _messages(self) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [
@@ -271,6 +292,7 @@ class AgentLoop:
             "role": "user",
             "content": render_context_message(changed, update=True),
         }
+        self.session.note_context(message["content"], update=True)
         self._context_updates.append((len(self.session.messages), message))
         self._context_sections = dict(sections)
         self._record_surface_delta(
@@ -297,6 +319,7 @@ class AgentLoop:
             "role": "user",
             "content": render_context_message(sections, update=True),
         }
+        self.session.note_context(message["content"], update=True)
         self._context_updates.append((len(self.session.messages), message))
         self._record_surface_delta(
             estimate_tokens(self._context_update_messages()) - before
@@ -344,6 +367,18 @@ class AgentLoop:
         self._usage_index = len(self.session.messages) - 1
 
     # ---------- 状态栏埋点 ----------
+
+    def _record_prompt_snapshot(self) -> None:
+        """Persist the system prompt and initial context for the trajectory.
+
+        Neither is a session message: the prompt lives in memory and the
+        context is an in-request prefix. Recording them here (deduplicated by
+        ``Session``) lets 轨迹 show 系统 / 上下文 rows without changing what
+        the model receives.
+        """
+        self.session.note_system_prompt(self.system, self.registry.names())
+        if self._initial_context:
+            self.session.note_context(self._initial_context, update=False)
 
     def _context_update_messages(self) -> list[dict[str, Any]]:
         return [message for _, message in self._context_updates]

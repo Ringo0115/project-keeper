@@ -53,7 +53,7 @@ def test_register_project_records_fields(tmp_path: Path, home: Path) -> None:
         name="Alpha",
         workers=("built-in", "claude-code"),
         default_worker="claude-code",
-        instructions="先读 docs/",
+        sub_agent_deployment_instructions="先读 docs/",
     )
     assert project.root == root.resolve()
     data = json.loads(registry_path().read_text(encoding="utf-8"))
@@ -65,7 +65,7 @@ def test_register_project_records_fields(tmp_path: Path, home: Path) -> None:
     assert record["root"] == str(root.resolve())
     assert record["workers"] == ["built-in", "claude-code"]
     assert record["default_worker"] == "claude-code"
-    assert record["instructions"] == "先读 docs/"
+    assert record["sub_agent_deployment_instructions"] == "先读 docs/"
 
 
 def test_register_defaults_workers(tmp_path: Path, home: Path) -> None:
@@ -122,7 +122,7 @@ def test_cli_project_register_list_show_use(
     assert f"root: {root.resolve()}" in shown
     assert "workers: built-in" in shown
     assert "default_worker: built-in" in shown
-    assert "instructions: " in shown
+    assert "routing rules: " in shown
 
     assert main(["project", "use", "demo"]) == 0
     assert "current project: demo" in capsys.readouterr().out

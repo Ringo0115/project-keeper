@@ -19,6 +19,9 @@ class Registry:
     def names(self) -> list[str]:
         return list(self._tools)
 
+    def tools(self) -> list[Tool]:
+        return list(self._tools.values())
+
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 

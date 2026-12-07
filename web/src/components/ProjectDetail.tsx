@@ -5,10 +5,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { PanelRight, Plus } from 'lucide-react';
-import type { AgentRunStatus, FileContent, Project, Trigger } from '../types';
+import type { AgentRunStatus, FileContent, Project } from '../types';
 import type { ProjectPage, ProjectRoute, Route } from '../route';
 import { pageTrail, routeUp } from '../route';
-import TasksStatusLine, { type TasksPane } from './TasksStatusLine';
+import TasksStatusLine from './TasksStatusLine';
 import SettingsIcon from './SettingsIcon';
 import PageToolbar from './PageToolbar';
 import PageHeading from './PageHeading';
@@ -51,27 +51,12 @@ interface ProjectDetailProps {
   statusSummary?: string;
   route: Extract<Route, { name: 'project' }>;
   setRoute: Dispatch<SetStateAction<Route>>;
-  triggers?: Trigger[];
-  /**
-   * Still accepted (App owns a trigger hook for the strip) but no longer used
-   * here: management moved into the Automations pane, which drives its own
-   * hook. Kept so App's existing props stay valid.
-   */
-  onTriggerToggle?: (triggerId: string, enabled: boolean) => void;
-  onTriggerDelete?: (triggerId: string) => void;
   /**
    * The global/default LLM model (from app settings). Used as the header's
    * model label only when the project has no per-project model pinned. NOT a
    * substitute for `agent_name` — a model id, not an identity.
    */
   globalDefaultModel?: string;
-  /**
-   * Spec 079 — installed sub-agents, forwarded to the Automations pane so an
-   * automation can name the worker that runs it. Pass-through only; App owns
-   * the single /agents/available fetch (hoisted there so a tab switch never
-   * re-hits the daemon's cache).
-   */
-  agentsAvailable?: Array<{ slug: string; name: string }>;
   /** The chat home's body (ChatTab). Rendered only when no page is open. */
   children?: ReactNode;
   /**
@@ -108,9 +93,7 @@ export default function ProjectDetail({
   statusSummary,
   route,
   setRoute,
-  triggers = [],
   globalDefaultModel,
-  agentsAvailable = [],
   children,
   pageContent = {},
   projects,
@@ -277,8 +260,8 @@ export default function ProjectDetail({
   }
 
   // Status line → the Tasks page, on the pane that has something to show.
-  function handleOpenTasks(pane: TasksPane) {
-    openFromColumn({ ...route, page: 'tasks', queuePane: pane });
+  function handleOpenTasks() {
+    openFromColumn({ ...route, page: 'tasks' });
   }
 
   // A session row: that session in the chat. From a page this is the way
@@ -313,17 +296,6 @@ export default function ProjectDetail({
 
   function handleSessionDeleted(deletedId: string, remaining: SessionListEntry[]) {
     sessionNav.sessionDeleted(deletedId, remaining, route.sessionId);
-  }
-
-  // Automations "try this in chat" and "New automation" (spec 137 decision
-  // 2): back to chat with `/automate` picked. Rides the existing one-shot
-  // composer prefill (route.draft, the Workbench doorway) — filled, never sent.
-  function handleTryInChat(text: string) {
-    navigate({ ...route, page: undefined, draft: text, draftSkill: 'automate' });
-  }
-
-  function handleNewAutomation() {
-    handleTryInChat(t('automations.example.schedule'));
   }
 
   // Back (phone only): up one level (a page's parent, else the chat home),
@@ -416,9 +388,6 @@ export default function ProjectDetail({
               route,
               setRoute,
               content: pageContent[pageDef.key],
-              agentsAvailable,
-              onTryInChat: handleTryInChat,
-              onNewAutomation: handleNewAutomation,
             })
           : children}
         {/* Inside the provider: a relative link in a previewed markdown file
@@ -504,14 +473,12 @@ export default function ProjectDetail({
             </div>
             {statusSummaryLine && <div className="px-6 pb-2 max-md:px-4">{statusSummaryLine}</div>}
             {/* The status line — the only way into Tasks (spec 137). Always
-                rendered: a teaching line when nothing is scheduled or queued. */}
+                rendered: a teaching line when nothing is queued. */}
             <TasksStatusLine
               variant="band"
               running={runningCount}
               queued={queuedCount}
-              triggers={triggers}
               onOpen={handleOpenTasks}
-              teach={project.manager_ready !== false}
             />
           </div>
         )}
@@ -596,14 +563,12 @@ export default function ProjectDetail({
             {statusSummaryLine}
           </div>
           {/* The status line — the only way into Tasks (spec 137). Always
-              rendered: a teaching line when nothing is scheduled or queued. */}
+              rendered: a teaching line when nothing is queued. */}
           <TasksStatusLine
             running={runningCount}
             queued={queuedCount}
-            triggers={triggers}
             onOpen={handleOpenTasks}
             selected={page === 'tasks'}
-            teach={project.manager_ready !== false}
           />
           </>
           <SessionSidebar

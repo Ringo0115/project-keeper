@@ -58,11 +58,10 @@ export function buildSkillBlock(skill: PickedSkill | null | undefined): string {
 
 /**
  * The inline form of the block (the backend's `format_skill_prefix` with an
- * `inline_body`): the skill's text travels inside the message. Spec 137's
- * built-in skills (`/automate`) have no SKILL.md on disk for the backend to
- * resolve, so the composer sends this block as part of the message text —
- * the same shape a safe-mode manager receives, so the agent, the title strip
- * and the bubble's chip all read it the way they already do.
+ * `inline_body`): the skill's text travels inside the message. The backend
+ * uses this shape for a safe-mode manager, and the parser accepts it on the
+ * way back, so the agent, the title strip and the bubble's chip all read it
+ * the way they already do.
  */
 export function buildInlineSkillBlock(name: string, path: string, body: string): string {
   const safeBody = body.split('</use_skill>').join('&lt;/use_skill&gt;').replace(/\n+$/, '');

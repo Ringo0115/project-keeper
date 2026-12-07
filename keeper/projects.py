@@ -39,6 +39,23 @@ def registry_path() -> Path:
 UNSET = object()
 
 
+def _clean_sub_agent_params(value: Any) -> dict[str, dict[str, str]]:
+    if not isinstance(value, dict):
+        raise RegistryError("sub_agent_params 类型错误")
+    cleaned: dict[str, dict[str, str]] = {}
+    for slug, entry in value.items():
+        if not isinstance(slug, str) or not slug or not isinstance(entry, dict):
+            raise RegistryError("sub_agent_params 含非法项")
+        params = {
+            key: text
+            for key in ("model", "effort")
+            if isinstance((text := entry.get(key)), str) and text.strip()
+        }
+        if params:
+            cleaned[slug] = params
+    return cleaned
+
+
 @dataclass(frozen=True)
 class Project:
     id: str
@@ -46,7 +63,8 @@ class Project:
     root: Path
     workers: tuple[str, ...] = (DEFAULT_WORKER,)
     default_worker: str = DEFAULT_WORKER
-    instructions: str = ""
+    # 项目级路由规则：管理 Agent 何时、如何把任务派发给子 agent。
+    sub_agent_deployment_instructions: str = ""
     # A credential card chosen for this project; None follows the global
     # default (D-030).
     card_id: str | None = None
@@ -58,6 +76,10 @@ class Project:
     # where they are added/connected; this list is the per-project trust
     # boundary, saved by the project settings form).
     enabled_connectors: tuple[str, ...] = ()
+    # 新建会话默认 pin 的 worker slug（D-047）；None = 管理者。
+    default_pinned_target: str | None = None
+    # 项目级的 worker 模型 / thinking 选择；会话级覆盖优先（spec 149）。
+    sub_agent_params: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -66,10 +88,14 @@ class Project:
             "root": str(self.root),
             "workers": list(self.workers),
             "default_worker": self.default_worker,
-            "instructions": self.instructions,
+            "sub_agent_deployment_instructions": (
+                self.sub_agent_deployment_instructions
+            ),
             "card_id": self.card_id,
             "is_scratch": self.is_scratch,
             "enabled_connectors": list(self.enabled_connectors),
+            "default_pinned_target": self.default_pinned_target,
+            "sub_agent_params": self.sub_agent_params,
         }
 
     @classmethod
@@ -80,9 +106,11 @@ class Project:
         for name in ("id", "name", "root", "default_worker"):
             if not isinstance(data.get(name), str) or not data[name]:
                 raise RegistryError(f"{where} 的 {name} 缺失或类型错误")
-        instructions = data.get("instructions", "")
-        if not isinstance(instructions, str):
-            raise RegistryError(f"{where} 的 instructions 类型错误")
+        routing_rules = data.get("sub_agent_deployment_instructions", "")
+        if not isinstance(routing_rules, str):
+            raise RegistryError(
+                f"{where} 的 sub_agent_deployment_instructions 类型错误"
+            )
         raw_workers = data.get("workers")
         if not isinstance(raw_workers, list) or not raw_workers:
             raise RegistryError(f"{where} 的 workers 不是非空数组")
@@ -111,16 +139,28 @@ class Project:
         ):
             raise RegistryError(f"{where} 的 enabled_connectors 类型错误")
         enabled_connectors = tuple(dict.fromkeys(raw_connectors))
+        default_pinned_target = data.get("default_pinned_target")
+        if default_pinned_target is not None and (
+            not isinstance(default_pinned_target, str)
+            or not default_pinned_target.strip()
+        ):
+            raise RegistryError(f"{where} 的 default_pinned_target 类型错误")
+        sub_agent_params = _clean_sub_agent_params(
+            data.get("sub_agent_params") or {})
         return cls(
             id=project_id,
             name=data["name"],
             root=Path(data["root"]),
             workers=workers,
             default_worker=default_worker,
-            instructions=instructions,
+            sub_agent_deployment_instructions=routing_rules,
             card_id=card_id or None,
             is_scratch=is_scratch,
             enabled_connectors=enabled_connectors,
+            default_pinned_target=(
+                default_pinned_target.strip() if default_pinned_target else None
+            ),
+            sub_agent_params=sub_agent_params,
         )
 
 
@@ -239,7 +279,7 @@ def register_project(
     name: str | None = None,
     workers: tuple[str, ...] | None = None,
     default_worker: str | None = None,
-    instructions: str = "",
+    sub_agent_deployment_instructions: str = "",
 ) -> Project:
     root = root.expanduser().resolve()
     if not root.is_dir():
@@ -264,7 +304,9 @@ def register_project(
         root=root,
         workers=normalized,
         default_worker=default,
-        instructions=instructions or "",
+        sub_agent_deployment_instructions=(
+            sub_agent_deployment_instructions or ""
+        ),
     )
     registry.projects[pid] = project
     save_registry(registry)
@@ -274,29 +316,32 @@ def register_project(
 def set_project(
     project_id: str,
     *,
-    instructions: str | None = None,
+    sub_agent_deployment_instructions: str | None = None,
     workers: tuple[str, ...] | None = None,
     default_worker: str | None = None,
     card_id: str | None | object = UNSET,
     enabled_connectors: tuple[str, ...] | None = None,
+    default_pinned_target: str | None | object = UNSET,
+    sub_agent_params: dict[str, dict[str, str]] | object = UNSET,
 ) -> Project:
-    """修改已注册项目的部署指令或名册；``None`` 表示该字段保持原值。
+    """修改已注册项目的路由规则或名册；``None`` 表示该字段保持原值。
 
     校验复用 register_project 的同一条名册规则（``_normalize_workers``）；
-    instructions 按 keeper 项目设置的做法 strip 后存
+    ``sub_agent_deployment_instructions`` strip 后存
     （api/routes/agents_v2.py:864-866、1065-1067）。
 
     ``card_id`` 用 ``UNSET`` 表示保持原值：项目设置页显式传 ``null`` 时
     改回跟随全局默认卡片。``enabled_connectors`` 传空元组表示清空。
+    ``default_pinned_target`` 同样用 ``UNSET`` 区分「不动」与显式取消 pin。
     """
     registry = load_registry()
     project = registry.projects.get(project_id)
     if project is None:
         known = ", ".join(sorted(registry.projects)) or "(none)"
         raise RegistryError(f"未注册的项目: {project_id}；已注册: {known}")
-    updated_instructions = project.instructions
-    if instructions is not None:
-        updated_instructions = instructions.strip()
+    updated_routing_rules = project.sub_agent_deployment_instructions
+    if sub_agent_deployment_instructions is not None:
+        updated_routing_rules = sub_agent_deployment_instructions.strip()
     normalized, default = _normalize_workers(
         workers if workers is not None else project.workers,
         default_worker if default_worker is not None else project.default_worker,
@@ -308,16 +353,31 @@ def set_project(
         updated_connectors = tuple(dict.fromkeys(
             cid.strip() for cid in enabled_connectors if isinstance(cid, str) and cid.strip()
         ))
+    if default_pinned_target is UNSET:
+        updated_pinned = project.default_pinned_target
+    else:
+        updated_pinned = (
+            default_pinned_target.strip()
+            if isinstance(default_pinned_target, str) and default_pinned_target.strip()
+            else None
+        )
+    updated_params = (
+        project.sub_agent_params
+        if sub_agent_params is UNSET
+        else _clean_sub_agent_params(sub_agent_params)
+    )
     updated = Project(
         id=project.id,
         name=project.name,
         root=project.root,
         workers=normalized,
         default_worker=default,
-        instructions=updated_instructions,
+        sub_agent_deployment_instructions=updated_routing_rules,
         card_id=updated_card_id,
         is_scratch=project.is_scratch,
         enabled_connectors=updated_connectors,
+        default_pinned_target=updated_pinned,
+        sub_agent_params=updated_params,
     )
     registry.projects[project_id] = updated
     save_registry(registry)

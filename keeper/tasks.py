@@ -136,6 +136,12 @@ class Task:
     block_reason: str | None = None
     attempts: list[Attempt] = field(default_factory=list)
     worker: str | None = None
+    # Orbital queue parity: ``priority == 1`` inserts the item at the front of
+    # the queued section (after any running item); ``review_before_advance`` is
+    # stored for the worker-verdict path. Both are tail-appended optional
+    # fields so existing tasks.json files keep loading.
+    priority: int = 0
+    review_before_advance: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,6 +153,8 @@ class Task:
             "block_reason": self.block_reason,
             "worker": self.worker,
             "attempts": [attempt.to_dict() for attempt in self.attempts],
+            "priority": self.priority,
+            "review_before_advance": self.review_before_advance,
         }
 
     @classmethod
@@ -185,6 +193,18 @@ class Task:
             Attempt.from_dict(item, index=attempt_index)
             for attempt_index, item in enumerate(raw_attempts)
         ]
+        # Tail-appended in Orbital's queue schema; absent means the pre-parity
+        # default, so old files load unchanged.
+        priority = data.get("priority", 0)
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise TaskStoreError(
+                f"tasks.json 损坏：tasks[{index}].priority 类型错误"
+            )
+        review_before_advance = data.get("review_before_advance", False)
+        if not isinstance(review_before_advance, bool):
+            raise TaskStoreError(
+                f"tasks.json 损坏：tasks[{index}].review_before_advance 类型错误"
+            )
         return cls(
             id=task_id,
             title=title,
@@ -194,6 +214,8 @@ class Task:
             block_reason=block_reason,
             attempts=attempts,
             worker=worker,
+            priority=priority,
+            review_before_advance=review_before_advance,
         )
 
     # ---------- 查询 ----------
@@ -365,12 +387,23 @@ class TaskStore:
 
     # ---------- 状态转换 ----------
 
-    def add(self, title: str, *, worker: str | None = None) -> Task:
+    def add(
+        self,
+        title: str,
+        *,
+        worker: str | None = None,
+        priority: int = 0,
+        review_before_advance: bool = False,
+    ) -> Task:
         cleaned = title.strip()
         if not cleaned:
             raise TaskStoreError("任务标题不能为空")
         if worker is not None and (not isinstance(worker, str) or not worker.strip()):
             raise TaskStoreError("worker 指派不能为空字符串")
+        if isinstance(priority, bool) or not isinstance(priority, int):
+            raise TaskStoreError("priority 必须是整数")
+        if not isinstance(review_before_advance, bool):
+            raise TaskStoreError("review_before_advance 必须是布尔值")
         with self.locked():
             now = now_iso()
             task = Task(
@@ -380,8 +413,19 @@ class TaskStore:
                 created_at=now,
                 updated_at=now,
                 worker=worker.strip() if worker else None,
+                priority=priority,
+                review_before_advance=review_before_advance,
             )
-            self.tasks.append(task)
+            # Orbital queue parity (`queue/store.py add_item`): a pinned item
+            # jumps ahead of every queued item but never ahead of a running
+            # one. Everything else appends.
+            if priority == 1:
+                insert_at = sum(
+                    1 for item in self.tasks if item.status == "running"
+                )
+                self.tasks.insert(insert_at, task)
+            else:
+                self.tasks.append(task)
             self.save()
         return task
 
@@ -392,6 +436,8 @@ class TaskStore:
         title: str | None = None,
         worker: str | None = None,
         clear_worker: bool = False,
+        priority: int | None = None,
+        review_before_advance: bool | None = None,
     ) -> Task:
         """编辑 queued 任务；照 upstream ``queue/store.py:256 edit_item`` 的语义。
 
@@ -418,6 +464,14 @@ class TaskStore:
                 if not isinstance(worker, str) or not worker.strip():
                     raise TaskStoreError("worker 指派不能为空字符串")
                 task.worker = worker.strip()
+            if priority is not None:
+                if isinstance(priority, bool) or not isinstance(priority, int):
+                    raise TaskStoreError("priority 必须是整数")
+                task.priority = priority
+            if review_before_advance is not None:
+                if not isinstance(review_before_advance, bool):
+                    raise TaskStoreError("review_before_advance 必须是布尔值")
+                task.review_before_advance = review_before_advance
             task.updated_at = now_iso()
             self.save()
         return task

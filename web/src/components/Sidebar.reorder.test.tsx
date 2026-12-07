@@ -85,7 +85,6 @@ function makeProject(id: string, name: string, extra: Partial<Project> = {}): Pr
     api_key: '',
     base_url: null,
     autonomy: 'hands_off',
-    instructions: '',
     ...extra,
   };
 }

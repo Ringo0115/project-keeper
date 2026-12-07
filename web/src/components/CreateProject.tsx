@@ -37,7 +37,6 @@ export default function CreateProject({
   const autoNameRef = useRef<string | null>(null);
   const [agentName, setAgentName] = useState('');
   const [workspace, setWorkspace] = useState('');
-  const [instructions, setInstructions] = useState('');
   const [errors, setErrors] = useState<FormErrors>({});
   const [pickerExpanded, setPickerExpanded] = useState(false);
   const [advancedOpen, setAdvancedOpen] = useState(false);
@@ -183,7 +182,6 @@ export default function CreateProject({
       await onSubmit({
         name: name.trim(),
         workspace: workspace.trim(),
-        instructions: instructions.trim() || undefined,
         agent_name: agentName.trim() || undefined,
       });
     } catch (err) {
@@ -352,20 +350,6 @@ export default function CreateProject({
                   <p className="text-caption text-secondary mt-1">
                     {t('createProject.agentName.hint')}
                   </p>
-                </div>
-
-                {/* Instructions */}
-                <div>
-                  <label className="block text-body font-medium text-primary mb-1.5">
-                    {t('createProject.instructions.label')}
-                  </label>
-                  <textarea
-                    rows={5}
-                    value={instructions}
-                    onChange={(e) => setInstructions(e.target.value)}
-                    placeholder={t('createProject.instructions.placeholder')}
-                    className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y"
-                  />
                 </div>
               </div>
             )}

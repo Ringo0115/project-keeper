@@ -5,7 +5,7 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Loader2, Plus, ChevronRight, ChevronDown, ArrowDown,
-  Clock, CornerDownLeft, FolderSearch, ListChecks, MessageSquareQuote, type LucideIcon,
+  CornerDownLeft, FolderSearch, ListChecks, MessageSquareQuote, type LucideIcon,
 } from 'lucide-react';
 import ExamplePrompt from './ExamplePrompt';
 import LeftOffCards from './LeftOffCards';
@@ -61,13 +61,13 @@ import {
 import { uploadFile } from '../lib/attachment-upload';
 import { BASE_URL, isRelayMode } from '../config';
 import { buildAttachmentsBlock, parseAttachmentsBlock } from '../lib/attachment-parsing';
-import { buildInlineSkillBlock, buildSkillBlock, parseSkillBlock } from '../lib/skill-parsing';
+import { buildSkillBlock, parseSkillBlock } from '../lib/skill-parsing';
 import { skillSendParts, type SkillCatalogEntry } from '../lib/skill-catalog';
 import SlashMenu, { useSlashPicker } from './SlashMenu';
 import ComposerDisabledPrompt from './ComposerDisabledPrompt';
 import AskCard from './AskCard';
 import { useSessionAsks, type SessionAsk } from '../hooks/useSessionAsks';
-import { formatAskAnswer, stripTurnNote } from '../utils/askAnswer';
+import { formatAskAnswer } from '../utils/askAnswer';
 import { changeOptionPrefill, isChangeOption } from '../utils/changeOptionPrefill';
 import PinTargetSelect, { resolveSendTarget } from './PinTargetSelect';
 import WeeklyUsageRing from './WeeklyUsageRing';
@@ -90,7 +90,6 @@ import { formatCapsuleDuration, formatToolBreakdown } from '../utils/toolBreakdo
 import { liveEnd, useHeldEnd, useLiveNow } from '../hooks/useLiveNow';
 import { useLocale } from '../i18n/LocaleContext';
 import type { StringKey } from '../i18n/strings';
-import type { BuiltinSkillKey } from '../route';
 import { publishSessionMessages, sessionMessagesKey } from '../utils/sessionMessagesStore';
 import { budgetTimelineText } from '../budget/timelineText';
 import TurnChangedLine from './history/TurnChangedLine';
@@ -100,7 +99,6 @@ import { historyApi, historyVisible, requestHistoryFocus, useCapsuleTurn, useHis
 import type { TurnRef } from './history/TurnUndoSheet';
 import { classifySessionName } from '../lib/sessionLabel';
 import { parseTriggerHeader } from '../lib/trigger-parsing';
-import { parseSourceTask } from '../lib/source-task-parsing';
 import { forkSessionName, rebuildEditedContent, splitUserWire, stashForkSend, takeForkSend } from '../utils/editMessage';
 
 type AgentRunItem = Extract<DisplayItem, { type: 'agent_run' }>;
@@ -109,7 +107,6 @@ type CapsuleChild = AgentRunItem['items'][number];
 // Example prompts offered in a project's empty chat (see the empty state).
 const EMPTY_CHAT_EXAMPLES: { key: StringKey; icon: LucideIcon }[] = [
   { key: 'chat.empty.example.explore', icon: FolderSearch },
-  { key: 'chat.empty.example.automate', icon: Clock },
   { key: 'chat.empty.example.plan', icon: ListChecks },
 ];
 
@@ -1139,12 +1136,6 @@ interface ChatViewProps {
   /** Spec 146: open with this ask quoted in the composer (a Workbench card's
    *  Reply). Consumed once, through `onDraftConsumed`. */
   initialAskReply?: { id: string; text: string };
-  /**
-   * Spec 137: a built-in skill to have picked along with `initialDraft`
-   * (Tasks → "New automation" opens chat with `/automate` chipped). Same
-   * one-shot lifetime; `onDraftConsumed` clears both.
-   */
-  initialSkill?: BuiltinSkillKey;
   onDraftConsumed?: () => void;
   /**
    * Re-fetch this project's runtime fields and merge
@@ -1314,8 +1305,6 @@ function isPersistedHumanInput(
   if (item.isHistorical) return false;
   if (optimistic.has(item.timestamp)) return false;
   if (QUEUE_ITEM_RE.test(item.content)) return false;
-  // Spec 188: a routed task's framing is keeper's, not the user's words.
-  if (parseSourceTask(stripTurnNote(item.content)) !== null) return false;
   return parseTriggerHeader(item.content).trigger === null;
 }
 
@@ -1345,7 +1334,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, initialSkill, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, onDraftConsumed, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -1597,14 +1586,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const [showThinking, setShowThinking] = useState(false);
   // Spec 132: the `/` skill picker (shared with the Workbench composer, see
   // SlashMenu.tsx). Spec 166: with a worker pinned the list also holds that
-  // worker's own commands, so it is read per pin; null = keeper. Spec 137:
-  // the built-in `/automate` sits in the same flat list, not offered keyless
-  // (no manager to run it); typed text still goes to the pin verbatim.
-  const managerMissing = project?.manager_ready === false;
+  // worker's own commands, so it is read per pin; null = keeper. `/compact`
+  // and `/new` are keeper's own commands, so they are offered only while the
+  // message goes to the manager (a pinned worker owns its namespace).
   const slash = useSlashPicker({
-    projectId, worker: pinnedTarget ?? null, managerMissing, text: inputText, probeEmpty: true,
+    projectId,
+    worker: pinnedTarget ?? null,
+    hostCommands: pinnedTarget == null,
+    text: inputText,
+    probeEmpty: true,
   });
-  const builtins = slash.builtins;
   // The pin menu offers only the workers this project keeps on.
   const pinAgents = useMemo(() => projectAgents(agents, project), [agents, project]);
   // Spec 197: who the usage-limit row's one button switches to — only while
@@ -1619,14 +1610,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     return { slug, name: pinAgents.find((a) => a.slug === slug)?.name ?? slug };
   }, [pinnedTarget, agentAvailability, pinAgents]);
   // One skill per message, scoped to the session it was picked in (a chip
-  // must not follow the user into another conversation). Seeded from
-  // `initialSkill` (the Tasks page's "New automation" doorway).
+  // must not follow the user into another conversation).
   const [pickedSkillState, setPickedSkillState] = useState<
     { sessionId: string | undefined; skill: SkillCatalogEntry } | null
-  >(() => {
-    const seeded = initialSkill ? builtins.find((b) => b.name === initialSkill) : undefined;
-    return seeded ? { sessionId, skill: seeded } : null;
-  });
+  >(null);
   const pickedSkill =
     pickedSkillState && pickedSkillState.sessionId === sessionId ? pickedSkillState.skill : null;
 
@@ -3024,8 +3011,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     if (sessionId !== undefined && pendingPrefillRef.current !== undefined) {
       pendingPrefillRef.current = undefined; // consumed — never re-applied
       prevSessionForDraftRef.current = sessionId;
-      // A chip seeded with the prefill (spec 137 `initialSkill`) was picked
-      // before the session resolved; it belongs to this one.
+      // A chip picked before the session resolved belongs to this one.
       setPickedSkillState((prev) => (prev && prev.sessionId === undefined ? { ...prev, sessionId } : prev));
       return;
     }
@@ -4162,13 +4148,20 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     slash.onTextChange(value);
   }
 
-  // Spec 137: the built-ins keep the list from ever being empty, so the old
-  // "no skills installed" hint is gone — a bare `/` lists `/automate` (keyed;
-  // keyless with no skills installed, `/` opens nothing).
-
-  /** Pick a skill: the `/query` text goes, the chip replaces any earlier pick. */
+  /** Pick a row: keeper's command runs, a worker command prefills its
+   *  invocation, a catalog skill chips (replacing any earlier pick). */
   function pickSkill(entry: SkillCatalogEntry) {
     slash.resetIndex();
+    if (entry.action) {
+      // A host command is an action, not message text: run it and leave the
+      // composer empty (the same endpoints the session stats buttons call).
+      setPickedSkillState(null);
+      setInputText('');
+      if (textareaRef.current) textareaRef.current.style.height = 'auto';
+      if (entry.action === 'compact') void executeCompact().catch(() => {});
+      else void executeNewSession();
+      return;
+    }
     if (entry.invoke) {
       // Spec 166: the pinned worker's own command. Its invocation goes in the
       // composer, caret after it for arguments, and travels as plain text:
@@ -4187,20 +4180,6 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       return;
     }
     setPickedSkillState({ sessionId, skill: entry });
-    if (entry.builtin) {
-      // Spec 137: a built-in prefills its phrasing, selected, so typing
-      // replaces the example and Enter sends it as is.
-      const prefill = entry.builtin.prefill;
-      setInputText(prefill);
-      requestAnimationFrame(() => {
-        const ta = textareaRef.current;
-        if (!ta) return;
-        adjustTextareaHeight();
-        ta.focus({ preventScroll: true });
-        ta.setSelectionRange(0, prefill.length);
-      });
-      return;
-    }
     setInputText('');
     if (textareaRef.current) textareaRef.current.style.height = 'auto';
   }
@@ -4392,6 +4371,25 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     if (!text && doneAttachments.length === 0 && pendingAnnotations.length === 0 && !skill) return;
     if (anyUploading) return;
 
+    // Typed host commands run too, but only in the manager's composer: with a
+    // worker pinned `/compact` belongs to the worker. Exact match only, and
+    // no attachment or picked skill — those make it an ordinary message.
+    if (
+      !answerText && !skill && pinnedTarget === null
+      && doneAttachments.length === 0 && pendingAnnotations.length === 0
+    ) {
+      if (text === '/compact') {
+        setInputText('');
+        if (textareaRef.current) textareaRef.current.style.height = 'auto';
+        void executeCompact().catch(() => {});
+        return;
+      }
+      if (text === '/new') {
+        void executeNewSession();
+        return;
+      }
+    }
+
     // The context page (2026-11-29): no session yet, so the first send mints
     // one (the "+ new session" primitive) and goes into it. Minted before the
     // composer is cleared, so a failed mint loses nothing.
@@ -4405,14 +4403,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     // Spec 091: the sticky "Talking to" pin is the only direct-to-worker send;
     // otherwise the management agent. Text goes out verbatim — a leading
     // `@codex` is part of the message, never a target.
-    const resolvedPin = resolveSendTarget(text, pinnedTarget);
-    // Spec 137: `/automate` goes to the manager whatever the pin — only it
-    // has the trigger tools. Not on a keyless project (no manager to run
-    // it): there the pin stands, as for any other message.
-    const resolved =
-      skill?.builtin?.managerOnly && project?.manager_ready !== false
-        ? { target: undefined, content: resolvedPin.content, pinned: false }
-        : resolvedPin;
+    const resolved = resolveSendTarget(text, pinnedTarget);
     const target = resolved.target;
     let content = resolved.content;
     // Spec 146 / item 160: a message typed under the ask card answers that
@@ -4461,11 +4452,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     // The skill block follows the attachments block, as on the backend. (A
     // safe-mode manager gets the body inlined server-side; the echo then
     // differs from this bubble, which the nonce dedup tolerates.)
-    // A built-in skill (spec 137) is not in the backend catalog: its text
-    // rides inside `content` as an inline block, with no skill payload.
-    const skillParts = skillSendParts(skill, buildSkillBlock, buildInlineSkillBlock);
+    const skillParts = skillSendParts(skill, buildSkillBlock);
     const skillPayload = skillParts.payload;
-    content = skillParts.contentPrefix + content;
     const wireContent =
       buildAttachmentsBlock(attachmentsPayload) + skillParts.pointerBlock + content;
 
@@ -4507,7 +4495,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       skill: skillPayload,
       answering,
       // An annotated send keeps its quotes in the text edit puts back.
-      rawText: pendingAnnotations.length > 0 ? content.slice(skillParts.contentPrefix.length) : text,
+      rawText: pendingAnnotations.length > 0 ? content : text,
       chips: queuedChips,
       skillEntry: skill,
       // An annotated PNG that failed to render/upload still gets sent — the

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
 from keeper.memory import render_memory
-from keeper.projects import Project, keeper_home
+from keeper.projects import Project, keeper_home, load_registry
 from keeper.skill_catalog import scan_shared
 from keeper.text_io import read_text_lenient
 from keeper.workers import WorkerSpec, render_roster
+
+if TYPE_CHECKING:
+    from keeper.tools.registry import Registry
 
 # 照搬 upstream agent_os/agent/prompt_builder.py:140 的截断上限。
 _BOOTSTRAP_TRUNCATE = 20_000
@@ -67,7 +70,7 @@ CONTEXT_UPDATE_MARKER = "[keeper-context-update]"
 
 
 def _static_base(root: Path) -> str:
-    """会话期间不会变的 system 头部；动态内容全部走 context sections。"""
+    """会话期间不会变的 system 头部；工具清单和规则由 registry 生成。"""
     return f"""你是 keeper，一个跑在本地项目里的 agent。
 
 项目根目录：{root}
@@ -78,23 +81,6 @@ def _static_base(root: Path) -> str:
 - 项目页的「任务」里有「队列 / 自动任务」两个页签；自动任务（Automations）是定时或文件监听触发器，由用户通过聊天或页面创建。后端未接通时列表为空，不要凭空描述不存在的任务。
 - 你操作的是项目文件和工具，不直接操作界面；用户的界面操作会以消息、审批或工具结果的形式到达。
 
-可用工具：
-- read_file / list_dir / search：只读，直接执行。
-- write_file：新建或覆盖项目文件，执行前需要用户确认。
-- update_memory：提议更新项目记忆（decisions / lessons / project_state）；写入前展示 diff 并请求确认。
-- request_memory_checkpoint：请求在下一次记忆整理轮整理项目记忆；只写请求标记，不立即整理，也不绕过 due 闸门。
-- shell：执行受限命令（argv 数组、命令白名单、固定项目根目录），执行前需要用户确认。
-
-工作方式：
-- 先用工具看清现状，再下结论；不要凭想象编造文件内容。
-- 路径一律相对项目根目录。
-- 工具失败会返回以 "ERROR:" 开头的文本，读懂它再调整，不要原样重试。
-- 删除操作和高危命令会被直接拒绝；写入/执行被拒绝时，换一种更小的方案，
-  或向用户说明需要什么，不要把同一条命令原样重试。
-- shell 不支持管道、重定向和 shell 语法；需要复杂操作时用多个简单命令，
-  或者改用 read_file / list_dir / search / write_file。
-- 任务完成时直接给出简短回答，不再调用工具。
-
 记忆维护：
 - 项目记忆会在会话上下文中提供；不要用 read_file 重复读它。
 - 任务结束、确认了耐久决策 / 教训、或当前状态变化时，用 update_memory 提议写入。
@@ -103,6 +89,54 @@ def _static_base(root: Path) -> str:
 - 记忆是笔记，不是第二份需求文档；只记耐久事实，不记日常流水账。
 
 回答用简体中文，除非任务本身要求其他语言。""".rstrip()
+
+
+_BASE_RULES = (
+    "先用工具看清现状，再下结论；不要凭想象编造文件内容。",
+    "路径一律相对项目根目录。",
+    '工具失败会返回以 "ERROR:" 开头的文本，读懂它再调整，不要原样重试。',
+    "删除操作和高危命令会被直接拒绝；被拒绝时换一种更小的方案，不要把同一条命令原样重试。",
+    "任务完成时直接给出简短回答，不再调用工具。",
+)
+
+
+def _tool_snippet(tool: Any) -> str:
+    """工具在 system prompt 里的一行说明；没写 snippet 时退回 description 首句。"""
+    snippet = (getattr(tool, "snippet", "") or "").strip()
+    if snippet:
+        return snippet
+    description = (getattr(tool, "description", "") or "").strip()
+    if not description:
+        return str(getattr(tool, "name", "?"))
+    return description.split("。", 1)[0].strip() or str(getattr(tool, "name", "?"))
+
+
+def _tools_section(registry: "Registry | None") -> str | None:
+    if registry is None:
+        return None
+    lines = [f"- {tool.name}: {_tool_snippet(tool)}" for tool in registry.tools()]
+    if not lines:
+        return None
+    return "## 可用工具\n\n" + "\n".join(lines)
+
+
+def _rules_section(registry: "Registry | None") -> str | None:
+    if registry is None:
+        return None
+    rules: list[str] = []
+    for tool in registry.tools():
+        rules.extend(getattr(tool, "guidelines", ()) or ())
+    rules.extend(_BASE_RULES)
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for rule in rules:
+        text = " ".join(str(rule).split())
+        if text and text not in seen:
+            seen.add(text)
+            ordered.append(text)
+    if not ordered:
+        return None
+    return "## 规则\n\n" + "\n".join(f"- {rule}" for rule in ordered)
 
 
 @dataclass(frozen=True)
@@ -139,6 +173,37 @@ def _skills_section() -> str | None:
     return "\n".join(lines)
 
 
+def _routing_section(root: Path) -> str | None:
+    """项目级路由规则：管理 Agent 何时、如何把任务派发给子 agent。
+
+    规则存在项目注册表里，设置页可改；会话运行期间按 run 重新读盘，
+    因此改完规则会在下一个 step 的上下文补丁里生效。
+    """
+    try:
+        registry = load_registry()
+    except Exception:
+        return None
+    target = Path(root).expanduser().resolve()
+    project = next(
+        (
+            item
+            for item in registry.projects.values()
+            if item.root.expanduser().resolve() == target
+        ),
+        None,
+    )
+    if project is None:
+        return None
+    rules = project.sub_agent_deployment_instructions.strip()
+    if not rules:
+        return None
+    return (
+        "## 路由规则\n\n"
+        "以下是本项目对任务派发的规则；与通用路由建议冲突时以本节为准。\n\n"
+        f"{rules}"
+    )
+
+
 def context_sections(
     root: Path,
     task: TaskContext | None = None,
@@ -155,6 +220,9 @@ def context_sections(
     preferences = _global_preferences()
     if preferences:
         sections["preferences"] = preferences
+    routing = _routing_section(root)
+    if routing:
+        sections["routing"] = routing
     skills = _skills_section()
     if skills:
         sections["skills"] = skills
@@ -173,9 +241,18 @@ def system_prompt_plan(
     context_window: int | None = None,
     *,
     include_project_memory: bool = True,
+    registry: "Registry | None" = None,
 ) -> PromptPlan:
+    """静态头 + 工具清单/规则（由 registry 生成）+ 动态 context sections。"""
+    static_parts = [_static_base(root)]
+    tools = _tools_section(registry)
+    if tools:
+        static_parts.append(tools)
+    rules = _rules_section(registry)
+    if rules:
+        static_parts.append(rules)
     return PromptPlan(
-        static=_static_base(root),
+        static="\n\n".join(static_parts).rstrip(),
         sections=context_sections(
             root,
             task,
@@ -212,9 +289,11 @@ def system_prompt(
     root: Path,
     task: TaskContext | None = None,
     context_window: int | None = None,
+    *,
+    registry: "Registry | None" = None,
 ) -> str:
     """兼容旧调用：静态头 + 全部动态段拼成一个字符串。"""
-    plan = system_prompt_plan(root, task, context_window)
+    plan = system_prompt_plan(root, task, context_window, registry=registry)
     parts = [plan.static, *plan.sections.values()]
     return "\n\n".join(part for part in parts if part).rstrip()
 
@@ -248,8 +327,8 @@ def manager_system_prompt(
 回答用简体中文，除非任务本身要求其他语言。"""
     ]
 
-    instructions = project.instructions.strip()
-    # 全局个人偏好放在部署指令之前：keeper 把它排在 semi-stable 段首位。
+    routing_rules = project.sub_agent_deployment_instructions.strip()
+    # 全局个人偏好放在路由规则之前：keeper 把它排在 semi-stable 段首位。
     preferences = _global_preferences()
     if preferences:
         parts.append(preferences)
@@ -258,11 +337,11 @@ def manager_system_prompt(
     if skills:
         parts.append(skills)
 
-    if instructions:
+    if routing_rules:
         parts.append(
-            "## 项目部署指令（优先）\n\n"
-            "以下部署指令优先于名册中的通用路由建议：\n\n"
-            f"{instructions}"
+            "## 路由规则（优先）\n\n"
+            "以下路由规则优先于名册中的通用建议：\n\n"
+            f"{routing_rules}"
         )
 
     parts.append(render_roster(workers))

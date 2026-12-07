@@ -64,8 +64,6 @@ interface SettingsViewProps {
  */
 export const PROJECT_SETTINGS_SECTIONS: SettingsRailSection[] = [
   { id: 'agent-name', labelKey: 'createProject.agentName.label', groupKey: 'settings.group.project' },
-  { id: 'project-goals', labelKey: 'settings.projectGoals.label', groupKey: 'settings.group.project' },
-  { id: 'project-instructions', labelKey: 'settings.projectInstructions.label', groupKey: 'settings.group.project' },
   { id: 'sub-agents', labelKey: 'settings.subAgents.label', groupKey: 'settings.group.capabilities' },
   { id: 'skills', labelKey: 'settings.skills.label', groupKey: 'settings.group.capabilities' },
   { id: 'connectors', labelKey: 'settingsRail.connectors', groupKey: 'settings.group.capabilities' },
@@ -97,8 +95,6 @@ export default function SettingsView({
     }
   }, [scrollToSection]);
   const [agentName, setAgentName] = useState(project.agent_name || project.name);
-  const [projectGoals, setProjectGoals] = useState(project.project_goals_content || '');
-  const [standingRules, setStandingRules] = useState(project.user_directives_content || '');
   // Every edit saves itself: clicks at once, typing after a pause or when the
   // field loses focus. There is no Save button — it made the card picker (and
   // everything else here) look applied when it was not (2026-09-19).
@@ -170,8 +166,6 @@ export default function SettingsView({
     api<Project>(`/api/v2/projects/${encodeURIComponent(pid)}`)
       .then((detail) => {
         if (cancelled) return;
-        setProjectGoals(detail.project_goals_content || '');
-        setStandingRules(detail.user_directives_content || '');
         if (Array.isArray(detail.enabled_connectors)) {
           setEnabledConnectors(detail.enabled_connectors);
         }
@@ -377,41 +371,9 @@ export default function SettingsView({
           />
         </SettingsSection>
 
-        {/* Project Goals */}
-        {!project.is_scratch && (
-          <SettingsSection id="project-goals" title={t('settings.projectGoals.label')}>
-            <textarea
-              rows={6}
-              value={projectGoals}
-              onChange={(e) => {
-                setProjectGoals(e.target.value);
-                saveSoon({ project_goals_content: e.target.value });
-              }}
-              disabled={loadingDetail}
-              placeholder={loadingDetail ? t('settings.loading') : t('settings.projectGoals.placeholder')}
-              className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
-            />
-          </SettingsSection>
-        )}
+        {/* Project Goals and Project Instructions were removed: neither was
+            consumed by the runtime. Routing rules below are the live field. */}
 
-        {/* Project Instructions */}
-        <SettingsSection
-          id="project-instructions"
-          title={t('settings.projectInstructions.label')}
-          description={t('settings.projectInstructions.hint')}
-        >
-          <textarea
-            rows={4}
-            value={standingRules}
-            onChange={(e) => {
-              setStandingRules(e.target.value);
-              saveSoon({ user_directives_content: e.target.value });
-            }}
-            disabled={loadingDetail}
-            placeholder={loadingDetail ? t('settings.loading') : t('settings.projectInstructions.placeholder')}
-            className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50"
-          />
-        </SettingsSection>
         </SettingsGroup>
 
         <SettingsGroup title={t('settings.group.capabilities')}>

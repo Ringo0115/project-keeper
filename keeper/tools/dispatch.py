@@ -21,6 +21,10 @@ def _record_dict(record: CompletionRecord) -> dict[str, str | None | bool]:
 class DispatchTaskTool(Tool):
     name: ClassVar[str] = "dispatch_task"
     description: ClassVar[str] = "审批后将一个自包含 brief 派发给指定 worker。"
+    snippet: ClassVar[str] = "审批后把一个自包含 brief 派发给指定 worker"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "派发即审批；worker 内部 hands-off，worker 不能再派 worker。",
+    )
     # Detailed fail-closed approval happens inside dispatch_one exactly once.
     danger: ClassVar[str] = "read"
     parameters: ClassVar[dict[str, Any]] = {
@@ -54,6 +58,10 @@ class DispatchTaskTool(Tool):
 class DispatchFanoutTool(Tool):
     name: ClassVar[str] = "dispatch_fanout"
     description: ClassVar[str] = "一次审批后并行派发 2–5 个互不依赖子任务，全部完成后返回记录。"
+    snippet: ClassVar[str] = "一次审批后并行派发 2–5 个互不依赖的子任务"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "fanout 只用于 2–5 个互不依赖的子任务；有依赖就串行派发。",
+    )
     # Detailed batch approval happens inside dispatch_fanout exactly once.
     danger: ClassVar[str] = "read"
     parameters: ClassVar[dict[str, Any]] = {

@@ -66,6 +66,7 @@ class MemoryReadTool(Tool):
         "读取项目 keeper/ 下的一个 Markdown 文件（live 或 *_ARCHIVE.md）。"
         "path 可以是 DECISIONS.md 这样的文件名，或 keeper/DECISIONS.md。"
     )
+    snippet: ClassVar[str] = "读取项目 keeper/ 下的一个记忆 Markdown 文件"
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {
@@ -103,6 +104,10 @@ class MemoryWriteTool(Tool):
     description: ClassVar[str] = (
         "用完整内容覆盖项目 keeper/ 下的一个 Markdown 文件。"
         "INDEX.md 自动生成，不能写；不要删除条目，只把 live 条目整块搬到 archive。"
+    )
+    snippet: ClassVar[str] = "用完整内容覆盖项目 keeper/ 下的一个记忆 Markdown 文件"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "INDEX.md 自动生成，不能写；不要删除条目，只把 live 条目整块搬到 archive。",
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",

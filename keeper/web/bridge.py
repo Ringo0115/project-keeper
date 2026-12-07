@@ -144,3 +144,176 @@ class EventBridge:
         # session_start / step_start / compaction_* / task are not rendered
         # as chat rows by the ported components.
         return []
+
+    # ---------- worker transport events ----------
+
+    def translate_transport(self, event, *, source: str = "sub_agent") -> list[dict]:
+        """Translate a worker ``TransportEvent`` into SPA payloads.
+
+        Batch 2 covers the approval handshake (``permission_request`` ->
+        ``approval.request``); Batch 5 extends this for sub-agent streaming
+        events. ``source`` is the worker slug the SPA shows on the card.
+        """
+        if getattr(event, "event_type", None) != "permission_request":
+            return []
+        data = getattr(event, "data", None) or {}
+        request_id = data.get("request_id") or ""
+        tool_name = data.get("tool_name") or ""
+        return [{
+            "type": "approval.request",
+            "project_id": self.project_id,
+            "session_id": self.session_id,
+            "what": tool_name or "tool",
+            "tool_name": tool_name,
+            "tool_call_id": request_id,
+            "tool_args": data.get("tool_input") or {},
+            "recent_activity": [],
+            "source": source,
+        }]
+
+    def approval_resolved_payload(
+        self, request_id: str, approved: bool, reason: str = ""
+    ) -> dict:
+        """WS payload for a transport approval that resolved without a click."""
+        payload = {
+            "type": "approval.resolved",
+            "project_id": self.project_id,
+            "session_id": self.session_id,
+            "tool_call_id": request_id,
+            "resolution": "approved" if approved else "denied",
+        }
+        if not approved and reason in ("timeout", "interrupted", "cancelled"):
+            payload["auto_denied"] = True
+        return payload
+
+    def translate_worker_event(
+        self, event, *, source: str, seq: int = 0
+    ) -> list[dict]:
+        """Translate one worker ``TransportEvent`` into SPA payloads.
+
+        Orbital's wire shapes (spec 100 / 195), so the copied ``ChatView``
+        renders without changes:
+
+        - 思考 → ``chat.stream_delta``（``worker: true``，只带
+          ``reasoning_content``）；
+        - 工具调用 / 结果 → ``agent.activity``（``category:
+          "agent_output"`` + ``worker_event``），旧前端会直接丢弃；
+        - 审批 → ``approval.request``（``source`` 是 worker slug）；
+        - 错误 → ``agent.status``。
+
+        Worker 的可见文字不走这里：一个回合结束时以
+        ``chat.sub_agent_message`` 发一条完整消息（见
+        :meth:`sub_agent_message_payload`），与 Orbital 一致。
+        """
+        kind = getattr(event, "event_type", None)
+        data = getattr(event, "data", None) or {}
+        ts = data.get("timestamp")
+        if kind == "thinking":
+            text = data.get("text") or getattr(event, "raw_text", "")
+            if not text:
+                return []
+            return [{
+                "type": "chat.stream_delta",
+                "project_id": self.project_id,
+                "session_id": self.session_id,
+                "text": "",
+                "reasoning_content": text,
+                "source": source,
+                "is_final": False,
+                "worker": True,
+            }]
+        if kind == "tool_use":
+            tool_id = data.get("tool_id") or data.get("tool_call_id") or ""
+            name = data.get("tool_name") or "tool"
+            return [{
+                "type": "agent.activity",
+                "project_id": self.project_id,
+                "session_id": self.session_id,
+                "id": tool_id or uuid.uuid4().hex,
+                "category": "agent_output",
+                "worker_event": "tool_call",
+                "description": f"Using {name}",
+                "tool_name": name,
+                "arguments": data.get("tool_input") or {},
+                "tool_call_id": tool_id,
+                "source": source,
+                "timestamp": _timestamp(ts),
+            }]
+        if kind == "tool_result":
+            tool_id = data.get("tool_call_id") or ""
+            return [{
+                "type": "agent.activity",
+                "project_id": self.project_id,
+                "session_id": self.session_id,
+                "id": f"{tool_id}-result" if tool_id else uuid.uuid4().hex,
+                "category": "agent_output",
+                "worker_event": "tool_result",
+                "description": "Tool result received",
+                "tool_name": data.get("tool_name") or tool_id,
+                "tool_call_id": tool_id,
+                "result_preview": _preview(data.get("content") or ""),
+                "is_error": bool(data.get("is_error", False)),
+                "source": source,
+                "timestamp": _timestamp(ts),
+            }]
+        if kind == "permission_request":
+            return self.translate_transport(event, source=source)
+        if kind == "error":
+            return [{
+                "type": "agent.status",
+                "project_id": self.project_id,
+                "session_id": self.session_id,
+                "status": "error",
+                "reason": data.get("error") or getattr(event, "raw_text", ""),
+                "source": source,
+            }]
+        # message / turn_complete / thread_started / status / session_created
+        # 由 runtime 的回合边界与生命周期广播处理。
+        return []
+
+    def sub_agent_message_payload(
+        self,
+        content: str,
+        *,
+        source: str,
+        dispatch_id: str | None = None,
+        initiator: str | None = None,
+    ) -> dict:
+        """One assistant reply from a worker, as the chat bubble event."""
+        payload = {
+            "type": "chat.sub_agent_message",
+            "project_id": self.project_id,
+            "session_id": self.session_id,
+            "content": content,
+            "source": source,
+            "timestamp": _timestamp(),
+        }
+        if dispatch_id:
+            payload["dispatch_id"] = dispatch_id
+        if initiator:
+            payload["initiator"] = initiator
+        return payload
+
+    def sub_agent_lifecycle_payload(
+        self,
+        kind: str,
+        *,
+        source: str,
+        dispatch_id: str | None = None,
+        initiator: str | None = None,
+        **fields,
+    ) -> dict:
+        """``sub_agent.dispatched`` / completed / error / stopped / … ."""
+        payload = {
+            "type": kind,
+            "project_id": self.project_id,
+            "session_id": self.session_id,
+            "handle": source,
+        }
+        if dispatch_id:
+            payload["dispatch_id"] = dispatch_id
+        if initiator:
+            payload["initiator"] = initiator
+        payload.update({key: value for key, value in fields.items()
+                        if value is not None})
+        return payload

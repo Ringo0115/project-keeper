@@ -6,7 +6,7 @@
 
 /**
  * Batch 1118: what the `/` picker put in the Workbench composer (a worker
- * command, a skill chip, `/automate`) is never handed to the routing model.
+ * command, a skill chip) is never handed to the routing model.
  * It goes straight to the recipient in the project whose list was shown: the
  * picked project, or — project chip on 自动 — Quick Tasks.
  */
@@ -95,23 +95,6 @@ describe('sendWorkbenchTask — commands skip routing', () => {
     expect(call[0]).toBe('qt');
     expect(call[1]).toBe('plan my week');
     expect(call[7]).toEqual({ key: skill.key, path: skill.path });
-  });
-
-  it('/automate goes to the manager with its instructions inline, whatever the pin', async () => {
-    const d = deps('claude-code');
-    const automate: SkillCatalogEntry = {
-      key: 'builtin:automate', name: 'automate', description: '', source: 'builtin',
-      path: 'keeper:builtin/automate', dir_name: 'automate',
-      builtin: { body: 'Create an automation…', prefill: 'every weekday at 9am', managerOnly: true },
-    };
-    await sendWorkbenchTask(
-      { text: 'every weekday at 9am summarise my inbox', projectId: 'p1', agent: null, skill: automate }, d);
-    const call = d.injectMessage.mock.calls[0];
-    expect(call[2]).toBeUndefined();
-    expect(call[6]).toBe(false);
-    expect(call[1]).toContain('Create an automation…');
-    expect(call[1]).toMatch(/every weekday at 9am summarise my inbox$/);
-    expect(call[7]).toBeUndefined();
   });
 
   it('ordinary text on 自动 is still routed', async () => {

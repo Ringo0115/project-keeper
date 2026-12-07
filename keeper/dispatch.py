@@ -390,8 +390,8 @@ _LIVE_PROCS: dict[int, subprocess.Popen] = {}
 _LIVE_SDK_PIDS: set[int] = set()
 
 
-class _SDKUnavailable(RuntimeError):
-    """SDK 在任务真正开始前就不可用，此时还能安全退回 CLI 路径。"""
+class _TransportUnavailable(RuntimeError):
+    """transport 在回合真正开始前就不可用，此时还能安全退回一次性 CLI。"""
 
 
 def _register_sdk_pid(pid: int) -> None:
@@ -448,109 +448,6 @@ def kill_live_workers() -> list[int]:
     return killed
 
 
-async def _claude_sdk_run(argv: list[str], context: str, root: Path,
-                          timeout: float, slug: str) -> tuple[str, str, int]:
-    """Run Claude through the SDK; only pre-query setup failures permit fallback."""
-    try:
-        from claude_agent_sdk import (ClaudeAgentOptions, ClaudeSDKClient,
-                                      PermissionResultAllow, PermissionResultDeny)
-        from keeper.claude_sdk import Autonomy, native_claude_cli, should_auto_approve
-    except Exception as exc:
-        raise _SDKUnavailable(f"SDK import failed: {exc}") from exc
-
-    async def can_use_tool(tool_name: str, _tool_input: dict[str, Any], _context: Any) -> Any:
-        if should_auto_approve(tool_name, Autonomy.HANDS_OFF):
-            return PermissionResultAllow()
-        return PermissionResultDeny(message="tool requires approval")
-
-    try:
-        options_kwargs: dict[str, Any] = {
-            "cwd": str(root), "permission_mode": "default", "can_use_tool": can_use_tool,
-            "cli_path": native_claude_cli(argv[0]) or None,
-            "env": {**(_worker_env(slug) or os.environ), "CLAUDECODE": ""},
-            # 照 upstream（sdk_transport.py:392）：SDK 默认 1 MiB 单行上限，
-            # 一次大文件 Read 回来的 base64 工具结果就能把它撑爆并杀掉 reader。
-            # 16 MiB 是余量，不是许可证。
-            "max_buffer_size": 16 * 1024 * 1024,
-        }
-        # 照搬 upstream sdk_transport.py:440-447：持久化的 model/effort 作为
-        # ClaudeAgentOptions 字段，而不是 argv。
-        store = _config_store()
-        params = store.get(slug) if store is not None else {}
-        if params.get("model") is not None:
-            options_kwargs["model"] = params["model"]
-        if params.get("effort") is not None and "effort" in getattr(
-                ClaudeAgentOptions, "__dataclass_fields__", {}):
-            options_kwargs["effort"] = params["effort"]
-        options = ClaudeAgentOptions(**options_kwargs)
-        client = ClaudeSDKClient(options=options)
-    except Exception as exc:
-        raise _SDKUnavailable(f"SDK setup failed: {exc}") from exc
-    connected = False
-    registered = False
-    pid: int | None = None
-    disconnected = False
-    try:
-        try:
-            await client.connect()
-        except Exception as exc:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
-            raise _SDKUnavailable(f"SDK connect failed: {exc}") from exc
-        connected = True
-        try:
-            pid = int(client._transport._process.pid)
-        except Exception as exc:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
-            disconnected = True
-            raise _SDKUnavailable(f"SDK process pid unavailable: {exc}") from exc
-        _register_sdk_pid(pid)
-        registered = True
-
-        # 流式输出按块累积在外层，超时时才能把已收到的文本随异常带出去。
-        parts: list[str] = []
-
-        async def collect() -> tuple[str, int]:
-            await client.query(context)
-            return_code = 0
-            async for message in client.receive_response():
-                if getattr(message, "is_error", False):
-                    return_code = 1
-                for block in getattr(message, "content", ()):
-                    text = getattr(block, "text", None)
-                    if isinstance(text, str):
-                        parts.append(text)
-            return "\n".join(parts), return_code
-
-        try:
-            output, return_code = await asyncio.wait_for(collect(), timeout=timeout)
-        except asyncio.TimeoutError as exc:
-            # keeper 的 stop 会先 disconnect 再杀树；其边界允许优雅等待。
-            # 这里是超时止血，必须先 taskkill，避免 disconnect 等待期间继续写文件。
-            _kill_sdk_pid(pid)
-            try:
-                await client.disconnect()
-            except Exception as disconnect_exc:
-                logger.warning("Claude SDK disconnect after timeout failed: %s", disconnect_exc)
-            disconnected = True
-            # 带上超时前已收到的 assistant 文本，上层 transcript 才不会丢输出。
-            raise subprocess.TimeoutExpired(argv, timeout, output="\n".join(parts)) from exc
-        return output, "", return_code
-    finally:
-        if registered and pid is not None:
-            _unregister_sdk_pid(pid)
-        if connected and not disconnected:
-            try:
-                await client.disconnect()
-            except Exception as exc:
-                logger.warning("Claude SDK disconnect failed: %s", exc)
-
-
 def _kill_tree(proc: subprocess.Popen) -> None:
     """Windows 用 taskkill /T 连子进程一起杀；POSIX 先 terminate 再 kill。"""
     if proc.poll() is not None:
@@ -571,6 +468,117 @@ def _kill_tree(proc: subprocess.Popen) -> None:
             proc.kill()
         except Exception:
             pass
+
+
+def _transport_run(argv: list[str], context: str, root: Path,
+                   timeout: float, slug: str) -> tuple[str, str, int]:
+    """用会话 transport 跑一个 worker 回合（Batch 4：不再另写一次性逻辑）。
+
+    启动前的失败抛 ``_TransportUnavailable``，调用方可以安全退回一次性
+    CLI；``send()`` 之后的失败只作为非零结果返回，不静默重试（避免重复
+    副作用）。transport 的回合超时转成带部分输出的 ``TimeoutExpired``，
+    复用上层的 interrupted/transcript 处理。
+    """
+    from keeper.claude_sdk import Autonomy
+
+    params: dict[str, str] = {}
+    store = _config_store()
+    if store is not None:
+        params = store.get(slug) or {}
+    env = _worker_env(slug)
+
+    def _rate_limit(raw) -> None:
+        # 队列回合也是真实读数：并入全局快照供 pin 菜单显示（Batch 5）。
+        try:
+            from keeper.web import agent_quota
+            if slug == "codex":
+                agent_quota.record_codex(raw, push=True)
+            else:
+                agent_quota.record_claude(raw)
+        except Exception:
+            logger.debug("rate-limit capture failed", exc_info=True)
+
+    async def run() -> tuple[str, str, int]:
+        if slug == "claude-code":
+            try:
+                from keeper.transports.claude_sdk_transport import (
+                    HAS_SDK, ClaudeSDKTransport)
+            except Exception as exc:  # noqa: BLE001 - pre-start fallback
+                raise _TransportUnavailable(str(exc)) from exc
+            if not HAS_SDK:
+                raise _TransportUnavailable("claude-agent-sdk is not installed")
+            transport = ClaudeSDKTransport(
+                model=params.get("model"),
+                effort=params.get("effort"),
+                autonomy=Autonomy.HANDS_OFF,
+                approval_mode="auto",
+                rate_limit_sink=_rate_limit,
+                turn_timeout=timeout,
+            )
+        elif slug == "codex":
+            try:
+                from keeper.transports.codex_app_server import (
+                    CodexAppServerTransport)
+            except Exception as exc:  # noqa: BLE001 - pre-start fallback
+                raise _TransportUnavailable(str(exc)) from exc
+            transport = CodexAppServerTransport(
+                model=params.get("model"),
+                effort=params.get("effort"),
+                autonomy=Autonomy.HANDS_OFF,
+                approval_mode="auto",
+                rate_limit_sink=_rate_limit,
+                turn_timeout=timeout,
+            )
+        else:
+            raise _TransportUnavailable(f"no transport for {slug}")
+
+        started = False
+        pid: int | None = None
+        try:
+            try:
+                await transport.start(
+                    argv[0], list(argv[1:]), str(root), env)
+            except Exception as exc:  # noqa: BLE001 - pre-turn fallback
+                raise _TransportUnavailable(str(exc)) from exc
+            started = True
+            pid = transport.process_id
+            if pid is not None:
+                _register_sdk_pid(pid)
+            try:
+                await transport.send(context)
+            except Exception as exc:  # noqa: BLE001 - turn already started
+                return "", f"worker turn failed: {exc}", 1
+
+            parts: list[str] = []
+            error_text = ""
+            cause = "error"
+            async for event in transport.read_stream():
+                if event.event_type == "message":
+                    parts.append(event.raw_text or event.data.get("text", ""))
+                elif event.event_type == "error":
+                    error_text = (
+                        event.data.get("error") or event.raw_text
+                        or error_text)
+                elif event.event_type == "turn_complete":
+                    cause = event.data.get("cause") or "error"
+                    break
+            text = "".join(parts)
+            if cause == "timeout":
+                raise subprocess.TimeoutExpired(
+                    argv, timeout, output=text, stderr=error_text)
+            if cause == "success":
+                return text, "", 0
+            return text, error_text or f"transport turn ended: {cause}", 1
+        finally:
+            if started:
+                try:
+                    await transport.stop()
+                except Exception:
+                    logger.warning("transport stop failed", exc_info=True)
+            if pid is not None:
+                _unregister_sdk_pid(pid)
+
+    return asyncio.run(run())
 
 
 def _read_text(path: str) -> str:
@@ -648,7 +656,9 @@ def _builtin_dispatch(project: Project, worker: WorkerSpec, brief: WorkerBrief, 
     from keeper.loop import AgentLoop
     from keeper.session import Session
     root = Path(project.root).resolve()
-    session = Session.create(root, "worker")
+    # 会话元数据记录归属（D-046）：worker 会话和管理者会话共用同一个
+    # `.agent/sessions/`，靠 agent 字段区分，历史可回看。
+    session = Session.create(root, "worker", agent=worker.slug)
     transcript = str(session.path)
     try:
         submitted: list[str] = []
@@ -686,13 +696,23 @@ def _run_one_inner(project: Project, worker: WorkerSpec, brief: WorkerBrief, *, 
         before_files = _project_fingerprint(root)
         transcript_path = _transcript_path(root, worker.slug)
         argv = _cli_argv(worker.slug, context)
+        # A user-supplied argv override means "run this command, not the
+        # agent's own session protocol"; keep it on the one-shot CLI path.
+        override_key = (
+            "KEEPER_WORKER_"
+            + worker.slug.upper().replace("-", "_")
+            + "_ARGV"
+        )
         try:
-            if worker.slug == "claude-code":
+            if (worker.slug in ("claude-code", "codex")
+                    and not os.getenv(override_key)):
                 try:
-                    stdout, stderr_text, return_code = asyncio.run(
-                        _claude_sdk_run(argv, context, root, timeout, worker.slug))
-                except _SDKUnavailable as exc:
-                    logger.warning("Claude SDK unavailable before dispatch; falling back to Popen: %s", exc)
+                    stdout, stderr_text, return_code = _transport_run(
+                        argv, context, root, timeout, worker.slug)
+                except _TransportUnavailable as exc:
+                    logger.warning(
+                        "%s transport unavailable before dispatch; falling "
+                        "back to one-shot CLI: %s", worker.slug, exc)
                     stdout, stderr_text, return_code = _run_cli(
                         argv, context, root, timeout, worker.slug)
             else:

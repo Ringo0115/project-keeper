@@ -37,7 +37,6 @@ function makeProject(overrides: Partial<Project> = {}): Project {
     api_key: '',
     base_url: null,
     autonomy: 'hands_off',
-    instructions: '',
     ...overrides,
   };
 }

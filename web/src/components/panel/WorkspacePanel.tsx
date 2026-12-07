@@ -3,8 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /**
- * Spec 078 §5 — the panel: a Files | Browser switch, an Annotate button, and
- * the selected view. No tabs beyond the two views, no other chrome (D7).
+ * Spec 078 §5 — the panel: the Files view and its chrome. The live Browser
+ * view was removed with the browser feature.
  *
  * Spec 088 splits the bar from the body: `WorkspacePanelBar` is handed to the
  * docked drawer's header slot, so the switch shares one row with collapse
@@ -22,8 +22,6 @@ import { useT } from '../../i18n/useT';
 export interface WorkspacePanelBarProps {
   view: PanelView;
   onViewChange: (v: PanelView) => void;
-  annotating: boolean;
-  onToggleAnnotate: () => void;
   /** Files view: pick a file to upload to the workspace. Absent = no button. */
   onUpload?: () => void;
   uploading?: boolean;
@@ -38,8 +36,6 @@ const ICON_BUTTON =
 export function WorkspacePanelBar({
   view,
   onViewChange,
-  annotating,
-  onToggleAnnotate,
   onUpload,
   uploading = false,
   onToggleMaximize,
@@ -76,28 +72,9 @@ export function WorkspacePanelBar({
         className="inline-flex shrink-0 gap-0.5 rounded-lg border border-border bg-nav p-0.5"
       >
         {tab('files', t('panel.view.files'))}
-        {tab('browser', t('panel.view.browser'))}
       </div>
       <div className="flex items-center gap-1 shrink-0">
-      {/* Annotate is a Browser-only mode: on the live page a drag would
-          otherwise be forwarded, so a mode is needed to draw a box. Files
-          needs none — selecting text shows Quote, like any document. */}
-      {view === 'browser' && (
-        <button
-          type="button"
-          aria-pressed={annotating}
-          data-testid="panel-annotate"
-          onClick={onToggleAnnotate}
-          className={`shrink-0 text-micro font-medium px-2.5 py-1 rounded-md border transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-            annotating
-              ? 'border-accent bg-accent/10 text-accent'
-              : 'border-border text-secondary hover:text-primary hover:bg-card-hover'
-          }`}
-        >
-          {annotating ? t('panel.annotate.done') : t('panel.annotate')}
-        </button>
-      )}
-      {view === 'files' && onUpload && (
+      {onUpload && (
         <button
           type="button"
           onClick={onUpload}
@@ -146,14 +123,13 @@ export function WorkspacePanelBar({
 
 export interface WorkspacePanelProps {
   view: PanelView;
-  browser: ReactNode;
   files: ReactNode;
 }
 
-export default function WorkspacePanel({ view, browser, files }: WorkspacePanelProps) {
+export default function WorkspacePanel({ files }: WorkspacePanelProps) {
   return (
     <div className="flex flex-col flex-1 h-full min-h-0 overflow-hidden" data-testid="workspace-panel" data-tour="workspace-panel">
-      {view === 'browser' ? browser : files}
+      {files}
     </div>
   );
 }

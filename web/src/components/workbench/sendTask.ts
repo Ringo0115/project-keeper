@@ -38,9 +38,9 @@
  * shows (the card that carries the session is the one that moves it).
  *
  * Batch 1118 — a pick from the `/` menu (a worker command such as
- * `/compact`, a skill chip, `/automate`) skips step 2: it goes to the picked
- * project, or on 自动 to `fallbackProjectId` (Quick Tasks, whose list the menu
- * showed). The routing model never reads a command as a task.
+ * `/compact`, or a skill chip) skips step 2: it goes to the picked project,
+ * or on 自动 to `fallbackProjectId` (Quick Tasks, whose list the menu showed).
+ * The routing model never reads a command as a task.
  *
  * Routing that finds no project (2026-11-07: the call failed after its one
  * retry, `by: "failed"`) is not a send: nothing is minted or uploaded, the
@@ -71,7 +71,7 @@ import {
   addPending, refreshFeed, removePending, restoreComposer, updatePending,
 } from '../../hooks/useWorkbenchFeed';
 import { skillSendParts, type SkillCatalogEntry } from '../../lib/skill-catalog';
-import { buildInlineSkillBlock, buildSkillBlock } from '../../lib/skill-parsing';
+import { buildSkillBlock } from '../../lib/skill-parsing';
 
 /**
  * Batch 1118: does the text start with a command (`/compact`, `/review 12`)?
@@ -279,8 +279,8 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
   const files = choice.files ?? [];
   const skill = choice.skill ?? null;
   const nonce = newNonce();
-  // Batch 1118: a pick from the `/` menu (a command typed or prefilled, a
-  // skill chip, `/automate`) is never routing input: the routing model would
+  // Batch 1118: a pick from the `/` menu (a command typed or prefilled, or a
+  // skill chip) is never routing input: the routing model would
   // read `/compact` as a task. It goes to the project whose list was shown —
   // the picked one, or on 自动 the fallback (Quick Tasks, the route's own
   // fallback); with none it is unrouted like a route that found nothing.
@@ -345,16 +345,14 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
     draft.session_id = sessionId;
     saveDraft(draft);
     updatePending(nonce, { session_id: sessionId });
-    // Spec 137: `/automate` goes to the manager whatever the pick — only it
-    // has the trigger tools (the composer offers it only when there is one).
-    const target = choice.agent === 'keeper' || skill?.builtin?.managerOnly
+    const target = choice.agent === 'keeper'
       ? undefined
       : (choice.agent ?? minted.pinned_target ?? undefined);
-    // The chat composer's skill parts: a catalog skill is a payload the
-    // daemon re-resolves, a built-in an inline block in the text.
-    const parts = skillSendParts(skill, buildSkillBlock, buildInlineSkillBlock);
+    // The chat composer's skill parts: a payload the daemon re-resolves plus
+    // the pointer block the echo and the optimistic bubble share.
+    const parts = skillSendParts(skill, buildSkillBlock);
     await deps.injectMessage(
-      projectId, parts.contentPrefix + text, target, nonce,
+      projectId, text, target, nonce,
       attachments && attachments.length > 0 ? attachments : undefined,
       sessionId, !!target, parts.payload, undefined, routedBy,
     );

@@ -4,9 +4,9 @@ import json
 import asyncio
 import os
 import shutil
+import subprocess
 import sys
 import time
-import types
 from pathlib import Path
 
 import pytest
@@ -171,84 +171,27 @@ def test_cli_argv_resolves_env_argv0(monkeypatch):
     assert argv == [shutil.which(sys.executable), "task text"]
 
 
-def _install_fake_claude_sdk(monkeypatch, *, pid=12345, slow=False):
-    module = types.ModuleType("claude_agent_sdk")
-    captured = {}
-    events = []
+def test_worker_dispatch_uses_transport_path(tmp_path, monkeypatch):
+    calls = []
 
-    class ClaudeAgentOptions:
-        # 真 SDK 的 dataclass 有 effort 字段；keeper 只在字段存在时才下发。
-        __dataclass_fields__ = {"effort": None}
+    def fake_transport(argv, context, root, timeout, slug):
+        calls.append((slug, context))
+        return "sdk reply", "", 0
 
-        def __init__(self, **kwargs):
-            captured.update(kwargs)
-
-    class PermissionResultAllow:
-        pass
-
-    class PermissionResultDeny:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
-    class FakeClient:
-        def __init__(self, *, options):
-            captured["client_options"] = options
-            self._transport = types.SimpleNamespace(_process=types.SimpleNamespace(pid=pid))
-
-        async def connect(self):
-            events.append("connect")
-
-        async def query(self, prompt):
-            captured["prompt"] = prompt
-
-        async def receive_response(self):
-            if slow:
-                # 先吐一块文本再睡死：超时前已收到的内容必须能被带出去。
-                yield types.SimpleNamespace(
-                    content=[types.SimpleNamespace(text="sdk partial")], is_error=False)
-                await asyncio.sleep(1)
-                return
-            yield types.SimpleNamespace(content=[types.SimpleNamespace(text="sdk reply")], is_error=False)
-
-        async def disconnect(self):
-            events.append("disconnect")
-
-    module.ClaudeAgentOptions = ClaudeAgentOptions
-    module.ClaudeSDKClient = FakeClient
-    module.PermissionResultAllow = PermissionResultAllow
-    module.PermissionResultDeny = PermissionResultDeny
-    monkeypatch.setitem(sys.modules, "claude_agent_sdk", module)
-    monkeypatch.setattr("keeper.claude_sdk.native_claude_cli", lambda _path: r"C:\fake\claude.exe")
-    return captured, events
-
-
-def test_claude_sdk_normal_path_uses_default_permissions_and_native_cli(tmp_path, monkeypatch):
-    captured, _events = _install_fake_claude_sdk(monkeypatch)
-    monkeypatch.setenv("KEEPER_WORKER_CLAUDE_CODE_ARGV", json.dumps([sys.executable, "{input}"]))
+    monkeypatch.setattr("keeper.dispatch._transport_run", fake_transport)
+    monkeypatch.setattr("keeper.dispatch.shutil.which", lambda _name: sys.executable)
     brief = WorkerBrief("sdk", "do", ("src",))
     record = dispatch_one(project(tmp_path), brief, "claude-code", Approver())
     assert record.result == "failed"  # no allowed-scope change was made
-    assert captured["permission_mode"] == "default"
-    assert captured["cli_path"].endswith(".exe") and not captured["cli_path"].endswith(".cmd")
-    assert captured["env"]["CLAUDECODE"] == ""
-    assert captured["prompt"]
+    assert record.reply == "sdk reply"
+    assert calls and calls[0][0] == "claude-code"
 
 
-def test_claude_sdk_missing_pid_falls_back_to_popen(tmp_path, monkeypatch):
-    captured, _events = _install_fake_claude_sdk(monkeypatch)
-    fake_module = sys.modules["claude_agent_sdk"]
-    original_client = fake_module.ClaudeSDKClient
-
-    class NoPidClient(original_client):
-        def __init__(self, *, options):
-            super().__init__(options=options)
-            class BrokenProcess:
-                @property
-                def pid(self):
-                    raise RuntimeError("pid unavailable")
-            self._transport._process = BrokenProcess()
-
-    fake_module.ClaudeSDKClient = NoPidClient
+def test_worker_argv_override_skips_transport(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "keeper.dispatch._transport_run",
+        lambda *a, **k: pytest.fail("transport must not run for an argv override"),
+    )
     code = "from pathlib import Path; Path('src').mkdir(); Path('src/fallback.txt').write_text('ok'); print('popen reply')"
     monkeypatch.setenv("KEEPER_WORKER_CLAUDE_CODE_ARGV", json.dumps([sys.executable, "-c", code, "{input}"]))
     record = dispatch_one(project(tmp_path), WorkerBrief("fallback", "do", ("src",)), "claude-code", Approver())
@@ -256,29 +199,35 @@ def test_claude_sdk_missing_pid_falls_back_to_popen(tmp_path, monkeypatch):
     assert (tmp_path / "src" / "fallback.txt").read_text() == "ok"
 
 
-def test_claude_sdk_import_failure_falls_back_to_popen(tmp_path, monkeypatch):
-    monkeypatch.setitem(sys.modules, "claude_agent_sdk", None)
-    code = "from pathlib import Path; Path('src').mkdir(); Path('src/fallback.txt').write_text('ok'); print('popen reply')"
-    monkeypatch.setenv("KEEPER_WORKER_CLAUDE_CODE_ARGV", json.dumps([sys.executable, "-c", code, "{input}"]))
-    record = dispatch_one(project(tmp_path), WorkerBrief("fallback", "do", ("src",)), "claude-code", Approver())
-    assert record.result == "done" and record.verified and record.reply == "popen reply"
+def test_transport_unavailable_falls_back_to_cli(tmp_path, monkeypatch):
+    from keeper.dispatch import _TransportUnavailable
+
+    def unavailable(*args, **kwargs):
+        raise _TransportUnavailable("not ready")
+
+    calls = []
+    monkeypatch.setattr("keeper.dispatch._transport_run", unavailable)
+    monkeypatch.setattr("keeper.dispatch.shutil.which", lambda _name: sys.executable)
+    monkeypatch.setattr(
+        "keeper.dispatch._run_cli",
+        lambda *args, **kwargs: calls.append(args) or ("popen reply", "", 0),
+    )
+    record = dispatch_one(
+        project(tmp_path), WorkerBrief("fallback", "do", ("src",)),
+        "claude-code", Approver())
+    assert calls and calls[0][4] == "claude-code"
+    assert record.reply == "popen reply"
 
 
-def test_claude_sdk_timeout_kills_before_disconnect(tmp_path, monkeypatch):
-    _captured, events = _install_fake_claude_sdk(monkeypatch, slow=True)
-    monkeypatch.setenv("KEEPER_WORKER_CLAUDE_CODE_ARGV", json.dumps([sys.executable, "{input}"]))
-    monkeypatch.setattr("keeper.dispatch._kill_sdk_pid", lambda _pid: events.append("kill"))
-    record = dispatch_one(project(tmp_path), WorkerBrief("timeout", "do"), "claude-code", Approver(), timeout=.01)
-    assert record.result == "interrupted" and "0.01s" in record.summary
-    assert events.index("kill") < events.index("disconnect")
+def test_transport_timeout_keeps_partial_text(tmp_path, monkeypatch):
+    def timed_out(argv, context, root, timeout, slug):
+        raise subprocess.TimeoutExpired(argv, timeout, output="sdk partial")
 
-
-def test_claude_sdk_timeout_keeps_partial_text_in_transcript(tmp_path, monkeypatch):
-    _install_fake_claude_sdk(monkeypatch, slow=True)
-    monkeypatch.setenv("KEEPER_WORKER_CLAUDE_CODE_ARGV", json.dumps([sys.executable, "{input}"]))
-    monkeypatch.setattr("keeper.dispatch._kill_sdk_pid", lambda _pid: None)
-    record = dispatch_one(project(tmp_path), WorkerBrief("timeout", "do"), "claude-code",
-                          Approver(), timeout=.05)
+    monkeypatch.setattr("keeper.dispatch._transport_run", timed_out)
+    monkeypatch.setattr("keeper.dispatch.shutil.which", lambda _name: sys.executable)
+    record = dispatch_one(
+        project(tmp_path), WorkerBrief("timeout", "do"), "claude-code",
+        Approver(), timeout=.05)
     assert record.result == "interrupted"
     assert "sdk partial" in record.reply
     assert "sdk partial" in Path(record.transcript).read_text(encoding="utf-8")
@@ -395,13 +344,43 @@ def test_run_cli_passes_worker_env_to_child(tmp_path):
     assert (stdout.strip(), rc) == ("yes", 0)
 
 
-def test_claude_sdk_receives_store_model_and_effort(tmp_path, monkeypatch):
-    captured, _events = _install_fake_claude_sdk(monkeypatch)
+def test_transport_receives_store_model_and_effort(tmp_path, monkeypatch):
+    from keeper.transports.base import TransportEvent
+
+    captured = {}
+
+    class FakeTransport:
+        def __init__(self, **kwargs):
+            captured.update(kwargs)
+            self.process_id = None
+
+        async def start(self, *args, **kwargs):
+            return None
+
+        async def send(self, message):
+            return None
+
+        async def read_stream(self):
+            yield TransportEvent(
+                event_type="turn_complete", data={"cause": "success"})
+
+        async def stop(self):
+            return None
+
+    monkeypatch.setattr(
+        "keeper.transports.claude_sdk_transport.ClaudeSDKTransport",
+        FakeTransport,
+    )
+    monkeypatch.setattr(
+        "keeper.transports.claude_sdk_transport.HAS_SDK", True)
+    monkeypatch.setattr("keeper.dispatch.shutil.which", lambda _name: sys.executable)
     _store().set("claude-code", {"model": "opus", "effort": "high"})
-    monkeypatch.setenv("KEEPER_WORKER_CLAUDE_CODE_ARGV", json.dumps([sys.executable, "{input}"]))
-    dispatch_one(project(tmp_path), WorkerBrief("sdk", "do", ("src",)), "claude-code", Approver())
+    dispatch_one(
+        project(tmp_path), WorkerBrief("sdk", "do", ("src",)),
+        "claude-code", Approver())
     assert captured["model"] == "opus"
     assert captured["effort"] == "high"
+    assert captured["approval_mode"] == "auto"
 
 
 def test_dispatch_transcript_argv_contains_store_flags(tmp_path, monkeypatch):

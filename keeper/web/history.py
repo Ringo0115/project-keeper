@@ -42,16 +42,34 @@ def _iso(ts: float | None, fallback: float) -> str:
     return datetime.fromtimestamp(moment).isoformat(timespec="seconds")
 
 
-def _flatten(message: dict, ts: float | None, fallback_ts: float, session_id: str) -> dict:
+def _flatten(
+    message: dict, ts: float | None, fallback_ts: float, session_id: str,
+    worker: str | None = None,
+) -> dict:
     role = message.get("role") or "assistant"
+    source = message.get("source")
+    if source is None:
+        if worker and role in ("assistant", "agent"):
+            # A worker-owned session's replies render as sub-agent bubbles,
+            # like Orbital's read-time synthesis; explicit per-row provenance
+            # (a manager session pinned to a worker) wins over this default.
+            source = "sub_agent"
+        else:
+            source = _SOURCE_BY_ROLE.get(role, "management")
     row: dict = {
         "role": role,
         "content": message.get("content"),
-        "source": _SOURCE_BY_ROLE.get(role, "management"),
+        "source": source,
         "timestamp": _iso(ts, fallback_ts),
         "session_id": session_id,
     }
-    for key in ("tool_calls", "tool_call_id", "reasoning_content", "name"):
+    if source == "sub_agent":
+        row["sub_agent_handle"] = (
+            message.get("sub_agent_handle") or worker or "sub-agent")
+    for key in (
+        "tool_calls", "tool_call_id", "reasoning_content", "name",
+        "target", "sub_agent_handle",
+    ):
         value = message.get(key)
         if value is not None:
             row[key] = value
@@ -124,6 +142,8 @@ def read_messages(
         fallback_ts = 0.0
 
     rows: list[dict] = []
+    agent: str | None = None
+    raw_rows: list[tuple[dict, float | None]] = []
     try:
         with path.open("r", encoding="utf-8") as handle:
             for line in handle:
@@ -134,16 +154,29 @@ def read_messages(
                     record = json.loads(line)
                 except json.JSONDecodeError:
                     continue
+                if not isinstance(record, dict):
+                    continue
+                if record.get("type") in ("meta", "meta_update"):
+                    if "agent" in record and isinstance(record.get("agent"), str):
+                        agent = record["agent"]
+                    continue
                 if record.get("type") != "message":
                     continue
                 message = record.get("message")
                 if not isinstance(message, dict):
                     continue
-                rows.append(
-                    _flatten(message, record.get("ts"), fallback_ts, path.stem)
-                )
+                raw_rows.append((message, record.get("ts")))
     except OSError:
         return [], 0
+
+    # A worker-owned session labels every reply with its slug. A manager
+    # session pinned to a worker carries per-row provenance instead (a pin
+    # can change mid-session; pre-pin manager rows must stay manager rows).
+    worker = agent if agent and agent != "manager" else None
+    rows = [
+        _flatten(message, ts, fallback_ts, path.stem, worker=worker)
+        for message, ts in raw_rows
+    ]
 
     total = len(rows)
     if limit <= 0:

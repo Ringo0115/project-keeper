@@ -13,6 +13,7 @@ fail-closed behaviour for ASK-level tools.
 from __future__ import annotations
 
 import asyncio
+import logging
 from pathlib import Path
 
 from keeper.approval import ApprovalDecision, ApprovalRequest
@@ -32,6 +33,8 @@ from keeper.permissions import PermissionMode, parse_permission_mode
 from keeper.session import SESSIONS_DIR, Session
 from keeper.web.bridge import EventBridge
 from keeper.web.settings_store import load_ui_settings
+
+logger = logging.getLogger(__name__)
 
 
 class WebApprover:
@@ -97,11 +100,20 @@ class SessionRuntime:
         root: Path,
         ws_manager,
         card_id: str | None = None,
+        *,
+        session_id: str | None = None,
+        memory_coordinator=None,
+        transport_factory=None,
     ) -> None:
         self.project_id = project_id
         self.root = Path(root).resolve()
         self.ws = ws_manager
         self.card_id = card_id
+        self._requested_session_id = session_id
+        self._memory = memory_coordinator
+        self._transport_factory = transport_factory
+        # Registry hook: called with the old session id after switch/new.
+        self._on_session_changed = None
         # Quick Tasks: a project-like home whose runs get the global
         # preferences but never project memory (keeper/web/scratch.py).
         try:
@@ -110,7 +122,12 @@ class SessionRuntime:
             registered = None
         self.is_scratch = bool(registered is not None and registered.is_scratch)
         self.config = load_config(card_id=card_id)
-        self.status = "idle"
+        # One chat session, two kinds of actor (Orbital's model): the
+        # management loop and one worker transport per pinned slug share this
+        # session. ``status`` aggregates them so the composer's stop button
+        # and the status bar see a worker turn too.
+        self._status = "idle"
+        self._workers: dict[str, object] = {}
         self.last_terminal_event: str | None = None
         self.task: asyncio.Task | None = None
         self._warm_task: asyncio.Task | None = None
@@ -121,7 +138,9 @@ class SessionRuntime:
         # The settings page is the primary switch; KEEPER_PERMISSION_MODE is
         # only the fallback for headless/CLI runs.
         self.permission_mode = self._resolve_permission_mode()
-        self.registry = _build_registry(self.root, self.permission_mode)
+        self.registry = _build_registry(
+            self.root, self.permission_mode,
+            read_roots=self._scope_read_roots())
         self.approver = WebApprover(self)
         self.loop = AgentLoop(
             llm=self.llm,
@@ -141,6 +160,116 @@ class SessionRuntime:
         # the next idle moment rebuilds the client (D-030).
         self._reload_pending = False
 
+    # ---------- shared-session worker actors (D-052) ----------
+
+    @property
+    def status(self) -> str:
+        states = [self._status] + [
+            getattr(worker, "status", "idle")
+            for worker in self._workers.values()
+        ]
+        if "pending_approval" in states:
+            return "pending_approval"
+        if "running" in states:
+            return "running"
+        return self._status
+
+    @status.setter
+    def status(self, value: str) -> None:
+        self._status = value
+
+    def worker_runtime(self, slug: str):
+        """The worker actor for ``slug`` in THIS session (lazy)."""
+        from keeper.web.worker_runtime import WorkerSessionRuntime
+
+        worker = self._workers.get(slug)
+        if worker is not None:
+            return worker
+        worker = WorkerSessionRuntime(
+            self.project_id,
+            self.root,
+            self.session,
+            self.ws,
+            agent_slug=slug,
+            memory_coordinator=self._memory,
+            owns_session=False,
+            transport_factory=self._transport_factory,
+        )
+        self._workers[slug] = worker
+        return worker
+
+    def worker_for_target(self, target: str | None):
+        if not target:
+            return None
+        return self.worker_runtime(target)
+
+    def sub_agent_entries(self) -> list[dict]:
+        entries = []
+        for worker in self._workers.values():
+            running = worker.status in ("running", "pending_approval")
+            entries.append({
+                "handle": worker.agent,
+                "display_name": worker.agent,
+                "status": "running" if running else "idle",
+                "awaiting_approval": worker.status == "pending_approval",
+                "background_commands": [],
+            })
+        return entries
+
+    def pending_approval_card(self) -> dict | None:
+        if self.approver.current is not None:
+            return self.approver.current
+        for worker in self._workers.values():
+            current = getattr(worker.approver, "current", None)
+            if current is not None:
+                return current
+        return None
+
+    def resolve_any_permission(self, permission_id: str, approved: bool) -> bool:
+        if self.approver.resolve(permission_id, approved):
+            return True
+        for worker in self._workers.values():
+            if getattr(worker.approver, "current", None) and (
+                worker.approver.current.get("tool_call_id") == permission_id
+            ):
+                return bool(worker.approver.resolve(permission_id, approved))
+        return False
+
+    def pending_entries(self) -> list[dict]:
+        entries: list[dict] = []
+        for worker in self._workers.values():
+            entries.extend(worker.pending_entries())
+        return entries
+
+    def cancel_pending(self, *, dispatch_id: str | None,
+                       nonce: str | None = None) -> bool:
+        for worker in self._workers.values():
+            if worker.cancel_pending(dispatch_id=dispatch_id, nonce=nonce):
+                return True
+        return False
+
+    async def send_now(self, *, dispatch_id: str | None,
+                       nonce: str | None = None) -> bool:
+        for worker in self._workers.values():
+            if await worker.send_now(dispatch_id=dispatch_id, nonce=nonce):
+                return True
+        return False
+
+    def worker_context(self) -> tuple[int, int] | None:
+        for worker in self._workers.values():
+            context = getattr(worker.transport, "reported_context", None)
+            if isinstance(context, tuple) and len(context) == 2:
+                return context
+        return None
+
+    def _close_workers(self) -> None:
+        for worker in self._workers.values():
+            try:
+                worker.close()
+            except Exception:
+                logger.exception("worker actor close failed")
+        self._workers.clear()
+
     # ---------- permission mode ----------
 
     def _resolve_permission_mode(self) -> PermissionMode:
@@ -150,6 +279,44 @@ class SessionRuntime:
             stored = None
         return parse_permission_mode(stored, default=self.config.permission_mode)
 
+    def _scope_read_roots(self) -> tuple[Path, ...]:
+        """Extra read-only roots from a Quick Tasks session scope.
+
+        Only the scratch project may widen reads; writes are unaffected
+        because ``_build_registry`` passes these roots to read tools only.
+        A missing/broken registry simply yields no extra roots.
+        """
+        if not self.is_scratch:
+            return ()
+        # New scratch sessions have no stored row yet; their default is
+        # "all projects" (SessionScope @ web/src/types.ts).
+        scope = self.session.scope or {
+            "mode": "all", "selected_project_ids": []}
+        mode = scope.get("mode")
+        if mode not in ("all", "selected"):
+            return ()
+        try:
+            registry = load_registry()
+        except Exception:
+            return ()
+        if mode == "all":
+            project_ids = [
+                pid for pid, project in registry.projects.items()
+                if not project.is_scratch
+            ]
+        else:
+            project_ids = [
+                pid for pid in scope.get("selected_project_ids", [])
+                if isinstance(pid, str)
+            ]
+        roots: list[Path] = []
+        for pid in project_ids:
+            project = registry.projects.get(pid)
+            if project is None or project.is_scratch:
+                continue
+            roots.append(project.root)
+        return tuple(roots)
+
     def apply_permission_mode(self, mode: str | PermissionMode) -> None:
         """Switch the live runtime to a new permission preset.
 
@@ -158,11 +325,14 @@ class SessionRuntime:
         tool construction). Already-running tool calls keep the tool object
         they started with; the next call sees the new registry.
         """
+        for worker in self._workers.values():
+            worker.apply_permission_mode(mode)
         resolved = parse_permission_mode(mode, default=self.permission_mode)
         self.permission_mode = resolved
         self.loop.permission_mode = resolved
-        self.registry = _build_registry(self.root, resolved)
-        self.loop.registry = self.registry
+        self.registry = _build_registry(
+            self.root, resolved, read_roots=self._scope_read_roots())
+        self.loop.set_registry(self.registry)
 
     def rebuild_registry(self) -> None:
         """Rebuild tools after a connector change (connect / remove / enable).
@@ -170,13 +340,19 @@ class SessionRuntime:
         Same seam as ``apply_permission_mode``: the registry is read at the
         next tool call, so an in-flight call keeps its old tool object.
         """
-        self.registry = _build_registry(self.root, self.permission_mode)
-        self.loop.registry = self.registry
+        self.registry = _build_registry(
+            self.root, self.permission_mode,
+            read_roots=self._scope_read_roots())
+        self.loop.set_registry(self.registry)
+        for worker in self._workers.values():
+            worker.rebuild_registry()
 
     # ---------- model switching ----------
 
     def mark_stale(self) -> None:
         self._reload_pending = True
+        for worker in self._workers.values():
+            worker.mark_stale()
 
     def apply_pending_reload(self) -> None:
         """Rebuild the LLM client if a card change arrived mid-run.
@@ -208,6 +384,8 @@ class SessionRuntime:
         self.loop.reserve_tokens = config.reserve_tokens
         self.loop.keep_tokens = config.keep_tokens
         self._reload_pending = False
+        for worker in self._workers.values():
+            worker.reload_model()
         try:
             asyncio.get_running_loop().create_task(old.close())
         except Exception:
@@ -216,6 +394,18 @@ class SessionRuntime:
     # ---------- session ----------
 
     def _open_session(self) -> Session:
+        if self._requested_session_id:
+            path = self.root / SESSIONS_DIR / f"{self._requested_session_id}.jsonl"
+            if path.is_file():
+                session = Session.load(path, self.root)
+                try:
+                    session.repair_dangling_tool_calls()
+                except Exception:
+                    pass
+                return session
+            # A session-bound runtime must never silently fall back to the
+            # latest file: that could be a worker session (D-046).
+            return Session.create(self.root, self.config.model)
         latest = Session.latest(self.root)
         if latest is None:
             return Session.create(self.root, self.config.model)
@@ -229,24 +419,52 @@ class SessionRuntime:
     def switch_session(self, session_id: str | None) -> None:
         if not session_id or session_id == self.session.session_id:
             return
+        self._close_workers()
         self._cancel_cache_warming()
         path = self.root / SESSIONS_DIR / f"{session_id}.jsonl"
         if not path.is_file():
             return
+        old_id = self.session.session_id
         self.session = Session.load(path, self.root)
         self.loop.set_session(self.session)
         self.bridge = EventBridge(self.project_id, self.session.session_id)
+        self._notify_session_changed(old_id)
         self._broadcast_stats()
 
     def new_session(self) -> str:
         self.cancel()
+        self._close_workers()
         self._cancel_cache_warming()
         self.apply_pending_reload()
+        old_id = self.session.session_id
         self.session = Session.create(self.root, self.config.model)
         self.loop.set_session(self.session)
         self.bridge = EventBridge(self.project_id, self.session.session_id)
+        self._notify_session_changed(old_id)
         self._broadcast_stats()
         return self.session.session_id
+
+    def _notify_session_changed(self, old_id: str) -> None:
+        callback = self._on_session_changed
+        if callback is None:
+            return
+        try:
+            callback(old_id, self.session.session_id)
+        except Exception:
+            logger.exception("runtime session re-key failed")
+
+    def close(self) -> None:
+        self.cancel()
+        self._close_workers()
+        self._cancel_cache_warming()
+        try:
+            self.session.close()
+        except Exception:
+            logger.exception("session close failed (session=%s)",
+                             self.session.session_id)
+
+    async def aclose(self) -> None:
+        self.close()
 
     # ---------- runs ----------
 
@@ -255,8 +473,14 @@ class SessionRuntime:
         content: str,
         nonce: str | None = None,
         session_id: str | None = None,
+        target: str | None = None,
     ) -> dict:
         self.switch_session(session_id)
+        if target:
+            # Orbital's pinned send: straight to the worker, zero management
+            # turns. The session (and its history) stays the manager's.
+            self.session.set_pinned_target(target)
+            return await self.worker_runtime(target).send(content, nonce=nonce)
         self.apply_pending_reload()
         self._cancel_cache_warming()
         if self._compacting:
@@ -274,6 +498,11 @@ class SessionRuntime:
         self._cancel_cache_warming()
         if self.task is not None and not self.task.done():
             self.task.cancel()
+        for worker in self._workers.values():
+            try:
+                worker.cancel()
+            except Exception:
+                logger.exception("worker cancel failed")
 
     async def compact_now(self) -> dict:
         """手动压缩（/compact）；空闲时运行，与自动压缩共用 loop 的流程。"""
@@ -420,37 +649,223 @@ class SessionRuntime:
 
 
 class RuntimeRegistry:
-    """Lazily create one runtime per project."""
+    """Session-scoped runtimes, plus a legacy per-project manager view.
 
-    def __init__(self, ws_manager) -> None:
+    D-046: one runtime per session, keyed by ``(project_id, session_id)``.
+    A session whose ``agent`` is ``manager`` gets ``SessionRuntime`` (the
+    existing ``AgentLoop``); a worker slug gets ``WorkerSessionRuntime``
+    (the Batch 1/3 transport). ``get`` / ``get_or_create`` keep the old
+    manager-only contract used by the existing routes; session-aware code
+    uses ``get_session`` / ``create_session`` / ``get_or_create_session``.
+    """
+
+    def __init__(self, ws_manager, transport_factory=None,
+                 memory_coordinator=None) -> None:
         self._ws = ws_manager
-        self._runtimes: dict[str, SessionRuntime] = {}
+        self._runtimes: dict[tuple[str, str], object] = {}
+        # Legacy: the runtime the old project-scoped routes talk to. It is
+        # the executor of the project's current manager session — which may
+        # be a worker transport while that session is pinned (D-047).
+        self._legacy_manager: dict[str, SessionRuntime] = {}
+        # Tests inject a fake worker transport; production builds the real one.
+        self._transport_factory = transport_factory
+        # user_pinned 回合结束后的记忆记录协调器（D-048）。
+        self._memory = memory_coordinator
+
+    # ---------- legacy project-scoped view ----------
 
     def get(self, project_id: str) -> SessionRuntime | None:
-        return self._runtimes.get(project_id)
+        return self._legacy_manager.get(project_id)
 
     def get_or_create(
         self, project_id: str, root: Path, card_id: str | None = None
-    ) -> SessionRuntime:
-        runtime = self._runtimes.get(project_id)
-        if runtime is None:
-            runtime = SessionRuntime(project_id, root, self._ws, card_id)
-            self._runtimes[project_id] = runtime
+    ):
+        runtime = self._legacy_manager.get(project_id)
+        if runtime is not None:
+            return runtime
+        root = Path(root).resolve()
+        latest = Session.latest(root)
+        if latest is not None:
+            existing = self._runtimes.get((project_id, latest.stem))
+            if isinstance(existing, SessionRuntime) or (
+                existing is not None
+                and getattr(existing.session, "agent", None) == "manager"
+            ):
+                # A manager chat session — even while pinned to a worker —
+                # is the project's chat; a worker-owned session is not.
+                self._legacy_manager[project_id] = existing
+                return existing
+            # Never bind the manager loop to a worker *session*; a manager
+            # session pinned to a worker is still the project's chat.
+            try:
+                probe = Session.load(latest, root)
+                try:
+                    if probe.agent != "manager":
+                        latest = None
+                finally:
+                    probe.close()
+            except Exception:
+                latest = None
+        if latest is None:
+            runtime = self._runtime_for(
+                project_id, root,
+                Session.create(root, load_config(card_id=card_id).model),
+                card_id)
+        else:
+            runtime = self._runtime_for(
+                project_id, root, Session.load(latest, root), card_id)
+        self._legacy_manager[project_id] = runtime
         return runtime
+
+    # ---------- session-scoped view ----------
+
+    def get_session(self, project_id: str, session_id: str):
+        return self._runtimes.get((project_id, session_id))
+
+    def all_for_project(self, project_id: str) -> list:
+        return [
+            runtime for (pid, _sid), runtime in self._runtimes.items()
+            if pid == project_id
+        ]
+
+    def create_session(
+        self,
+        project_id: str,
+        root: Path,
+        card_id: str | None = None,
+        *,
+        agent: str = "manager",
+        pinned_target: str | None = None,
+    ):
+        """Create a session JSONL plus its runtime (manager or worker)."""
+        root = Path(root).resolve()
+        session = Session.create(
+            root,
+            load_config(card_id=card_id).model,
+            agent=agent,
+            pinned_target=pinned_target,
+        )
+        return self._runtime_for(project_id, root, session, card_id)
+
+    def get_or_create_session(
+        self,
+        project_id: str,
+        root: Path,
+        session_id: str,
+        card_id: str | None = None,
+    ):
+        existing = self.get_session(project_id, session_id)
+        if existing is not None:
+            return existing
+        root = Path(root).resolve()
+        path = root / SESSIONS_DIR / f"{session_id}.jsonl"
+        if not path.is_file():
+            return None
+        return self._runtime_for(
+            project_id, root, Session.load(path, root), card_id)
+
+    def close_session(self, project_id: str, session_id: str) -> bool:
+        runtime = self._runtimes.pop((project_id, session_id), None)
+        if runtime is None:
+            return False
+        if self._legacy_manager.get(project_id) is runtime:
+            self._legacy_manager.pop(project_id, None)
+        close = getattr(runtime, "close", None)
+        if close is not None:
+            try:
+                close()
+            except Exception:
+                logger.exception("runtime close failed (session=%s)",
+                                 session_id)
+        return True
+
+    def close_project(self, project_id: str) -> None:
+        for _pid, session_id in [
+            (pid, sid) for (pid, sid) in self._runtimes if pid == project_id
+        ]:
+            self.close_session(project_id, session_id)
+        self._legacy_manager.pop(project_id, None)
+
+    def resolve_permission(
+        self, project_id: str, permission_id: str, approved: bool
+    ) -> bool:
+        """Find the session runtime that owns ``permission_id`` and answer it."""
+        for runtime in self.all_for_project(project_id):
+            resolve_any = getattr(runtime, "resolve_any_permission", None)
+            if callable(resolve_any):
+                if resolve_any(permission_id, approved):
+                    return True
+                continue
+            approver = getattr(runtime, "approver", None)
+            current = getattr(approver, "current", None)
+            if current and current.get("tool_call_id") == permission_id:
+                return bool(approver.resolve(permission_id, approved))
+        return False
+
+    # ---------- registry plumbing ----------
+
+    def _runtime_for(
+        self, project_id: str, root: Path, session: Session,
+        card_id: str | None,
+    ):
+        if session.agent == "manager":
+            runtime = SessionRuntime(
+                project_id, root, self._ws, card_id,
+                session_id=session.session_id,
+                memory_coordinator=self._memory,
+                transport_factory=self._transport_factory,
+            )
+            self._legacy_manager.setdefault(project_id, runtime)
+        else:
+            from keeper.web.worker_runtime import WorkerSessionRuntime
+            runtime = WorkerSessionRuntime(
+                project_id, root, session, self._ws,
+                transport_factory=self._transport_factory,
+                agent_slug=session.agent,
+                memory_coordinator=self._memory,
+            )
+        self._register(runtime)
+        return runtime
+
+    def _register(self, runtime) -> None:
+        self._runtimes[(runtime.project_id, runtime.session.session_id)] = runtime
+        runtime._on_session_changed = (
+            lambda old_id, new_id, r=runtime: self._rekey(r, old_id, new_id)
+        )
+
+    def _rekey(self, runtime, old_id: str, new_id: str) -> None:
+        self._runtimes.pop((runtime.project_id, old_id), None)
+        self._runtimes[(runtime.project_id, new_id)] = runtime
+
+    def create_chat_session(
+        self, project_id: str, root: Path, card_id: str | None = None,
+        *, pinned_target: str | None = None,
+    ):
+        """Create a chat session (``agent="manager"``); its pin only routes."""
+        root = Path(root).resolve()
+        session = Session.create(
+            root, load_config(card_id=card_id).model,
+            agent="manager", pinned_target=pinned_target,
+        )
+        runtime = self._runtime_for(project_id, root, session, card_id)
+        self._legacy_manager[project_id] = runtime
+        return runtime
+
+    # ---------- settings fan-out ----------
 
     def reload_llm(self) -> None:
         """Apply a changed default card. Idle runtimes switch now; busy ones
         switch before their next message."""
-        for runtime in self._runtimes.values():
+        for runtime in set(self._runtimes.values()):
             runtime.mark_stale()
             runtime.apply_pending_reload()
 
     def apply_permission_mode(self, mode: str | PermissionMode) -> None:
-        """Apply a settings change to every open project runtime."""
-        for runtime in self._runtimes.values():
+        """Apply a settings change to every open session runtime."""
+        for runtime in set(self._runtimes.values()):
             runtime.apply_permission_mode(mode)
 
     def rebuild_registries(self) -> None:
         """Re-read per-project connector enablement for every open runtime."""
-        for runtime in self._runtimes.values():
+        for runtime in set(self._runtimes.values()):
             runtime.rebuild_registry()

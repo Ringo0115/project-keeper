@@ -208,7 +208,6 @@ export interface Project {
   api_key?: string;
   base_url?: string | null;
   autonomy: Autonomy;
-  instructions: string;
   provider?: string;
   protocol?: string;
   agent_name?: string;
@@ -220,8 +219,6 @@ export interface Project {
   /** True when the workspace has no user content (ignoring keeper/ + dotfiles).
    *  Gates the first-session cold-start scan consent card. */
   is_empty_workspace?: boolean;
-  project_goals_content?: string;
-  user_directives_content?: string;
   notification_prefs?: NotificationPrefs;
   budget_limit_usd?: number | null;
   /** Enforcement behavior at the limit. "pause" auto-resumes; "stop" is hard. */
@@ -333,7 +330,6 @@ export interface ProjectCreateRequest {
    *  default card — what the simplified create-project modal always does. */
   card_id?: string | null;
   autonomy?: Autonomy;
-  instructions?: string;
   provider?: string;
   protocol?: string;
   agent_name?: string;
@@ -351,10 +347,7 @@ export interface ProjectUpdateRequest {
    */
   card_id?: string | null;
   autonomy?: Autonomy;
-  instructions?: string;
   agent_name?: string;
-  project_goals_content?: string;
-  user_directives_content?: string;
   notification_prefs?: NotificationPrefs;
   budget_limit_usd?: number | null;
   budget_action?: 'pause' | 'stop';
@@ -1271,48 +1264,6 @@ export interface SubAgentsUpdatedEvent {
   reason?: 'status' | 'models';
 }
 
-export interface TriggerCreatedEvent {
-  type: 'trigger.created';
-  project_id: string;
-  trigger: Trigger;
-}
-
-export interface TriggerDeletedEvent {
-  type: 'trigger.deleted';
-  project_id: string;
-  trigger_id: string;
-}
-
-/**
- * An existing trigger changed — enabled/disabled, or any field edited.
- * Distinct from created/deleted, which mean the record appeared or went away.
- * Before this event existed the toggle route announced a disable as
- * `trigger.deleted`, so a disabled automation vanished from every live list
- * until the next refetch.
- */
-export interface TriggerUpdatedEvent {
-  type: 'trigger.updated';
-  project_id: string;
-  trigger: Trigger;
-}
-
-export interface TriggerFiredEvent {
-  type: 'trigger.fired';
-  project_id: string;
-  trigger_id: string;
-  trigger_name: string;
-  timestamp: string;
-}
-
-export interface TriggerSkippedEvent {
-  type: 'trigger.skipped';
-  project_id: string;
-  trigger_id: string;
-  trigger_name: string;
-  reason: string;
-  timestamp: string;
-}
-
 export interface StateRefreshLifecycleEvent {
   type: 'state_refresh.lifecycle';
   project_id: string;
@@ -1434,27 +1385,6 @@ export interface WorkbenchChangedEvent {
   project_id: string;
 }
 
-/** Task sources (`components/sources/types.ts` holds the payload shapes). */
-export interface SourcesChangedEvent {
-  type: 'sources.changed';
-  source: import('./components/sources/types').SourceSummary;
-}
-export interface SourcesRemovedEvent {
-  type: 'sources.removed';
-  source_id: string;
-}
-export interface SourcesEntryEvent {
-  type: 'sources.entry';
-  source_id: string;
-  entry: import('./components/sources/types').HistoryEntry;
-}
-export interface SourcesQrEvent {
-  type: 'sources.qr';
-  qr_id: string;
-  state: import('./components/sources/types').QrState;
-  label?: string | null;
-}
-
 /** Durable four-bucket token accounting; reasoning is already inside output. */
 export interface SessionTokenUsage {
   uncachedInputTokens: number;
@@ -1502,14 +1432,154 @@ export interface ChatStatsEvent {
   stats: SessionStats;
 }
 
+/** Trajectory tab: one session projected into turn sections server-side. */
+export type TrajectoryRowKind = 'user' | 'assistant' | 'tool' | 'compaction' | 'note';
+
+export interface TrajectoryTokens {
+  input: number;
+  output: number;
+  cache_read: number;
+  cache_write: number;
+  uncached: number;
+}
+
+export interface TrajectoryAttachment {
+  path: string;
+  mime: string;
+  size_label: string;
+  /** Desktop attach-by-path: the user's own file, not copied into the project. */
+  local?: boolean;
+}
+
+export interface TrajectoryUserRow {
+  kind: 'user';
+  id: string;
+  at: number | null;
+  text: string;
+  truncated: boolean;
+  /** Sent while a turn was already running (mid-turn interjection). */
+  steering: boolean;
+  attachments: TrajectoryAttachment[];
+}
+
+export interface TrajectoryAssistantRow {
+  kind: 'assistant';
+  id: string;
+  at: number | null;
+  step: number | null;
+  text: string;
+  truncated: boolean;
+  reasoning: string;
+  tokens: TrajectoryTokens | null;
+  duration_ms: number | null;
+  ttft_ms: number | null;
+  status: string;
+}
+
+export interface TrajectoryToolRow {
+  kind: 'tool';
+  id: string;
+  at: number | null;
+  step: number | null;
+  call_id: string;
+  name: string;
+  args: Record<string, unknown>;
+  args_raw: string;
+  ok: boolean | null;
+  result: string;
+  truncated: boolean;
+  duration_ms: number | null;
+  status: string;
+}
+
+export interface TrajectoryCompactionRow {
+  kind: 'compaction';
+  id: string;
+  at: number | null;
+  summary: string;
+  truncated: boolean;
+  tokens_before: number | null;
+  tokens_after: number | null;
+  messages_before: number | null;
+  degraded: boolean;
+}
+
+export interface TrajectoryNoteRow {
+  kind: 'note';
+  id: string;
+  at: number | null;
+  text: string;
+}
+
+export interface TrajectoryPromptDiff {
+  added: string[];
+  removed: string[];
+  added_tools: string[];
+  removed_tools: string[];
+}
+
+export interface TrajectorySystemRow {
+  kind: 'system';
+  id: string;
+  at: number | null;
+  text: string;
+  truncated: boolean;
+  /** Tool names in force with this prompt. */
+  tools: string[];
+  /** Present when this snapshot differs from the previous one. */
+  diff: TrajectoryPromptDiff | null;
+}
+
+export interface TrajectoryContextRow {
+  kind: 'context';
+  id: string;
+  at: number | null;
+  text: string;
+  truncated: boolean;
+  /** False for the session's initial context, true for a tail patch. */
+  update: boolean;
+}
+
+export type TrajectoryRow =
+  | TrajectoryUserRow
+  | TrajectoryAssistantRow
+  | TrajectoryToolRow
+  | TrajectoryCompactionRow
+  | TrajectoryNoteRow
+  | TrajectorySystemRow
+  | TrajectoryContextRow;
+
+export interface TrajectorySection {
+  kind: 'turn' | 'loose';
+  turn?: number;
+  started_at: number | null;
+  ended_at: number | null;
+  open?: boolean;
+  model_ms?: number;
+  tool_ms?: number;
+  input_ms?: number;
+  wall_ms?: number;
+  step_count?: number;
+  rows: TrajectoryRow[];
+}
+
+export interface TrajectoryPayload {
+  session_id: string;
+  revision: number;
+  open_turn: boolean;
+  now: number;
+  /** Sections in the whole session, including pages not sent. */
+  total_sections: number;
+  /** True when older sections exist before the ones in this payload. */
+  has_more: boolean;
+  domain: { start: number | null; end: number | null };
+  sections: TrajectorySection[];
+}
+
 export type WebSocketEvent =
   | AgentStatusEvent
   | WorkbenchChangedEvent
   | ChatStatsEvent
-  | SourcesChangedEvent
-  | SourcesRemovedEvent
-  | SourcesEntryEvent
-  | SourcesQrEvent
   | BudgetSpendUpdatedEvent
   | StreamDeltaEvent
   | ActivityEvent
@@ -1525,11 +1595,6 @@ export type WebSocketEvent =
   | PendingDispatchedEvent
   | PendingCancelledEvent
   | DeviceStatusEvent
-  | TriggerCreatedEvent
-  | TriggerDeletedEvent
-  | TriggerUpdatedEvent
-  | TriggerFiredEvent
-  | TriggerSkippedEvent
   | StateRefreshLifecycleEvent
   | WorkspaceClaudemdWarningEvent
   | QueueItemAddedEvent
@@ -1689,35 +1754,6 @@ export interface FolderInfo {
   display_name: string;
   accessible: boolean;
   access_note: string | null;
-}
-
-export interface TriggerSchedule {
-  cron: string;
-  human: string;
-  timezone: string;
-}
-
-export interface Trigger {
-  id: string;
-  name: string;
-  enabled: boolean;
-  type: 'schedule' | 'file_watch';
-  schedule?: TriggerSchedule;
-  watch_path?: string;
-  patterns?: string[];
-  recursive?: boolean;
-  debounce_seconds?: number;
-  task: string;
-  autonomy: string | null;
-  last_triggered: string | null;
-  trigger_count: number;
-  created_at: string;
-  /**
-   * Spec 079 — the sub-agent handle chosen to RUN this automation. Absent or
-   * null means keeper (the management agent) runs it, which is the default
-   * and what every automation created before 079 carries.
-   */
-  agent?: string | null;
 }
 
 // ── Spec 065: file version history (routes under /files/history) ─────────

@@ -37,6 +37,11 @@ class ShellTool(Tool):
         '["git", "status"]；第一条命令必须在白名单内 '
         f"({', '.join(ALLOWED_COMMANDS)})。不使用 shell，不支持管道和重定向。"
     )
+    snippet: ClassVar[str] = "在项目根目录执行一条受限命令（argv 数组）"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "shell 不支持管道、重定向和 shell 语法；复杂操作拆成多条简单命令。",
+        "命令必须在白名单内，执行前需要用户确认。",
+    )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {

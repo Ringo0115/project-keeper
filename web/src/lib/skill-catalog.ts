@@ -20,96 +20,74 @@ export interface SkillCatalogEntry {
   path: string;
   dir_name: string;
   /**
-   * Spec 137: a built-in entry the client adds to the list (no SKILL.md on
-   * disk). Its text rides the message as an inline `<use_skill>` block, so
-   * the inject route never sees a catalog path it cannot resolve. Built-ins
-   * look like any other skill in the menu (no badge, per spec 132).
-   */
-  builtin?: {
-    /** The skill text the agent follows. Agent-facing, so not translated. */
-    body: string;
-    /** What the composer holds after the pick (translated). */
-    prefill: string;
-    /** Always to the manager: only it has the trigger tools. */
-    managerOnly: boolean;
-  };
-  /**
    * Spec 166: a command the pinned worker itself reported. A pick puts
    * exactly this in the composer (`/review ` or Codex's `$name `), with no
    * chip and no payload: the worker reads its own invocation.
    */
   invoke?: string;
+  /**
+   * A keeper host command. The composer runs it; it never reaches the model
+   * and never produces a chip. Offered only when the message goes to the
+   * manager (a pinned worker has its own command namespace).
+   */
+  action?: HostCommandAction;
   /** The worker's argument hint (`<pr>`), shown muted after the name. */
   hint?: string;
 }
 
-/** The path a built-in carries in its block; never a file. */
-export const BUILTIN_SKILL_PATH_PREFIX = 'keeper:builtin/';
+export type HostCommandAction = 'compact' | 'new';
 
-export interface BuiltinSkillStrings {
-  description: string;
-  prefill: string;
+export interface HostCommandStrings {
+  compactDescription: string;
+  newDescription: string;
 }
 
-/**
- * The `/automate` instructions. The time zone is the browser's, so "9am"
- * means the user's 9am rather than the tool's UTC default.
- */
-export function automateSkillBody(timeZone: string): string {
-  return [
-    'Create an automation for this project from what the user wrote below, using the `create_trigger` tool.',
-    '- A time or a rhythm ("every weekday at 9am") is `type="schedule"`: write the cron expression, a short `human` description, and `timezone` = `' +
-      timeZone +
-      '` unless the user names another.',
-    '- "When files appear or change in <folder>" is `type="file_watch"`: `watch_path` relative to the workspace, plus `patterns` if the user named file types.',
-    '- `task` is the instruction the automation will run each time, written so it stands on its own.',
-    '- Give it a short `name`.',
-    'Ask one question only if the schedule or the folder is genuinely unclear. After creating it, reply in one or two sentences: what it does and when it runs. Do not run the task now.',
-  ].join('\n');
-}
-
-/** The client-side entries merged into every project's `/` menu. */
-export function builtinSkills(strings: BuiltinSkillStrings, timeZone: string): SkillCatalogEntry[] {
+/** Keeper's own composer commands, listed before installed skills. */
+export function hostCommandEntries(strings: HostCommandStrings): SkillCatalogEntry[] {
   return [
     {
-      key: 'builtin:automate',
-      name: 'automate',
-      description: strings.description,
-      source: 'builtin',
-      path: `${BUILTIN_SKILL_PATH_PREFIX}automate`,
-      dir_name: 'automate',
-      builtin: { body: automateSkillBody(timeZone), prefill: strings.prefill, managerOnly: true },
+      key: 'keeper:compact',
+      name: 'compact',
+      description: strings.compactDescription,
+      source: 'keeper',
+      path: '',
+      dir_name: 'compact',
+      action: 'compact',
+    },
+    {
+      key: 'keeper:new',
+      name: 'new',
+      description: strings.newDescription,
+      source: 'keeper',
+      path: '',
+      dir_name: 'new',
+      action: 'new',
     },
   ];
 }
 
-/** Built-ins first; an installed skill with the same name replaces nothing. */
-export function withBuiltinSkills(
-  entries: SkillCatalogEntry[] | null,
-  builtins: SkillCatalogEntry[],
-): SkillCatalogEntry[] | null {
-  if (entries === null) return null;
-  return [...builtins, ...entries];
+/** Host commands first; an installed skill with the same name is shadowed. */
+export function withHostCommands(
+  entries: SkillCatalogEntry[],
+  commands: SkillCatalogEntry[],
+): SkillCatalogEntry[] {
+  const names = new Set(commands.map((c) => c.name));
+  return [...commands, ...entries.filter((e) => !names.has(e.name))];
 }
 
 /**
- * How a picked skill travels (spec 132 + 137). A catalog skill is a payload
- * the backend re-resolves plus the pointer block it prepends; a built-in is
- * an inline block inside the message text and no payload.
+ * How a picked catalog skill travels (spec 132): the payload the backend
+ * re-resolves, plus the pointer block it prepends to the message. Both the
+ * optimistic bubble and the WS echo carry the same block.
  */
 export function skillSendParts(
   skill: SkillCatalogEntry | null | undefined,
   buildPointerBlock: (s: { name: string; path: string }) => string,
-  buildInlineBlock: (name: string, path: string, body: string) => string,
-): { payload?: { key: string; path: string }; pointerBlock: string; contentPrefix: string } {
-  if (!skill) return { pointerBlock: '', contentPrefix: '' };
-  if (skill.builtin) {
-    return { pointerBlock: '', contentPrefix: buildInlineBlock(skill.name, skill.path, skill.builtin.body) };
-  }
+): { payload?: { key: string; path: string }; pointerBlock: string } {
+  if (!skill) return { pointerBlock: '' };
   return {
     payload: { key: skill.key, path: skill.path },
     pointerBlock: buildPointerBlock({ name: skill.name, path: skill.path }),
-    contentPrefix: '',
   };
 }
 
@@ -196,7 +174,8 @@ export function matchSkills(entries: SkillCatalogEntry[], query: string): SkillC
   const ranked: Array<{ e: SkillCatalogEntry; r: number }> = [];
   for (const e of entries) {
     const r = q === '' ? 0 : rank(e, q);
-    if (r !== null) ranked.push({ e, r });
+    // Keeper's own commands lead every list (a bare `/` and any match).
+    if (r !== null) ranked.push({ e, r: e.action ? r - 1 : r });
   }
   ranked.sort((a, b) => {
     if (a.r !== b.r) return a.r - b.r;

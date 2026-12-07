@@ -397,7 +397,6 @@ const project: Project = {
   api_key: '',
   base_url: null,
   autonomy: 'check_in',
-  instructions: '',
 };
 
 let container: HTMLDivElement;
@@ -734,7 +733,6 @@ function renderChat(props: {
   agentStatus?: string;
   sessionId?: string;
   initialDraft?: string;
-  initialSkill?: 'automate';
   onDraftConsumed?: () => void;
   agents?: Array<{ slug: string; name: string }>;
   project?: Project;
@@ -752,7 +750,6 @@ function renderChat(props: {
         agents={props.agents ?? []}
         sessionId={props.sessionId}
         initialDraft={props.initialDraft}
-        initialSkill={props.initialSkill}
         onDraftConsumed={props.onDraftConsumed}
       />,
     );
@@ -772,7 +769,6 @@ describe('ChatView: example prompts in a project\'s empty chat', () => {
 
     expect(chips().map((c) => c.textContent)).toEqual([
       "Look through this folder and tell me what's here",
-      'Every morning at 9, summarize what changed',
       'Draft a plan for this project and save it as plan.md',
     ]);
 
@@ -780,7 +776,7 @@ describe('ChatView: example prompts in a project\'s empty chat', () => {
     await act(async () => { chips()[1].click(); });
 
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement;
-    expect(textarea.value).toBe('Every morning at 9, summarize what changed');
+    expect(textarea.value).toBe('Draft a plan for this project and save it as plan.md');
     // Nothing was sent — the user reads, edits and sends it themselves.
     expect(apiWithTotalCalls.length).toBe(postsBefore);
   });
@@ -3279,8 +3275,9 @@ describe('Spec 107 FE-1: a freshly minted session id does not fetch history', ()
     expect(chatFetchesFor('unknown_9').length).toBe(1);
   });
 
-  it('typing /new no longer mints a session: it is sent as text (spec 132)', async () => {
+  it('typing /new mints a session instead of sending text', async () => {
     const { newSession } = useAgent();
+    vi.mocked(newSession).mockResolvedValueOnce({ session_id: 's2', status: 'ok' } as never);
     await renderChat({ sessionId: 's1' });
     await flushEffects();
 
@@ -3288,15 +3285,13 @@ describe('Spec 107 FE-1: a freshly minted session id does not fetch history', ()
       typeInComposer('/new');
     });
     await flushEffects();
-    expect(container.textContent ?? '').not.toContain('Start a fresh session');
     await act(async () => {
       pressKey('Enter');
     });
     await flushEffects();
 
-    expect(newSession).not.toHaveBeenCalled();
-    expect(injectCalls).toHaveLength(1);
-    expect(injectCalls[0][1]).toBe('/new');
+    expect(newSession).toHaveBeenCalledWith('p1', 's1');
+    expect(injectCalls).toHaveLength(0);
   });
 });
 
@@ -5631,27 +5626,24 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     expect(menu()).toBeNull();
   });
 
-  // Spec 137: `/automate` is a built-in, so the list is never empty — the
-  // old "no skills installed" hint can no longer show.
-  it('no skills installed: / still lists the built-in /automate', async () => {
+  // Keeper's own commands lead the list; they are actions, not message text.
+  it('no skills installed: / lists keeper commands /compact and /new', async () => {
     skillCatalogResponse = [];
     await renderChat({ sessionId: 's1' });
     await flushEffects();
     await type('/');
-    expect(optionNames()).toEqual(['automate']);
+    expect(optionNames()).toEqual(['compact', 'new']);
     expect(container.querySelector('[data-testid="skill-menu-empty"]')).toBeNull();
   });
 
-  // Keyless (2026-11-09): no manager to run it, so `/automate` is not offered.
-  it('keyless: / does not list /automate; installed skills still show', async () => {
+  it('keyless: keeper commands are still offered; installed skills still show', async () => {
     await renderChat({ sessionId: 's1', project: { ...project, manager_ready: false } });
     await flushEffects();
     await type('/');
-    expect(optionNames()).not.toContain('automate');
-    expect(optionNames()).toContain('Task Planning');
+    expect(optionNames()).toEqual(expect.arrayContaining(['compact', 'new', 'Task Planning']));
   });
 
-  it('keyless with no skills installed: / opens no menu, and the text sends as typed', async () => {
+  it('keyless with no skills installed: / still opens; an unmatched word sends as typed', async () => {
     skillCatalogResponse = [];
     await renderChat({ sessionId: 's1', project: { ...project, manager_ready: false } });
     await flushEffects();
@@ -5662,13 +5654,13 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     expect(injectCalls[0][1]).toBe('/automate');
   });
 
-  // 2026-11-29: when `/` would open nothing, the placeholder does not
-  // promise it.
-  it('keyless with no skills installed: the placeholder drops the "/" half', async () => {
+  // The placeholder promises "/" whenever the menu can open. Keeper commands
+  // make that true even with no skill installed.
+  it('keyless with no skills installed: the placeholder keeps the "/" half', async () => {
     skillCatalogResponse = [];
     await renderChat({ sessionId: 's1', project: { ...project, manager_ready: false } });
     await flushEffects();
-    expect(textarea().placeholder).toBe('What can I do for you today?');
+    expect(textarea().placeholder).toBe('What can I do for you today? / for skills and commands');
   });
 
   it('keyless with skills installed: the placeholder keeps the "/" half', async () => {
@@ -5677,59 +5669,60 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     expect(textarea().placeholder).toBe('What can I do for you today? / for skills and commands');
   });
 
-  it('keyed with no skills installed: / still lists /automate, so the "/" half stays', async () => {
+  it('keyed with no skills installed: / still lists keeper commands, so the "/" half stays', async () => {
     skillCatalogResponse = [];
     await renderChat({ sessionId: 's1' });
     await flushEffects();
     expect(textarea().placeholder).toBe('What can I do for you today? / for skills and commands');
   });
 
-  it('/automate sits in the same flat list as installed skills, first, with no badge', async () => {
+  it('keeper commands lead the same flat list as installed skills', async () => {
     await renderChat({ sessionId: 's1' });
     await flushEffects();
     await type('/');
-    expect(optionNames()[0]).toBe('automate');
+    expect(optionNames()[0]).toBe('compact');
+    expect(optionNames()[1]).toBe('new');
     expect(optionNames()).toContain('Task Planning');
-    await type('/aut');
-    expect(optionNames()).toEqual(['automate']);
+    await type('/com');
+    expect(optionNames()).toEqual(['compact']);
   });
 
-  it('picking /automate chips it and prefills the schedule phrasing, selected; nothing is sent', async () => {
+  it('picking /compact runs the compact endpoint and sends nothing', async () => {
     await renderChat({ sessionId: 's1' });
     await flushEffects();
-    await type('/aut');
+    await type('/com');
     await press('Enter');
-    await act(async () => { await new Promise((r) => requestAnimationFrame(() => r(null))); });
+    await flushEffects();
     expect(injectCalls).toHaveLength(0);
-    expect(composerChip()?.textContent).toContain('automate');
-    expect(textarea().value).toBe('Every weekday at 9am, summarize new GitHub issues');
-    expect(textarea().selectionStart).toBe(0);
-    expect(textarea().selectionEnd).toBe(textarea().value.length);
+    expect(apiCalls).toContain('/api/v2/agents/p1/compact');
+    expect(textarea().value).toBe('');
+    expect(composerChip()).toBeNull();
   });
 
-  it('sending /automate inlines its instructions in the message, with no catalog payload', async () => {
+  it('typing /compact and Enter runs the compact endpoint, never a message', async () => {
     await renderChat({ sessionId: 's1' });
     await flushEffects();
-    await type('/aut');
+    await type('/compact');
     await press('Enter');
-    await type('Every Monday at 8am, write the weekly plan');
-    await press('Enter');
-    expect(injectCalls).toHaveLength(1);
-    // injectMessage(projectId, content, target, nonce, attachments, sessionId, pinned, skill)
-    const content = injectCalls[0][1] as string;
-    expect(content.startsWith('<use_skill name="automate" path="keeper:builtin/automate" inline="true">\n')).toBe(true);
-    expect(content).toContain('create_trigger');
-    expect(content.endsWith('Every Monday at 8am, write the weekly plan')).toBe(true);
-    expect(injectCalls[0][2]).toBeUndefined(); // the manager
-    expect(injectCalls[0][7]).toBeUndefined();
-    // The bubble shows the chip, not the block.
-    const bubble = container.querySelector('[data-testid="user-message"]');
-    expect(bubble?.querySelector('[data-testid="message-skill-chip"]')?.textContent).toContain('automate');
-    expect(bubble?.textContent).not.toContain('use_skill');
-    expect(bubble?.textContent).not.toContain('create_trigger');
+    await flushEffects();
+    expect(injectCalls).toHaveLength(0);
+    expect(apiCalls).toContain('/api/v2/agents/p1/compact');
+    expect(textarea().value).toBe('');
   });
 
-  it('/automate goes to the manager even with a worker pinned (only it has the trigger tools)', async () => {
+  it('typing /new and Enter starts a session instead of sending text', async () => {
+    const { newSession } = useAgent();
+    vi.mocked(newSession).mockResolvedValueOnce({ session_id: 's2', status: 'ok' } as never);
+    await renderChat({ sessionId: 's1' });
+    await flushEffects();
+    await type('/new');
+    await press('Enter');
+    await flushEffects();
+    expect(injectCalls).toHaveLength(0);
+    expect(newSession).toHaveBeenCalledWith('p1', 's1');
+  });
+
+  it('with a worker pinned, keeper commands are not listed and /compact goes to the worker', async () => {
     const agents = [{ slug: 'codex', name: 'Codex' }];
     await renderChat({
       sessionId: 's_new',
@@ -5737,27 +5730,12 @@ describe('ChatView: the / skill picker (spec 132)', () => {
       project: { ...project, manager_ready: true, effective_pinned_target: 'codex' },
     });
     await flushEffects();
-    await type('/aut');
-    await press('Enter');
-    await type('Every Monday at 8am, write the weekly plan');
+    await type('/com');
+    expect(menu()).toBeNull();
     await press('Enter');
     expect(injectCalls).toHaveLength(1);
-    expect(injectCalls[0][2]).toBeUndefined();
-    expect(injectCalls[0][6]).toBe(false);
-  });
-
-  it('initialSkill + initialDraft (Tasks → New automation) arrive picked and filled', async () => {
-    const onDraftConsumed = vi.fn();
-    await renderChat({
-      sessionId: 's1',
-      initialDraft: 'When a new spreadsheet lands in this folder, write up a data analysis report',
-      initialSkill: 'automate',
-      onDraftConsumed,
-    });
-    await flushEffects();
-    expect(composerChip()?.textContent).toContain('automate');
-    expect(textarea().value).toBe('When a new spreadsheet lands in this folder, write up a data analysis report');
-    expect(onDraftConsumed).toHaveBeenCalledTimes(1);
+    expect(injectCalls[0][2]).toBe('codex');
+    expect(injectCalls[0][1]).toBe('/com');
   });
 
   it('the catalog is fetched once per project, on the first /', async () => {
@@ -5772,14 +5750,6 @@ describe('ChatView: the / skill picker (spec 132)', () => {
     expect(catalogCalls()).toEqual(['/api/v2/projects/p1/skill-catalog']);
   });
 
-  it('/new is not a menu entry', async () => {
-    skillCatalogResponse = [];
-    await renderChat({ sessionId: 's1' });
-    await flushEffects();
-    await type('/n');
-    expect(optionNames()).toEqual([]);
-    expect(container.textContent ?? '').not.toContain('Start a fresh session');
-  });
 });
 
 
@@ -7563,7 +7533,7 @@ describe('Layout 2b composer', () => {
     expect(barOrder()).toEqual(['attach', 'agent', 'model', 'send']);
     expect(container.querySelector('[data-testid="pin-name"]')?.textContent).toBe('Claude Code');
     expect(container.querySelector('[data-testid="composer-model"]')?.textContent).toContain('Sonnet 5.5');
-    expect(textarea().placeholder).toBe('Message Claude Code, / for skills and commands');
+    expect(textarea().placeholder).toBe('Message Claude Code');
   });
 
   it('a worker with no model choice in keeper (DSH) shows no model picker', async () => {

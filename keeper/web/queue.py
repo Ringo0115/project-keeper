@@ -36,16 +36,16 @@ def _attempt_payload(attempt: Attempt) -> dict[str, Any]:
 def queue_item(task: Task) -> dict[str, Any]:
     """把一条持久 Task 转成前端 QueueItem。
 
-    keeper 的 Task 没有 file_refs / priority / idempotency_key 这些
-    keeper 概念，统一给前端稳定的空值；interrupted_count 由 attempt
-    历史实时算出，供面板展示「中断过几次」。
+    keeper 的 Task 保留 Orbital 队列的 priority / review_before_advance；
+    file_refs / idempotency_key 没有对应概念，统一给前端稳定的空值。
+    interrupted_count 由 attempt 历史实时算出，供面板展示「中断过几次」。
     """
     return {
         "id": task.id,
         "content": task.title,
         "file_refs": [],
-        "priority": 0,
-        "review_before_advance": False,
+        "priority": task.priority,
+        "review_before_advance": task.review_before_advance,
         "state": task.status,
         "source": "user",
         "attempts": [_attempt_payload(attempt) for attempt in task.attempts],
@@ -58,19 +58,29 @@ def queue_item(task: Task) -> dict[str, Any]:
     }
 
 
-def queue_snapshot(root: Path) -> dict[str, Any]:
+def queue_snapshot(
+    root: Path,
+    *,
+    runner_state: str | None = None,
+    paused_until: str | None = None,
+) -> dict[str, Any]:
     """读取项目 tasks.json，生成前端 QueueSnapshot。
 
-    keeper 没有持久 dispatcher，因此 ``running`` 只反映 tasks.json 里
-    是否有正在跑的那一条任务；``paused`` 在 keeper 中没有对应概念，
-    所以 paused_until / pause_reason 恒为 None。
+    QueueRunner 的实时状态优先：``paused`` 是用户暂停（可带定时恢复），
+    ``running`` 是 drain 线程在跑；没有 runner 时回落到磁盘上的 running。
     """
     store = TaskStore.load(root)
+    if runner_state == "paused":
+        state = "paused"
+    elif runner_state == "running" or store.running() is not None:
+        state = "running"
+    else:
+        state = "idle"
     return {
         "version": 1,
-        "state": "running" if store.running() is not None else "idle",
+        "state": state,
         "items": [queue_item(task) for task in store.tasks],
         "chat_session_id": None,
-        "paused_until": None,
-        "pause_reason": None,
+        "paused_until": paused_until if state == "paused" else None,
+        "pause_reason": "user" if state == "paused" else None,
     }

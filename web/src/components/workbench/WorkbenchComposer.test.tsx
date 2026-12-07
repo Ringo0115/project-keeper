@@ -205,12 +205,11 @@ describe('WorkbenchComposer — the / picker', () => {
     expect(names()).not.toContain('review');
   });
 
-  it('自动 agent with no pin lists keeper\'s own entries (skills and /automate), no worker commands', async () => {
+  it('自动 agent with no pin lists keeper\'s skill catalog, no worker commands', async () => {
     mount();
     await type('/');
     expect(catalogPaths).toContain('/api/v2/projects/qt/skill-catalog');
-    expect(names()).toEqual(expect.arrayContaining(['automate', 'Task Planning']));
-    expect(names()).not.toContain('review');
+    expect(names()).toEqual(['Task Planning']);
   });
 
   it('a skill pick is a chip; the send carries it', async () => {
@@ -225,20 +224,19 @@ describe('WorkbenchComposer — the / picker', () => {
     expect(screen.queryByTestId('wb-skill-chip')).toBeNull();
   });
 
-  it('/automate chips and prefills; a command pick afterwards drops the chip', async () => {
+  it('a command pick afterwards drops the skill chip', async () => {
     mount();
     await pickAgent('Claude Code');
-    await type('/aut');
+    await type('/tas');
     await press('Enter');
-    expect(screen.getByTestId('wb-skill-chip').textContent).toContain('automate');
-    expect(input().value).not.toBe('');
+    expect(screen.getByTestId('wb-skill-chip').textContent).toContain('Task Planning');
     await type('/rev');
     await press('Enter');
     expect(screen.queryByTestId('wb-skill-chip')).toBeNull();
     expect(input().value).toBe('/review ');
   });
 
-  it('keyless: no /automate (no manager to run it)', async () => {
+  it('keyless: only installed skills are listed', async () => {
     mount({ keyless: true, projects: [{ ...QT, manager_ready: false } as Project, { ...MKT, manager_ready: false } as Project] });
     await type('/');
     expect(names()).toEqual(['Task Planning']);

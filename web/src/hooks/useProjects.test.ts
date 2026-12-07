@@ -24,7 +24,6 @@ function makeProject(id: string, extra: Partial<Project> = {}): Project {
     api_key: '',
     base_url: null,
     autonomy: 'hands_off',
-    instructions: '',
     ...extra,
   };
 }

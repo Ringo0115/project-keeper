@@ -26,6 +26,10 @@ class Tool(ABC):
     description: ClassVar[str]
     parameters: ClassVar[dict[str, Any]]
     danger: ClassVar[str] = "read"  # read | write | exec | delete | external，M1 审批用
+    # system prompt 的「可用工具」段用一行 snippet；为空时取 description 首句。
+    snippet: ClassVar[str] = ""
+    # 本工具贡献给 system prompt「规则」段的行为约束。
+    guidelines: ClassVar[tuple[str, ...]] = ()
 
     @abstractmethod
     def execute(self, args: dict[str, Any]) -> ToolResult:

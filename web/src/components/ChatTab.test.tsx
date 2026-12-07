@@ -134,7 +134,6 @@ vi.mock('../hooks/useChatHistory', () => ({
 // The two views are other workstreams' surfaces; capture their props instead
 // of rendering their network-backed bodies.
 let lastFilesViewProps: Record<string, unknown> = {};
-let lastBrowserViewProps: Record<string, unknown> = {};
 
 vi.mock('./panel/FilesView', () => ({
   default: (props: Record<string, unknown>) => {
@@ -149,13 +148,6 @@ vi.mock('./FileExplorer', () => ({
   default: (props: Record<string, unknown>) => {
     lastFileExplorerProps = props;
     return <div data-testid="file-explorer" />;
-  },
-}));
-
-vi.mock('./panel/BrowserView', () => ({
-  default: (props: Record<string, unknown>) => {
-    lastBrowserViewProps = props;
-    return <div data-testid="browser-view" />;
   },
 }));
 
@@ -219,7 +211,6 @@ const PROJECT: Project = {
   api_key: '',
   base_url: null,
   autonomy: 'hands_off',
-  instructions: '',
 };
 
 // Quick Tasks is a project like any other in the chat; only its runs skip
@@ -257,7 +248,6 @@ function resetMocks() {
   lastSessionSidebarProps = {};
   lastChatViewProps = {};
   lastFilesViewProps = {};
-  lastBrowserViewProps = {};
   lastFileExplorerProps = null;
   mockMessages = [];
   mockLoadHistory.mockClear();
@@ -775,7 +765,7 @@ describe('ChatTab — panel column vs. overlay (push threshold)', () => {
     expect(screen.getByRole('tab', { name: 'Files' })).toBeInTheDocument();
   });
 
-  it('the Files | Browser switch and collapse share the panel’s ONE top row (spec 088)', async () => {
+  it('the panel header and collapse share ONE top row (spec 088)', async () => {
     setViewportWidth(1440);
     mockSessions = [makeSession({ session_id: 'sess-x' })];
     await act(async () => {
@@ -785,19 +775,14 @@ describe('ChatTab — panel column vs. overlay (push threshold)', () => {
       fireEvent.click(screen.getByTestId('panel-handle'));
     });
 
-    expect(screen.getAllByRole('tablist')).toHaveLength(1);
+    // The panel owns exactly one tablist; the chat surface switch is a
+    // separate control above the conversation.
+    expect(within(screen.getByTestId('workspace-panel-header')).getAllByRole('tablist')).toHaveLength(1);
     const row = screen.getByTestId('workspace-panel-header');
     expect(within(row).getByRole('tablist')).toBeInTheDocument();
     expect(within(row).getByRole('button', { name: 'Hide workspace' })).toBeInTheDocument();
     expect(within(row).queryByTestId('files-view')).toBeNull();
 
-    // Browser: Annotate joins the same row; the view body sits below it.
-    await act(async () => {
-      fireEvent.click(within(row).getByRole('tab', { name: 'Browser' }));
-    });
-    expect(within(screen.getByTestId('workspace-panel-header')).getByTestId('panel-annotate')).toBeInTheDocument();
-    expect(screen.getAllByRole('tablist')).toHaveLength(1);
-    expect(screen.getByTestId('browser-view')).toBeInTheDocument();
   });
 
   it('the panel’s collapse button puts the handle back', async () => {
@@ -822,17 +807,6 @@ describe('ChatTab — the panel follows the agent (D8)', () => {
     resetMocks();
     setViewportWidth(1440);
     mockSessions = [makeSession({ session_id: 'sess-x' })];
-  });
-
-  it('a browser action expands the panel on the Browser view', async () => {
-    await act(async () => {
-      renderChatTab();
-    });
-    emitActivity({ category: 'browser_automation', tool_name: 'browser', arguments: { action: 'click' } });
-
-    expect(screen.getByTestId('workspace-panel-column')).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: 'Browser' })).toHaveAttribute('aria-selected', 'true');
-    expect(screen.getByTestId('browser-view')).toBeInTheDocument();
   });
 
   it('a file edit expands on Files and opens that file’s preview', async () => {
@@ -876,7 +850,7 @@ describe('ChatTab — the panel follows the agent (D8)', () => {
     await act(async () => {
       renderChatTab();
     });
-    emitActivity({ session_id: 'sess-other', category: 'browser_automation', tool_name: 'browser' });
+    emitActivity({ session_id: 'sess-other', category: 'file_edit', tool_name: 'edit', arguments: { path: 'x.md' } });
     expect(screen.queryByTestId('workspace-panel-column')).toBeNull();
   });
 
@@ -927,7 +901,6 @@ describe('ChatTab — the panel follows the agent (D8)', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Hide workspace' }));
     });
 
-    emitActivity({ category: 'browser_automation', tool_name: 'browser' });
     emitActivity({ category: 'file_edit', tool_name: 'edit', arguments: { path: 'b.md' } });
     expect(screen.queryByTestId('workspace-panel-column')).toBeNull();
   });
@@ -984,46 +957,6 @@ describe('ChatTab — what the panel is given', () => {
     ]);
   });
 
-  it('gives BrowserView the session’s last screenshot as its fallback', async () => {
-    mockMessages = [
-      {
-        role: 'tool',
-        content: 'ok',
-        source: 'management',
-        timestamp: '2026-09-03T10:00:01Z',
-        tool_call_id: 'call-1',
-        _meta: { url: 'https://x', title: 'Queue', screenshot_path: '/ws/shots/12.png' },
-      },
-    ];
-    await act(async () => {
-      renderChatTab();
-    });
-    emitActivity({ category: 'browser_automation', tool_name: 'browser' });
-
-    expect(lastBrowserViewProps.fallback).toEqual({ path: '/ws/shots/12.png', title: 'Queue' });
-    expect(lastBrowserViewProps.active).toBe(true);
-  });
-
-  it('Annotate lives on the Browser view only; Files quotes without a mode', async () => {
-    await act(async () => {
-      renderChatTab();
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('panel-handle'));
-    });
-    // Files view: no Annotate button, and FilesView is never handed the mode.
-    expect(screen.queryByTestId('panel-annotate')).toBeNull();
-    expect((lastFilesViewProps as Record<string, unknown>).annotating).toBeUndefined();
-
-    await act(async () => {
-      fireEvent.click(screen.getByRole('tab', { name: 'Browser' }));
-    });
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('panel-annotate'));
-    });
-    expect(screen.getByRole('button', { name: 'Done' })).toBeInTheDocument();
-    expect(lastBrowserViewProps.annotating).toBe(true);
-  });
 });
 
 describe('ChatTab — route.previewPath opens the panel, not the overlay (§9.10)', () => {
@@ -1159,19 +1092,6 @@ describe('ChatTab — route.previewPath opens the panel, not the overlay (§9.10
     // Consumed again: the route the app holds afterwards carries no path.
     const final = applyUpdaters(view.setRoute, view.route) as Extract<Route, { name: 'project' }>;
     expect(final.previewPath).toBeUndefined();
-  });
-
-  it('re-clicking while the panel is on Browser lands on Files with the file (spec 110)', async () => {
-    const view = await act(async () => renderChatTab({ previewPath: 'docs/plan.md' }));
-    await act(async () => {
-      fireEvent.click(screen.getByRole('tab', { name: 'Browser' }));
-    });
-    expect(screen.getByRole('tab', { name: 'Browser' })).toHaveAttribute('aria-selected', 'true');
-
-    lastFilesViewProps = {};
-    await clickSameCardAgain(view, 'docs/plan.md');
-    expect(screen.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true');
-    expect(lastFilesViewProps.file).toBe('docs/plan.md');
   });
 
   it('re-clicking after picking another file in the tree shows the card file again (spec 110)', async () => {
@@ -1458,29 +1378,6 @@ describe('ChatTab — narrow windows and phones (gap 3)', () => {
     expect(dialog).not.toHaveAttribute('inert');
     expect(within(dialog).queryByTestId('panel-maximize')).toBeNull();
     expect(lastFilesViewProps.onOpenInFiles).toBeUndefined();
-  });
-});
-
-describe('ChatTab — /automate hand-off from Tasks (decision 2)', () => {
-  beforeEach(() => resetMocks());
-
-  it('passes route.draftSkill to ChatView with the draft, and clears both once consumed', async () => {
-    const { setRoute } = await act(async () =>
-      renderChatTab({ draft: 'Every weekday at 9am, summarize new GitHub issues', draftSkill: 'automate' }),
-    );
-    expect(lastChatViewProps.initialDraft).toBe('Every weekday at 9am, summarize new GitHub issues');
-    expect(lastChatViewProps.initialSkill).toBe('automate');
-    setRoute.mockClear();
-    act(() => {
-      (lastChatViewProps.onDraftConsumed as () => void)();
-    });
-    const updater = setRoute.mock.calls[0][0] as (prev: Route) => Route;
-    const next = updater(makeRoute({ sessionId: 'sess-x', draft: 'x', draftSkill: 'automate' })) as Extract<
-      Route,
-      { name: 'project' }
-    >;
-    expect(next.draft).toBeUndefined();
-    expect(next.draftSkill).toBeUndefined();
   });
 });
 

@@ -20,6 +20,10 @@ class RequestCheckpointTool(Tool):
         "不会立即整理，也不会绕过 due 闸门或备份 / 守恒；reason 可选，"
         "用一句话说明为什么现在值得检查记忆。"
     )
+    snippet: ClassVar[str] = "请求在下一次记忆整理轮整理项目记忆"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "只在确实值得现在整理记忆时请求 checkpoint；它不会立即整理。",
+    )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {

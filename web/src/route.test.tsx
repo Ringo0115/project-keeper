@@ -64,7 +64,6 @@ function makeProject(id: string): Project {
     api_key: '',
     base_url: null,
     autonomy: 'supervised',
-    instructions: '',
     is_scratch: false,
   } as Project;
 }
@@ -372,9 +371,8 @@ describe('Route type', () => {
   });
 
   it('project route accepts an optional draft (Workbench prefill doorway) and defaults to undefined', () => {
-    const withDraft: Route = { name: 'project', projectId: 'p1', draft: 'hello', draftSkill: 'automate' };
+    const withDraft: Route = { name: 'project', projectId: 'p1', draft: 'hello' };
     expect((withDraft as Extract<Route, { name: 'project' }>).draft).toBe('hello');
-    expect((withDraft as Extract<Route, { name: 'project' }>).draftSkill).toBe('automate');
 
     const withoutDraft: Route = { name: 'project', projectId: 'p1' };
     expect((withoutDraft as Extract<Route, { name: 'project' }>).draft).toBeUndefined();
@@ -414,8 +412,8 @@ describe('page helpers (spec 137)', () => {
     expect(routeKey({ name: 'list' })).toBe('list');
     expect(routeKey({ name: 'project', projectId: 'p', sessionId: 's' })).toBe('project:p:chat:s');
     expect(routeKey({ name: 'project', projectId: 'p', page: 'tasks' })).toBe('project:p:tasks:');
-    // A pane switch or a draft is not a different screen.
-    expect(routeKey({ name: 'project', projectId: 'p', page: 'tasks', queuePane: 'automations', draft: 'x' })).toBe(
+    // A draft is not a different screen.
+    expect(routeKey({ name: 'project', projectId: 'p', page: 'tasks', draft: 'x' })).toBe(
       'project:p:tasks:',
     );
   });

@@ -35,6 +35,7 @@ class GlobTool(Tool):
         "支持 * ? [...] 和 **（跨目录），例如 '**/*.py'、'src/*.ts'。"
         "只返回文件；自动跳过忽略目录和 .gitignore 命中的文件。"
     )
+    snippet: ClassVar[str] = "按文件名模式查找文件（支持 ** 递归）"
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {

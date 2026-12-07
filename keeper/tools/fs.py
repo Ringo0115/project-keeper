@@ -171,6 +171,10 @@ class ReadFileTool(Tool):
         "读取项目里的一个文本文件，返回带行号的内容。"
         "路径相对于项目根目录；大文件用 start_line / max_lines 分段读。"
     )
+    snippet: ClassVar[str] = "读取项目里的文本文件，返回带行号的内容"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "读文件用 read_file，不要用 shell 的 cat / sed。",
+    )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {
@@ -296,6 +300,7 @@ class ListDirTool(Tool):
         "列出项目里一个目录的直接内容（不递归）。目录以 / 结尾；"
         "自动跳过依赖目录、构建产物和 .gitignore 命中的条目。"
     )
+    snippet: ClassVar[str] = "列出目录的直接内容（不递归）"
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {
@@ -380,6 +385,10 @@ class WriteFileTool(Tool):
         "新建或覆盖项目里的一个文本文件。路径相对于项目根目录；"
         "父目录会自动创建。覆盖已有文件前会请求用户确认（展示 diff）。"
     )
+    snippet: ClassVar[str] = "新建或覆盖项目文件"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "整文件重写用 write_file；覆盖已有文件前会请求用户确认。",
+    )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {
@@ -445,6 +454,10 @@ class SearchTool(Tool):
     description: ClassVar[str] = (
         "在项目里做纯文本搜索（区分大小写的子串匹配），返回 file:line: 匹配行。"
         "自动跳过二进制文件、超大文件、依赖/构建目录和 .gitignore 命中的文件。"
+    )
+    snippet: ClassVar[str] = "搜索文件内容（纯文本子串匹配）"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "搜内容用 search；按文件名找文件用 glob。",
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",

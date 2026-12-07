@@ -9,14 +9,14 @@ from keeper.projects import Project
 from keeper.workers import default_workers
 
 
-def _project(root: Path, instructions: str = "") -> Project:
+def _project(root: Path, routing_rules: str = "") -> Project:
     return Project(
         id="demo",
         name="演示项目",
         root=root,
         workers=("built-in", "claude-code"),
         default_worker="built-in",
-        instructions=instructions,
+        sub_agent_deployment_instructions=routing_rules,
     )
 
 
@@ -34,20 +34,20 @@ def test_prompt_has_root_roster_and_manager_duties(tmp_path: Path) -> None:
     assert "不按固定打分规则选择" in prompt
 
 
-def test_instructions_precede_roster_and_declare_precedence(
+def test_routing_rules_precede_roster_and_declare_precedence(
     tmp_path: Path,
 ) -> None:
     prompt = manager_system_prompt(
-        tmp_path, _project(tmp_path, instructions="先跑 pytest，再改代码"), default_workers()
+        tmp_path, _project(tmp_path, routing_rules="先跑 pytest，再改代码"), default_workers()
     )
     assert "先跑 pytest，再改代码" in prompt
-    assert "部署指令优先于名册" in prompt
+    assert "路由规则优先于名册" in prompt
     assert prompt.index("先跑 pytest，再改代码") < prompt.index("worker 名册：")
 
 
-def test_no_instructions_section_when_empty(tmp_path: Path) -> None:
+def test_no_routing_section_when_empty(tmp_path: Path) -> None:
     prompt = manager_system_prompt(tmp_path, _project(tmp_path), default_workers())
-    assert "项目部署指令" not in prompt
+    assert "路由规则" not in prompt
 
 
 def test_memory_is_reread_on_every_call(tmp_path: Path) -> None:
@@ -71,12 +71,12 @@ def _write_preferences(tmp_path: Path, monkeypatch, text: str) -> None:
     monkeypatch.setenv("KEEPER_HOME", str(home))
 
 
-def test_global_preferences_injected_before_deployment_instructions(
+def test_global_preferences_injected_before_routing_rules(
     tmp_path: Path, monkeypatch
 ) -> None:
     _write_preferences(tmp_path, monkeypatch, "回答尽量短。\n")
     prompt = manager_system_prompt(
-        tmp_path, _project(tmp_path, instructions="先读 docs/"), default_workers()
+        tmp_path, _project(tmp_path, routing_rules="先读 docs/"), default_workers()
     )
     assert "## Global User Preferences" in prompt
     assert "回答尽量短。" in prompt

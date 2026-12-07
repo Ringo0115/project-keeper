@@ -17,6 +17,10 @@ class EditTool(Tool):
         "出现多次时加更多上下文，或设 replace_all=true。"
         "比 write_file 更适合小改动，不会重写整个文件。"
     )
+    snippet: ClassVar[str] = "精确替换文件里的一段文本"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "小改动优先用 edit，不要用 write_file 重写整个文件。",
+    )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {

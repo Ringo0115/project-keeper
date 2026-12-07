@@ -29,13 +29,6 @@ export type Route =
       page?: ProjectPage;
       sessionId?: string;
       /**
-       * Which pane of the Tasks page is showing. The name stays `queuePane`
-       * (renaming it churns deep links and tests for no user benefit); this
-       * only picks between the two panes inside the page. Undefined means
-       * 'queue' — the page's default.
-       */
-      queuePane?: 'queue' | 'automations';
-      /**
        * Optional intent to scroll the settings page to a specific section on
        * open (P3-G: the budget corner deep-links here with 'budget'). Any
        * `data-settings-section` id is valid (D1 generalized the one-off budget
@@ -68,21 +61,12 @@ export type Route =
        * auto-sent and never triggers a session spawn by itself.
        */
       draft?: string;
-      /**
-       * Spec 137: a built-in composer skill to pick alongside `draft` (the
-       * Automations pane's "New automation" opens chat with `/automate`
-       * picked). Same one-shot lifetime as `draft`, cleared with it.
-       */
-      draftSkill?: BuiltinSkillKey;
       /** One-shot: open with this ask quoted in the composer (spec 146). */
       askReply?: { id: string; text: string };
     };
 
 /** Spec 137: the project's sub-pages. Chat (undefined) is the home. */
 export type ProjectPage = 'tasks' | 'settings' | 'pricing';
-
-/** Built-in composer skills (spec 137): client-side entries in the `/` picker. */
-export type BuiltinSkillKey = 'automate';
 
 export type ProjectRoute = Extract<Route, { name: 'project' }>;
 

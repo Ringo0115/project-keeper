@@ -23,7 +23,6 @@ function makeProject(id: string): Project {
     api_key: '',
     base_url: null,
     autonomy: 'hands_off',
-    instructions: '',
   };
 }
 

@@ -15,7 +15,6 @@ import { describe, expect, it } from 'vitest';
 import type { ActivityEvent, ChatMessage } from '../types';
 import {
   eventAsMessage,
-  latestScreenshot,
   pathForEvent,
   touchedFiles,
   viewForEvent,
@@ -30,17 +29,6 @@ function toolCall(name: string, args: Record<string, unknown>, at = '2026-09-03T
     tool_calls: [
       { id: `call_${name}_${at}`, type: 'function', function: { name, arguments: JSON.stringify(args) } },
     ],
-  };
-}
-
-function toolResult(meta: Record<string, unknown>, at = '2026-09-03T10:00:01Z'): ChatMessage {
-  return {
-    role: 'tool',
-    content: 'ok',
-    source: 'management',
-    timestamp: at,
-    tool_call_id: 'call_1',
-    _meta: meta,
   };
 }
 
@@ -130,46 +118,12 @@ describe('touchedFiles', () => {
   });
 });
 
-describe('latestScreenshot', () => {
-  it('reads the newest tool-result _meta.screenshot_path with url and title', () => {
-    expect(
-      latestScreenshot([
-        toolResult({ url: 'https://a', title: 'A', screenshot_path: '/ws/shots/1.png' }),
-        toolCall('read', { path: 'x.md' }),
-        toolResult({ url: 'https://b', title: 'B', screenshot_path: '/ws/shots/2.png' }),
-      ]),
-    ).toEqual({ path: '/ws/shots/2.png', url: 'https://b', title: 'B' });
-  });
-
-  it('skips result rows that carry _meta but no screenshot (snapshot rows)', () => {
-    expect(
-      latestScreenshot([
-        toolResult({ url: 'https://a', title: 'A', screenshot_path: '/ws/shots/1.png' }),
-        toolResult({ url: 'https://a', title: 'A', snapshot_stats: { lines: 16 } }),
-      ]),
-    ).toMatchObject({ path: '/ws/shots/1.png' });
-  });
-
-  it('omits url/title when they are absent or not strings', () => {
-    expect(latestScreenshot([toolResult({ screenshot_path: '/ws/1.png', title: 42 })])).toEqual({
-      path: '/ws/1.png',
-      url: undefined,
-      title: undefined,
-    });
-  });
-
-  it('returns null when the session has no screenshot', () => {
-    expect(latestScreenshot([])).toBeNull();
-    expect(latestScreenshot([toolCall('read', { path: 'x' })])).toBeNull();
-  });
-});
-
 describe('viewForEvent', () => {
   const cases: [ActivityEvent['category'], string, 'files' | 'browser' | null][] = [
     ['file_read', 'read', 'files'],
     ['file_write', 'write', 'files'],
     ['file_edit', 'edit', 'files'],
-    ['browser_automation', 'browser', 'browser'],
+    ['browser_automation', 'browser', null],
     ['command_exec', 'shell', null],
     ['web_search', 'web_search', null],
     ['file_search', 'glob', null],
@@ -183,7 +137,7 @@ describe('viewForEvent', () => {
   });
 
   it('falls back to the tool name when an older daemon sends category tool_use', () => {
-    expect(viewForEvent(activity({ category: 'tool_use', tool_name: 'browser' }))).toBe('browser');
+    expect(viewForEvent(activity({ category: 'tool_use', tool_name: 'browser' }))).toBeNull();
     expect(viewForEvent(activity({ category: 'tool_use', tool_name: 'edit' }))).toBe('files');
     expect(viewForEvent(activity({ category: 'tool_use', tool_name: 'mystery' }))).toBeNull();
   });

@@ -555,6 +555,10 @@ class MCPTool(Tool):
             info.get("description")
             or f"{connector.name}: {self.remote_name}"
         )
+        self.snippet = f"{connector.name}: {self.remote_name}"
+        self.guidelines = (
+            "MCP 工具会访问外部服务；写操作每次都需要审批。",
+        )
         self.parameters = info.get("input_schema") or {"type": "object", "properties": {}}
         self.danger = classify_danger(connector, info)
         self._caller = caller or call_tool

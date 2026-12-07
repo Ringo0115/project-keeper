@@ -33,9 +33,6 @@ const FILE_TOOL_OPS: Record<string, TouchedOp> = {
   edit: 'edited',
 };
 
-/** The persisted name of the browser tool (chatTransform.ts:273). */
-const BROWSER_TOOL = 'browser';
-
 /** written > edited > read — the strongest op a path saw wins its badge. */
 const OP_RANK: Record<TouchedOp, number> = { read: 0, edited: 1, written: 2 };
 
@@ -87,22 +84,6 @@ export function touchedFiles(messages: ChatMessage[]): TouchedFile[] {
     .map((entry) => entry.file);
 }
 
-/** Latest browser screenshot for the session (from tool-result `_meta`), or null. */
-export function latestScreenshot(
-  messages: ChatMessage[],
-): { path: string; url?: string; title?: string } | null {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const meta = messages[i]._meta;
-    if (!meta) continue;
-    const path = meta.screenshot_path;
-    if (typeof path !== 'string' || path.length === 0) continue;
-    const url = typeof meta.url === 'string' ? meta.url : undefined;
-    const title = typeof meta.title === 'string' ? meta.title : undefined;
-    return { path, url, title };
-  }
-  return null;
-}
-
 /** Which panel view a live activity event belongs to; null when it should not move the panel. */
 export function viewForEvent(event: ActivityEvent): PanelView | null {
   switch (event.category) {
@@ -110,14 +91,11 @@ export function viewForEvent(event: ActivityEvent): PanelView | null {
     case 'file_write':
     case 'file_edit':
       return 'files';
-    case 'browser_automation':
-      return 'browser';
     default:
       break;
   }
   // Older daemons categorize unknown tools as `tool_use`; fall back to the
-  // tool name so a browser/file call still moves the panel.
-  if (event.tool_name === BROWSER_TOOL) return 'browser';
+  // tool name so a file call still moves the panel.
   if (event.tool_name in FILE_TOOL_OPS) return 'files';
   return null;
 }

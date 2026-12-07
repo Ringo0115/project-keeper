@@ -26,7 +26,6 @@ const mockProject: Project = {
   api_key: '',
   base_url: null,
   autonomy: 'hands_off',
-  instructions: '',
 };
 
 // Spec 137: the toolbar (Back · crumb) moved to ProjectDetail, which draws it

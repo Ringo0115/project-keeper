@@ -191,22 +191,29 @@ def _resolve_root(explicit: Path | None) -> Path:
 
 
 def _build_registry(
-    root: Path, permission_mode: PermissionMode | None = None
+    root: Path,
+    permission_mode: PermissionMode | None = None,
+    read_roots: tuple[Path, ...] | list[Path] = (),
 ) -> Registry:
     mode = permission_mode or DEFAULT_PERMISSION_MODE
     allow_outside = allows_outside_workspace(mode)
     extra_roots = extra_writable_roots(mode)
+    # Quick Tasks cross-project scope: read-only roots are passed only to
+    # read tools. Write tools keep the workspace-write boundary, so scope can
+    # never widen writes. (Shell still runs inside its whitelist and cwd; the
+    # file tools are the enforced read boundary.)
+    read_extra = (*extra_roots, *read_roots)
     # Per-project MCP connectors: cached tool metadata only (no network here);
     # the call itself opens a session when the model invokes the tool.
     from keeper.mcp_connectors import tools_for_root
 
     return Registry(
         [
-            ReadFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
-            ListDirTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+            ReadFileTool(root, allow_outside=allow_outside, extra_roots=read_extra),
+            ListDirTool(root, allow_outside=allow_outside, extra_roots=read_extra),
             WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
-            SearchTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
-            GlobTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+            SearchTool(root, allow_outside=allow_outside, extra_roots=read_extra),
+            GlobTool(root, allow_outside=allow_outside, extra_roots=read_extra),
             EditTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
             UpdateMemoryTool(root),
             RequestCheckpointTool(root),
@@ -874,15 +881,15 @@ def _project_main(argv: list[str]) -> int:
         "--worker", action="append", dest="workers", help="启用的 worker，可重复"
     )
     add_parser.add_argument("--default-worker", help="默认 worker")
-    add_parser.add_argument("--instructions", default="", help="项目级部署指令")
+    add_parser.add_argument("--routing-rules", default="", help="项目级路由规则")
 
     sub.add_parser("list", help="列出已注册项目")
     show_parser = sub.add_parser("show", help="查看一个项目")
     show_parser.add_argument("id")
-    set_parser = sub.add_parser("set", help="修改部署指令或名册")
+    set_parser = sub.add_parser("set", help="修改路由规则或名册")
     set_parser.add_argument("id")
     set_parser.add_argument(
-        "--instructions", default=None, help="项目级部署指令（strip 后存）"
+        "--routing-rules", default=None, help="项目级路由规则（strip 后存）"
     )
     set_parser.add_argument(
         "--worker", action="append", dest="workers", help="启用的 worker，可重复"
@@ -900,7 +907,7 @@ def _project_main(argv: list[str]) -> int:
                 name=args.name,
                 workers=tuple(args.workers) if args.workers else None,
                 default_worker=args.default_worker,
-                instructions=args.instructions,
+                sub_agent_deployment_instructions=args.routing_rules,
             )
             print(f"registered {project.id}  {project.name}  {project.root}")
             return 0
@@ -929,13 +936,13 @@ def _project_main(argv: list[str]) -> int:
             print(f"root: {project.root}")
             print(f"workers: {', '.join(project.workers)}")
             print(f"default_worker: {project.default_worker}")
-            print(f"instructions: {project.instructions}")
+            print(f"routing rules: {project.sub_agent_deployment_instructions}")
             return 0
 
         if args.command == "set":
             project = set_project(
                 args.id,
-                instructions=args.instructions,
+                sub_agent_deployment_instructions=args.routing_rules,
                 workers=tuple(args.workers) if args.workers is not None else None,
                 default_worker=args.default_worker,
             )

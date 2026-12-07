@@ -8,12 +8,14 @@
   基于 ``threading.Event`` 的审批器：后台线程阻塞等待，HTTP 路由在事件循环
   线程里通过 ``resolve`` 放行。
 - 同一项目一次只跑一条 queued 任务（与 keeper 队列状态机一致：同时最多
-  一个 running）。``start_head`` 只取队首并起一个后台线程；线程结束前
-  ``is_running()`` 为真，重复的 Start 返回 busy。
+  一个 running）。``start_head`` 起一个 drain 线程：跑完一条自动取下一条，
+  直到队列空或被暂停；线程结束前 ``is_running()`` 为真，重复的 Start 返回
+  busy。
 
 事件使用 ``queue.*`` 命名，审批仍复用聊天那套
 ``approval.request`` / ``/agents/{pid}/approve|deny``，因此前端不需要区分
-聊天审批和队列审批。
+聊天审批和队列审批（任务页的 ``QueueApprovalPanel`` 消费 session 为空的
+那部分）。
 """
 
 from __future__ import annotations
@@ -21,9 +23,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from keeper.approval import ApprovalDecision
+from keeper.approval import ApprovalDecision, SyncApproverAdapter
 from keeper.cli import _build_registry, _close_llm, _make_llm, _registered_project
 from keeper.config import load_config
 from keeper.dispatch import kill_live_workers
@@ -31,6 +34,7 @@ from keeper.projects import load_registry
 from keeper.task_runner import (
     TaskRunError,
     prepare_task_run,
+    run_manager_verdict,
     run_task_once,
     run_task_worker,
 )
@@ -127,9 +131,9 @@ class ThreadApprover:
 
 
 class QueueRunner:
-    """一个项目一个执行驱动：一次跑一条 queued 任务。
+    """一个项目一个执行驱动：照 Orbital dispatcher 一次一条、跑完自动取下一条。
 
-    ``start_head`` 在后台线程里同步驱动 keeper 的执行函数；Web 层只负责
+    ``start_head`` 在后台线程里循环驱动 keeper 的执行函数；Web 层只负责
     启停并广播 ``queue.*`` 事件。异常只记录日志，不向前端抛出。
     """
 
@@ -149,9 +153,35 @@ class QueueRunner:
         )
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
+        self._paused = False
+        self._paused_until: datetime | None = None
+        self._timer: threading.Timer | None = None
+        self._lock = threading.Lock()
 
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
+
+    def state(self) -> str:
+        """Queue run state for the snapshot: running / paused / idle."""
+        if self.is_running():
+            return "paused" if self._stop.is_set() else "running"
+        if self._paused and self._has_queued():
+            return "paused"
+        return "idle"
+
+    def paused_until(self) -> str | None:
+        deadline = self._paused_until
+        return (
+            deadline.astimezone(timezone.utc).isoformat()
+            if deadline is not None
+            else None
+        )
+
+    def _has_queued(self) -> bool:
+        try:
+            return TaskStore.load(self.root).next_queued() is not None
+        except TaskStoreError:
+            return False
 
     def reload_config(self, card_id: str | None = None) -> None:
         """Pick up a changed project card before the next queue start."""
@@ -166,54 +196,125 @@ class QueueRunner:
         self._pending_card_id = _NO_PENDING
 
     def start_head(self) -> dict:
-        """取队首 queued 任务并在后台线程执行。
+        """开始 drain：先收尾上次进程留下的 running，再一条条跑到队列空。
 
         先 ``recover()`` 与 CLI 启动时同口径：把上次进程留下的 running
         收尾。已知限制：如果同一项目同时有 CLI 进程在跑，recover 会把它
         正在执行的 running 标记为 interrupted。keeper 的队列本来就是
         「一次一条」，这里不额外做跨进程互斥。
         """
-        if self.is_running():
-            return {"status": "busy"}
-        if self._pending_card_id is not _NO_PENDING:
-            self._apply_card(self._pending_card_id)  # type: ignore[arg-type]
-        store = TaskStore.load(self.root)
-        store.recover()
-        task = store.next_queued()
-        if task is None:
-            return {"status": "idle"}
-        self._stop.clear()
-        self._thread = threading.Thread(
-            target=self._run,
-            args=(task.id,),
-            name=f"keeper-queue-{self.project_id}",
-            daemon=True,
-        )
-        self._thread.start()
-        return {"status": "started", "task_id": task.id}
+        with self._lock:
+            if self.is_running():
+                return {"status": "busy"}
+            if self._pending_card_id is not _NO_PENDING:
+                self._apply_card(self._pending_card_id)  # type: ignore[arg-type]
+            self._stop.clear()
+            self._paused = False
+            self._paused_until = None
+            if self._timer is not None:
+                self._timer.cancel()
+                self._timer = None
+            self._thread = threading.Thread(
+                target=self._drain,
+                name=f"keeper-queue-{self.project_id}",
+                daemon=True,
+            )
+            self._thread.start()
+        return {"status": "started"}
 
-    def stop(self) -> dict:
-        """请求停止当前执行。
+    def stop(self, duration_seconds: float | None = None) -> dict:
+        """暂停队列：当前这条跑完后不再取下一 条。
 
         内置管理者 loop 在事件边界检查 ``_stop`` 后退出；外部 worker 子进程
         由 ``kill_live_workers()`` 杀掉。注意它的口径是全局的：会杀掉所有
         仍在运行（不限本项目）的 worker 子进程树，属于已知限制。
         """
-        if not self.is_running():
-            return {"status": "idle"}
-        self._stop.set()
+        with self._lock:
+            if not self.is_running() and not self._has_queued():
+                return {"status": "idle"}
+            self._stop.set()
+            self._paused = True
+            if duration_seconds and duration_seconds > 0:
+                self._paused_until = datetime.now(timezone.utc) + timedelta(
+                    seconds=duration_seconds
+                )
+                if self._timer is not None:
+                    self._timer.cancel()
+                self._timer = threading.Timer(
+                    duration_seconds, self._auto_resume
+                )
+                self._timer.daemon = True
+                self._timer.start()
+            else:
+                self._paused_until = None
+                if self._timer is not None:
+                    self._timer.cancel()
+                    self._timer = None
         killed = kill_live_workers()
-        return {"status": "stopping", "killed": killed}
+        self._broadcast_state("paused", pause_reason="user")
+        return {"status": "paused", "killed": killed}
+
+    def _auto_resume(self) -> None:
+        """Timed pause deadline reached: clear pause and start draining again."""
+        with self._lock:
+            if not self._paused:
+                return
+            deadline = self._paused_until
+            if deadline is not None and datetime.now(timezone.utc) < deadline:
+                remaining = (deadline - datetime.now(timezone.utc)).total_seconds()
+                self._timer = threading.Timer(max(0.1, remaining), self._auto_resume)
+                self._timer.daemon = True
+                self._timer.start()
+                return
+            self._paused = False
+            self._paused_until = None
+            self._stop.clear()
+            self._timer = None
+        self.start_head()
 
     # ---------- 后台执行 ----------
 
-    def _run(self, task_id: str) -> None:
-        self.ws.broadcast(self.project_id, {
-            "type": "queue.state_changed",
-            "project_id": self.project_id,
-            "state": "running",
-            "pause_reason": None,
-        })
+    def _drain(self) -> None:
+        """Orbital dispatcher loop: one item at a time, then the next queued."""
+        attempted: set[str] = set()
+        first = True
+        self._broadcast_state("running")
+        try:
+            while not self._stop.is_set():
+                store = TaskStore.load(self.root)
+                if first:
+                    store.recover()
+                    first = False
+                task = next(
+                    (
+                        item
+                        for item in store.tasks
+                        if item.status == "queued" and item.id not in attempted
+                    ),
+                    None,
+                )
+                if task is None:
+                    break
+                # Guard against a hot loop when an item ends non-terminal
+                # (mark_incomplete puts it back to queued).
+                attempted.add(task.id)
+                self._run_task(task.id)
+        except Exception:
+            logger.exception("queue drain for %s crashed", self.project_id)
+        finally:
+            with self._lock:
+                paused = self._stop.is_set()
+                self._thread = None
+                if not paused:
+                    self._paused = False
+                    self._paused_until = None
+            if paused:
+                # A timed pause keeps its deadline; otherwise the user paused.
+                self._broadcast_state("paused", pause_reason="user")
+            else:
+                self._broadcast_state("idle")
+
+    def _run_task(self, task_id: str) -> None:
         try:
             store = TaskStore.load(self.root)
             task = store.get(task_id)
@@ -243,24 +344,71 @@ class QueueRunner:
             raise TaskRunError(f"worker {worker_slug!r} 不在项目启用的名册里")
 
         llm = None
+        verdict_llm = None
         try:
             if spec.kind == "built-in":
                 if not self.config.api_key:
                     raise TaskRunError("内置 worker 需要 API key")
                 llm = _make_llm(self.config)
+
+            task = store.get(task_id)
+            # Orbital parity: review_before_advance only applies to a worker
+            # the user assigned; keeper's own loop already declares a verdict
+            # through complete_task/block_task.
+            review = bool(
+                task is not None
+                and task.review_before_advance
+                and spec.kind != "built-in"
+            )
+            verdict = None
+            if review:
+                if not self.config.api_key:
+                    raise TaskRunError(
+                        "review_before_advance 需要管理者 API key"
+                    )
+                verdict_llm = _make_llm(self.config)
+
+                def verdict(record):
+                    # Drive the manager review turn to completion. Events are
+                    # not translated for the queue; the verdict tools update
+                    # the task store, and run_manager_verdict fail-closes to
+                    # blocked when the manager gives no verdict.
+                    for _event in run_manager_verdict(
+                        project,
+                        store,
+                        task_id,
+                        record,
+                        llm=verdict_llm,
+                        approver=self.approver,
+                        model=self.config.model,
+                        max_steps=self.config.max_steps,
+                        permission_mode=self.config.permission_mode,
+                        context_window=self.config.context_window,
+                        reserve_tokens=self.config.reserve_tokens,
+                        keep_tokens=self.config.keep_tokens,
+                    ):
+                        pass
+
             run_task_worker(
                 project,
                 store,
                 task_id,
                 worker_slug,
                 retry=False,
-                approver=self.approver,
+                # dispatch_one() is a synchronous boundary and calls the
+                # approver with bool(); the async ThreadApprover must be
+                # adapted or the coroutine is silently truthy.
+                approver=SyncApproverAdapter(self.approver),
                 llm=llm,
                 max_steps=self.config.max_steps,
+                review=review,
+                verdict=verdict,
             )
         finally:
             if llm is not None:
                 _close_llm(llm)
+            if verdict_llm is not None:
+                _close_llm(verdict_llm)
 
     def _run_management(self, store: TaskStore, task_id: str) -> None:
         if not self.config.api_key:
@@ -279,6 +427,10 @@ class QueueRunner:
                 registry=_build_registry(self.root),
                 approver=self.approver,
                 max_steps=self.config.max_steps,
+                # Chat and the queue must honour the same project/global
+                # permission mode; this path used to fall through to the
+                # DEFAULT_* constant and ignore the setting entirely.
+                permission_mode=self.config.permission_mode,
                 context_window=self.config.context_window,
                 reserve_tokens=self.config.reserve_tokens,
                 keep_tokens=self.config.keep_tokens,
@@ -329,11 +481,15 @@ class QueueRunner:
                 "item_id": task_id,
                 "outcome": outcome,
             })
+
+    def _broadcast_state(
+        self, state: str, *, pause_reason: str | None = None
+    ) -> None:
         self.ws.broadcast(self.project_id, {
             "type": "queue.state_changed",
             "project_id": self.project_id,
-            "state": "idle",
-            "pause_reason": None,
+            "state": state,
+            "pause_reason": pause_reason,
         })
 
 

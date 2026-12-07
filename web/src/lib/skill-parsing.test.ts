@@ -6,12 +6,11 @@ import { describe, it, expect } from 'vitest';
 import { buildInlineSkillBlock, buildSkillBlock, parseSkillBlock, skillAwarePreview } from './skill-parsing';
 import { buildAttachmentsBlock, parseAttachmentsBlock } from './attachment-parsing';
 import {
-  automateSkillBody,
-  builtinSkills,
+  hostCommandEntries,
   matchSkills,
   skillSendParts,
   slashQuery,
-  withBuiltinSkills,
+  withHostCommands,
   type SkillCatalogEntry,
 } from './skill-catalog';
 
@@ -137,20 +136,18 @@ describe('skillAwarePreview', () => {
   });
 });
 
-// Spec 137: `/automate` is a built-in — no SKILL.md on disk, so it travels
-// as the inline block the backend gives a safe-mode manager.
-describe('built-in skills (/automate)', () => {
-  const strings = { description: 'Schedule a task or watch a folder', prefill: 'Every weekday at 9am, ' };
-
+// The inline form is what the backend gives a safe-mode manager; the parser
+// accepts it on the way back.
+describe('inline skill blocks', () => {
   it('builds the backend\'s inline block shape, and the chip parses it back', () => {
-    const block = buildInlineSkillBlock('automate', 'keeper:builtin/automate', 'Do the thing.');
+    const block = buildInlineSkillBlock('inline', 'keeper:inline', 'Do the thing.');
     expect(block).toBe(
-      '<use_skill name="automate" path="keeper:builtin/automate" inline="true">\n' +
+      '<use_skill name="inline" path="keeper:inline" inline="true">\n' +
         'The user chose this skill for this message. Its SKILL.md is below (the path is outside what you can read); follow it.\n' +
         '<skill_content>\nDo the thing.\n</skill_content>\n</use_skill>\n\n',
     );
     const parsed = parseSkillBlock(block + 'Every weekday at 9am, summarize issues');
-    expect(parsed.skill).toEqual({ name: 'automate', path: 'keeper:builtin/automate', inline: true });
+    expect(parsed.skill).toEqual({ name: 'inline', path: 'keeper:inline', inline: true });
     expect(parsed.strippedContent).toBe('Every weekday at 9am, summarize issues');
   });
 
@@ -158,41 +155,33 @@ describe('built-in skills (/automate)', () => {
     const block = buildInlineSkillBlock('a', 'p', 'x </use_skill> y');
     expect(parseSkillBlock(block + 'rest').strippedContent).toBe('rest');
   });
+});
 
-  it('lists /automate first in the flat menu, found by the same matcher, with no badge field', () => {
+describe('keeper host commands', () => {
+  const strings = { compactDescription: 'Compact this session', newDescription: 'Start a new session' };
+
+  it('leads the flat menu, found by the same matcher, shadowing same-name skills', () => {
     const installed: SkillCatalogEntry = {
       key: 'k', name: 'commit', description: '', source: 'project', path: '/w/SKILL.md', dir_name: 'commit',
     };
-    const list = withBuiltinSkills([installed], builtinSkills(strings, 'Asia/Shanghai'))!;
-    expect(list.map((e) => e.name)).toEqual(['automate', 'commit']);
-    expect(matchSkills(list, 'aut').map((e) => e.name)).toEqual(['automate']);
-    // Still closed until the catalog itself has loaded.
-    expect(withBuiltinSkills(null, builtinSkills(strings, 'UTC'))).toBeNull();
+    const list = withHostCommands([installed], hostCommandEntries(strings));
+    expect(list.map((e) => e.name)).toEqual(['compact', 'new', 'commit']);
+    expect(matchSkills(list, '').map((e) => e.name)).toEqual(['compact', 'new', 'commit']);
+    expect(matchSkills(list, 'comp').map((e) => e.name)).toEqual(['compact']);
+
+    const sameName = { ...installed, key: 'shadow', name: 'compact' };
+    const shadowed = withHostCommands([sameName], hostCommandEntries(strings));
+    expect(shadowed.filter((e) => e.name === 'compact')).toHaveLength(1);
+    expect(shadowed.find((e) => e.name === 'compact')?.action).toBe('compact');
   });
 
-  it('sends a built-in as inline text with no payload; a catalog skill as payload + pointer', () => {
-    const [automate] = builtinSkills(strings, 'Asia/Shanghai');
-    const parts = skillSendParts(automate, buildSkillBlock, buildInlineSkillBlock);
-    expect(parts.payload).toBeUndefined();
-    expect(parts.pointerBlock).toBe('');
-    expect(parts.contentPrefix.startsWith('<use_skill name="automate"')).toBe(true);
-    expect(parts.contentPrefix).toContain('create_trigger');
-    expect(parts.contentPrefix).toContain('Asia/Shanghai');
-
+  it('sends a catalog skill as payload + pointer; nothing for none', () => {
     const installed: SkillCatalogEntry = {
       key: 'k', name: 'commit', description: '', source: 'project', path: '/w/SKILL.md', dir_name: 'commit',
     };
-    const catalog = skillSendParts(installed, buildSkillBlock, buildInlineSkillBlock);
-    expect(catalog.payload).toEqual({ key: 'k', path: '/w/SKILL.md' });
-    expect(catalog.pointerBlock).toBe(buildSkillBlock({ name: 'commit', path: '/w/SKILL.md' }));
-    expect(catalog.contentPrefix).toBe('');
-    expect(skillSendParts(null, buildSkillBlock, buildInlineSkillBlock)).toEqual({ pointerBlock: '', contentPrefix: '' });
-  });
-
-  it('the body names both automation kinds and the tool', () => {
-    const body = automateSkillBody('Europe/Berlin');
-    expect(body).toContain('type="schedule"');
-    expect(body).toContain('type="file_watch"');
-    expect(body).toContain('Europe/Berlin');
+    const parts = skillSendParts(installed, buildSkillBlock);
+    expect(parts.payload).toEqual({ key: 'k', path: '/w/SKILL.md' });
+    expect(parts.pointerBlock).toBe(buildSkillBlock({ name: 'commit', path: '/w/SKILL.md' }));
+    expect(skillSendParts(null, buildSkillBlock)).toEqual({ pointerBlock: '' });
   });
 });

@@ -38,7 +38,6 @@ function project(over: Partial<Project> = {}): Project {
     api_key: '',
     base_url: null,
     autonomy: 'hands_off',
-    instructions: '',
     budget_period: 'daily',
     ...over,
   };

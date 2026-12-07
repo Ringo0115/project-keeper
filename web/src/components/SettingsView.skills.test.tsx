@@ -55,7 +55,6 @@ const project: Project = {
   api_key: '',
   base_url: null,
   autonomy: 'hands_off',
-  instructions: '',
   sub_agent_deployment_instructions: 'Stale list value',
 };
 

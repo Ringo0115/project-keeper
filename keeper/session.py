@@ -21,6 +21,11 @@ from keeper.session_stats import (
 
 SESSIONS_DIR = Path(".agent") / "sessions"
 
+# 会话归属（D-046 / D-047）：管理者会话记 "manager"，worker 会话记 worker
+# 的 slug。旧会话没有这个字段时按下面的规则推断，不做文件迁移。
+DEFAULT_AGENT = "manager"
+LEGACY_WORKER_AGENT = "built-in"
+
 # 每写这么多条 stat_event 落一个 checkpoint；turn_end 也会强制落一个。
 _STATS_CHECKPOINT_EVERY = 32
 
@@ -49,6 +54,205 @@ def _summary_message(summary: str) -> dict[str, Any]:
     return {"role": "user", "content": SUMMARY_PREFIX + summary}
 
 
+def _clean_agent(value: Any, default: str = DEFAULT_AGENT) -> str:
+    """归一化会话归属：非空字符串去空白；其它一律回落到管理者。"""
+    if isinstance(value, str):
+        text = value.strip()
+        if text:
+            return text
+    return default
+
+
+def _clean_pinned_target(value: Any) -> str | None:
+    """归一化 pin；空串 / 非字符串 / null 都表示「回到管理者」。"""
+    if isinstance(value, str):
+        return value.strip() or None
+    return None
+
+
+def _clean_native_id(value: Any) -> str | None:
+    if isinstance(value, str):
+        return value.strip() or None
+    return None
+
+
+def _clean_uuid_list(value: Any) -> frozenset[str]:
+    if not isinstance(value, list):
+        return frozenset()
+    return frozenset(
+        item for item in value if isinstance(item, str) and item)
+
+
+def _clean_params(value: Any) -> dict[str, dict[str, str]]:
+    """``{slug: {model, effort}}``；只保留非空字符串值。"""
+    if not isinstance(value, dict):
+        return {}
+    params: dict[str, dict[str, str]] = {}
+    for slug, entry in value.items():
+        if not isinstance(slug, str) or not slug or not isinstance(entry, dict):
+            continue
+        cleaned = {
+            key: text
+            for key in ("model", "effort")
+            if isinstance((text := entry.get(key)), str) and text.strip()
+        }
+        if cleaned:
+            params[slug] = cleaned
+    return params
+
+
+def _read_meta_params(
+    record: dict[str, Any], current: dict[str, dict[str, str]]
+) -> dict[str, dict[str, str]]:
+    if "sub_agent_params" in record:
+        return _clean_params(record.get("sub_agent_params"))
+    return current
+
+
+def _clean_scope(value: Any) -> dict[str, Any] | None:
+    """Quick Tasks 的跨项目只读范围；非法值按「未设置」处理。
+
+    形状与前端 ``SessionScope`` 一致：``mode`` 是 ``all`` / ``selected`` /
+    ``off``，``selected_project_ids`` 是字符串数组。范围只影响读，写永远
+    留在 Quick Tasks 自己的工作区。
+    """
+    if not isinstance(value, dict):
+        return None
+    mode = value.get("mode")
+    if mode not in ("all", "selected", "off"):
+        return None
+    raw_ids = value.get("selected_project_ids", [])
+    if not isinstance(raw_ids, list):
+        return None
+    selected = [item for item in raw_ids if isinstance(item, str) and item]
+    return {"mode": mode, "selected_project_ids": selected}
+
+
+def _read_meta_scope(
+    record: dict[str, Any], current: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    if "scope" in record:
+        return _clean_scope(record.get("scope"))
+    return current
+
+
+def new_session_id() -> str:
+    """生成与 ``Session.create`` 相同格式的会话 id。"""
+    now = datetime.now()
+    return f"{now:%Y%m%d-%H%M%S-%f}-{uuid.uuid4().hex[:6]}"
+
+
+def _read_meta_native(
+    record: dict[str, Any],
+    native_id: str | None,
+    seen: frozenset[str],
+) -> tuple[str | None, frozenset[str]]:
+    if "native_session_id" in record:
+        native_id = _clean_native_id(record.get("native_session_id"))
+    if "seen_native_uuids" in record:
+        seen = _clean_uuid_list(record.get("seen_native_uuids"))
+    return native_id, seen
+
+
+def _read_meta_agent(record: dict[str, Any], current: str | None) -> str | None:
+    """只在该记录带 ``agent`` 时更新；用键是否存在判断，null 可清空。"""
+    if "agent" in record:
+        return _clean_agent(record.get("agent"))
+    return current
+
+
+def _read_meta_pinned(record: dict[str, Any], current: str | None) -> str | None:
+    """``pinned_target`` 的显式 null 是「取消 pin」，必须能被读到。"""
+    if "pinned_target" in record:
+        return _clean_pinned_target(record.get("pinned_target"))
+    return current
+
+
+def _legacy_agent(meta: dict[str, Any]) -> str:
+    """旧会话没有 ``agent`` 字段：dispatch 用 model="worker" 建的是内置
+    worker 会话，其余都按管理者处理。只影响读取，不重写文件。"""
+    return LEGACY_WORKER_AGENT if meta.get("model") == "worker" else DEFAULT_AGENT
+
+
+def _clean_name(value: Any) -> str | None:
+    if isinstance(value, str):
+        text = " ".join(value.split())
+        return text or None
+    return None
+
+
+def _read_meta_name(record: dict[str, Any], current: str | None) -> str | None:
+    """显示名只做追加覆盖；显式 null / 空串表示回到自动标题。"""
+    if "name" in record:
+        return _clean_name(record.get("name"))
+    return current
+
+
+def _read_meta_pinned_flag(record: dict[str, Any], current: bool) -> bool:
+    if "pinned" in record:
+        return bool(record.get("pinned"))
+    return current
+
+
+def read_session_meta(path: Path) -> dict[str, Any]:
+    """低成本读取一个会话的展示/路由元数据（不建 append 句柄）。
+
+    返回 ``agent`` / ``pinned_target`` / ``name`` / ``pinned`` /
+    ``native_session_id``；旧文件缺字段时按 ``meta`` 行的 model 推断
+    ``agent``。会话列表与 PATCH 都用它，避免为了几个字段整份回放。
+    """
+    path = Path(path)
+    meta: dict[str, Any] = {}
+    agent: str | None = None
+    pinned_target: str | None = None
+    name: str | None = None
+    pinned = False
+    native_session_id: str | None = None
+    sub_agent_params: dict[str, dict[str, str]] = {}
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    record = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(record, dict):
+                    continue
+                kind = record.get("type")
+                if kind == "meta":
+                    meta = record
+                    agent = _read_meta_agent(record, agent)
+                    pinned_target = _read_meta_pinned(record, pinned_target)
+                    name = _read_meta_name(record, name)
+                    pinned = _read_meta_pinned_flag(record, pinned)
+                    native_session_id = _read_meta_native(
+                        record, native_session_id, frozenset())[0]
+                    sub_agent_params = _read_meta_params(
+                        record, sub_agent_params)
+                elif kind == "meta_update":
+                    agent = _read_meta_agent(record, agent)
+                    pinned_target = _read_meta_pinned(record, pinned_target)
+                    name = _read_meta_name(record, name)
+                    pinned = _read_meta_pinned_flag(record, pinned)
+                    native_session_id = _read_meta_native(
+                        record, native_session_id, frozenset())[0]
+                    sub_agent_params = _read_meta_params(
+                        record, sub_agent_params)
+    except OSError:
+        pass
+    return {
+        "agent": agent if agent is not None else _legacy_agent(meta),
+        "pinned_target": pinned_target,
+        "name": name,
+        "pinned": pinned,
+        "native_session_id": native_session_id,
+        "sub_agent_params": sub_agent_params,
+    }
+
+
 class Session:
     """一个项目下的一段对话。文件只追加，不重写。"""
 
@@ -59,27 +263,96 @@ class Session:
         session_id: str,
         messages: list[dict[str, Any]],
         stats_state: dict[str, Any] | None = None,
+        *,
+        last_system_prompt: str | None = None,
+        last_system_tools: list[str] | None = None,
+        last_context_text: str | None = None,
+        last_context_update: bool | None = None,
+        agent: str = DEFAULT_AGENT,
+        pinned_target: str | None = None,
+        native_session_id: str | None = None,
+        seen_native_uuids: frozenset[str] | None = None,
+        name: str | None = None,
+        pinned: bool = False,
+        sub_agent_params: dict[str, dict[str, str]] | None = None,
+        scope: dict[str, Any] | None = None,
     ):
         self.path = path
         self.root = root
         self.session_id = session_id
         self.messages = messages
+        # 会话归属与 pin（D-046 / D-047）：agent="manager" 是管理者会话，
+        # worker slug 是 worker 会话；pinned_target 是管理者会话「正在和谁
+        # 说话」的粘性选择，None = 管理者自己。字段只做追加，旧会话缺省。
+        self.agent = _clean_agent(agent)
+        self.pinned_target = _clean_pinned_target(pinned_target)
+        # 侧栏的显示名与置顶（spec 067）；都只影响展示，不参与路由。
+        self.name = _clean_name(name)
+        self.pinned = bool(pinned)
+        # Quick Tasks 的跨项目只读范围；普通项目恒为 None（不生效）。
+        self.scope = _clean_scope(scope)
+        # 本会话对某个 worker 的模型 / thinking 覆盖（spec 149）。
+        self.sub_agent_params = _clean_params(sub_agent_params)
+        # worker 的原生线程 id 与已消费的原生行 uuid（Batch 1 的 resume /
+        # 去重）。管理者会话保持 None / 空集合。
+        self.native_session_id = _clean_native_id(native_session_id)
+        self.seen_native_uuids = frozenset(
+            uuid for uuid in (seen_native_uuids or ())
+            if isinstance(uuid, str) and uuid
+        )
         # 状态栏的折叠状态：纯 JSON、O(1) 大小，和消息日志写在同一个文件里。
         self.stats_state = stats_state if stats_state is not None else initial_state()
         self._stat_events_since_checkpoint = 0
+        # 轨迹用的提示词快照：只用于去重，不参与消息回放。值来自文件里最后
+        # 一条 system_prompt / context 记录。
+        self.last_system_prompt: str | None = last_system_prompt
+        self.last_system_tools: list[str] | None = last_system_tools
+        self.last_context_text: str | None = last_context_text
+        self.last_context_update: bool | None = last_context_update
         self._fh = path.open("a", encoding="utf-8")
 
     # ---------- 创建 / 加载 ----------
 
     @classmethod
-    def create(cls, root: Path, model: str) -> "Session":
+    def create(
+        cls,
+        root: Path,
+        model: str,
+        *,
+        agent: str = DEFAULT_AGENT,
+        pinned_target: str | None = None,
+        native_session_id: str | None = None,
+        name: str | None = None,
+        pinned: bool = False,
+        sub_agent_params: dict[str, dict[str, str]] | None = None,
+        scope: dict[str, Any] | None = None,
+    ) -> "Session":
         root = root.resolve()
         sessions_dir = root / SESSIONS_DIR
         sessions_dir.mkdir(parents=True, exist_ok=True)
         now = datetime.now()
         session_id = f"{now:%Y%m%d-%H%M%S-%f}-{uuid.uuid4().hex[:6]}"
         path = sessions_dir / f"{session_id}.jsonl"
-        session = cls(path, root, session_id, [], initial_state())
+        agent = _clean_agent(agent)
+        pinned_target = _clean_pinned_target(pinned_target)
+        native_session_id = _clean_native_id(native_session_id)
+        name = _clean_name(name)
+        sub_agent_params = _clean_params(sub_agent_params)
+        scope = _clean_scope(scope)
+        session = cls(
+            path,
+            root,
+            session_id,
+            [],
+            initial_state(),
+            agent=agent,
+            pinned_target=pinned_target,
+            native_session_id=native_session_id,
+            name=name,
+            pinned=bool(pinned),
+            sub_agent_params=sub_agent_params,
+            scope=scope,
+        )
         session._write(
             {
                 "type": "meta",
@@ -88,6 +361,15 @@ class Session:
                 "created_at": now.isoformat(timespec="seconds"),
                 "cwd": str(root),
                 "model": model,
+                # 追加字段（D-046 / D-047）：旧文件没有这些也能加载。
+                "agent": agent,
+                "pinned_target": pinned_target,
+                "native_session_id": native_session_id,
+                "seen_native_uuids": [],
+                "name": name,
+                "pinned": bool(pinned),
+                "sub_agent_params": sub_agent_params,
+                "scope": scope,
             }
         )
         return session
@@ -101,6 +383,18 @@ class Session:
         messages: list[dict[str, Any]] = []
         stats_state = initial_state()
         last_event_seq = 0
+        last_system_prompt: str | None = None
+        last_system_tools: list[str] | None = None
+        last_context_text: str | None = None
+        last_context_update: bool | None = None
+        agent: str | None = None
+        pinned_target: str | None = None
+        native_session_id: str | None = None
+        seen_native_uuids: frozenset[str] = frozenset()
+        name: str | None = None
+        pinned = False
+        sub_agent_params: dict[str, dict[str, str]] = {}
+        scope: dict[str, Any] | None = None
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
@@ -113,10 +407,46 @@ class Session:
                     continue
                 if record.get("type") == "meta":
                     meta = record
+                    agent = _read_meta_agent(record, agent)
+                    pinned_target = _read_meta_pinned(record, pinned_target)
+                    native_session_id, seen_native_uuids = _read_meta_native(
+                        record, native_session_id, seen_native_uuids)
+                    name = _read_meta_name(record, name)
+                    pinned = _read_meta_pinned_flag(record, pinned)
+                    sub_agent_params = _read_meta_params(
+                        record, sub_agent_params)
+                    scope = _read_meta_scope(record, scope)
+                elif record.get("type") == "meta_update":
+                    # 追加式元数据更新（set_pinned_target 等）。只带被改的
+                    # 字段；显式 null 表示清空 pin，所以按「键是否存在」判断。
+                    agent = _read_meta_agent(record, agent)
+                    pinned_target = _read_meta_pinned(record, pinned_target)
+                    native_session_id, seen_native_uuids = _read_meta_native(
+                        record, native_session_id, seen_native_uuids)
+                    name = _read_meta_name(record, name)
+                    pinned = _read_meta_pinned_flag(record, pinned)
+                    sub_agent_params = _read_meta_params(
+                        record, sub_agent_params)
+                    scope = _read_meta_scope(record, scope)
                 elif record.get("type") == "message" and isinstance(record.get("message"), dict):
                     messages.append(record["message"])
                 elif record.get("type") == "compaction":
                     messages = cls._apply_compaction(record, messages)
+                elif record.get("type") == "system_prompt":
+                    text = record.get("text")
+                    if isinstance(text, str) and text:
+                        last_system_prompt = text
+                        tools = record.get("tools")
+                        last_system_tools = (
+                            [tool for tool in tools if isinstance(tool, str)]
+                            if isinstance(tools, list)
+                            else []
+                        )
+                elif record.get("type") == "context":
+                    text = record.get("text")
+                    if isinstance(text, str) and text:
+                        last_context_text = text
+                        last_context_update = bool(record.get("update"))
                 elif record.get("type") == "stat_state":
                     candidate = validate_state(record.get("state"))
                     # A checkpoint is written immediately after its last event,
@@ -146,6 +476,18 @@ class Session:
             meta.get("session_id") or path.stem,
             messages,
             stats_state,
+            last_system_prompt=last_system_prompt,
+            last_system_tools=last_system_tools,
+            last_context_text=last_context_text,
+            last_context_update=last_context_update,
+            agent=agent if agent is not None else _legacy_agent(meta),
+            pinned_target=pinned_target,
+            native_session_id=native_session_id,
+            seen_native_uuids=seen_native_uuids,
+            name=name,
+            pinned=pinned,
+            sub_agent_params=sub_agent_params,
+            scope=scope,
         )
 
     @staticmethod
@@ -186,6 +528,172 @@ class Session:
 
     def note(self, text: str) -> None:
         self._write({"type": "note", "ts": time.time(), "text": text})
+
+    def set_native_session(
+        self,
+        native_session_id: str | None,
+        seen_native_uuids: frozenset[str] | None = None,
+    ) -> None:
+        """记录 worker 的原生线程 id 与已消费行（append-only meta_update）。
+
+        ``seen_native_uuids=None`` 表示本次不改 uuid 集合；只有内容真的
+        变化才落盘，避免每个回合追加一条大记录。
+        """
+        native_session_id = _clean_native_id(native_session_id)
+        seen = (
+            self.seen_native_uuids
+            if seen_native_uuids is None
+            else frozenset(
+                uuid for uuid in seen_native_uuids
+                if isinstance(uuid, str) and uuid
+            )
+        )
+        if native_session_id == self.native_session_id and seen == self.seen_native_uuids:
+            return
+        self.native_session_id = native_session_id
+        self.seen_native_uuids = seen
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "native_session_id": native_session_id,
+            "seen_native_uuids": sorted(seen),
+        })
+
+    def set_pinned_target(self, target: str | None) -> None:
+        """把会话 pin 到某个 worker slug（None = 回到管理者）并落盘。
+
+        JSONL 只追加：写一条 ``meta_update`` 记录，加载时按出现顺序覆盖。
+        显式 ``null`` 是取消 pin 的持久化形式；旧会话没有这个字段时读为
+        None，不需要迁移。直连回合的 ``agent`` 归属不变——pin 只是路由，
+        不改变会话历史属于谁（D-047）。
+        """
+        target = _clean_pinned_target(target)
+        if target == self.pinned_target:
+            return
+        self.pinned_target = target
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "pinned_target": target,
+        })
+
+    def set_name(self, name: str | None) -> None:
+        """侧栏显示名（None / 空串 = 回到首条用户消息派生的自动标题）。"""
+        name = _clean_name(name)
+        if name == self.name:
+            return
+        self.name = name
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "name": name,
+        })
+
+    def set_scope(self, scope: dict[str, Any] | None) -> dict[str, Any] | None:
+        """设置 Quick Tasks 的跨项目只读范围（追加式 meta_update）。"""
+        cleaned = _clean_scope(scope)
+        if cleaned == self.scope:
+            return self.scope
+        self.scope = cleaned
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "scope": cleaned,
+        })
+        return cleaned
+
+    def set_pinned(self, pinned: bool) -> None:
+        """侧栏置顶；只影响列表排序，不参与路由。"""
+        pinned = bool(pinned)
+        if pinned == self.pinned:
+            return
+        self.pinned = pinned
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "pinned": pinned,
+        })
+
+    def set_sub_agent_params(
+        self, slug: str, *, model: Any = ..., effort: Any = ...
+    ) -> dict[str, str]:
+        """设置 / 清空本会话对一个 worker 的模型 / thinking 覆盖。
+
+        ``model`` / ``effort`` 用省略号哨兵表示「不动」；``None`` 或空串
+        表示回到项目的选择。返回该 slug 保存后的覆盖（可能为空）。
+        """
+        current = dict(self.sub_agent_params.get(slug) or {})
+        changed = False
+        for key, value in (("model", model), ("effort", effort)):
+            if value is ...:
+                continue
+            text = value.strip() if isinstance(value, str) else None
+            if text:
+                if current.get(key) != text:
+                    current[key] = text
+                    changed = True
+            elif key in current:
+                current.pop(key)
+                changed = True
+        if changed:
+            updated = dict(self.sub_agent_params)
+            if current:
+                updated[slug] = current
+            else:
+                updated.pop(slug, None)
+            self.sub_agent_params = _clean_params(updated)
+            self._write({
+                "type": "meta_update",
+                "ts": time.time(),
+                "sub_agent_params": self.sub_agent_params,
+            })
+        return dict(self.sub_agent_params.get(slug) or {})
+
+    def note_system_prompt(self, text: str, tools: list[str] | None = None) -> bool:
+        """追加一条系统提示词 + 工具目录快照；与最后一条相同则跳过。
+
+        轨迹用它显示「系统 / 初始系统提示词」和提示词/工具变更。记录不参与
+        消息回放，也不改变请求内容——请求里的 system 仍由 ``AgentLoop``
+        自己持有。
+        """
+        if not text:
+            return False
+        normalized_tools = [tool for tool in tools if isinstance(tool, str)] if tools else []
+        if (
+            text == self.last_system_prompt
+            and normalized_tools == (self.last_system_tools or [])
+        ):
+            return False
+        self._write({
+            "type": "system_prompt",
+            "ts": time.time(),
+            "text": text,
+            "tools": normalized_tools,
+        })
+        self.last_system_prompt = text
+        self.last_system_tools = normalized_tools
+        return True
+
+    def note_context(self, text: str, *, update: bool = False) -> bool:
+        """追加一条动态上下文快照（初始或尾部补丁）；连续相同则跳过。
+
+        和 ``_context_updates`` 不同：那些只存在于内存、只进请求；这条写入
+        JSONL，供轨迹回看上下文在什么时候变过。
+        """
+        if not text:
+            return False
+        update = bool(update)
+        if text == self.last_context_text and update == self.last_context_update:
+            return False
+        self._write({
+            "type": "context",
+            "ts": time.time(),
+            "text": text,
+            "update": update,
+        })
+        self.last_context_text = text
+        self.last_context_update = update
+        return True
 
     def compact(
         self,

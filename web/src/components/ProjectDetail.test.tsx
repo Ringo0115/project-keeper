@@ -5,7 +5,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ProjectDetail from './ProjectDetail';
-import type { Project, SessionListEntry, Trigger } from '../types';
+import type { Project, SessionListEntry } from '../types';
 import { useContext } from 'react';
 import { OpenPathContext } from './filePreviewContext';
 import type { Route } from '../route';
@@ -48,19 +48,6 @@ vi.mock('../hooks/useQueue', () => ({
     resumeQueue: vi.fn(),
   }),
 }));
-// The Automations pane mounts useTriggers (→ useWebSocket). These tests only
-// care about which pane renders, so stub it empty.
-vi.mock('../hooks/useTriggers', () => ({
-  useTriggers: () => ({
-    triggers: [],
-    loading: false,
-    fetchTriggers: vi.fn(async () => []),
-    createTrigger: vi.fn(),
-    updateTrigger: vi.fn(),
-    toggleTrigger: vi.fn(),
-    deleteTrigger: vi.fn(),
-  }),
-}));
 // BudgetCorner (in the header) calls useCost → useWebSocket. Mock it to a
 // no-spend response so the corner renders nothing and the header label tests
 // stay focused on the model label.
@@ -98,7 +85,6 @@ const mockProject: Project = {
   api_key: '',
   base_url: null,
   autonomy: 'hands_off',
-  instructions: '',
 };
 
 const baseRoute: Extract<Route, { name: 'project' }> = {
@@ -106,22 +92,6 @@ const baseRoute: Extract<Route, { name: 'project' }> = {
   projectId: 'proj-42',
   sessionId: 'sess-xyz',
 };
-
-function makeTrigger(over: Partial<Trigger> = {}): Trigger {
-  return {
-    id: 'trg-1',
-    name: 'Daily build',
-    enabled: true,
-    type: 'schedule',
-    schedule: { cron: '0 9 * * *', human: 'Every day at 09:00', timezone: 'UTC' },
-    task: 'Build',
-    autonomy: null,
-    last_triggered: null,
-    trigger_count: 0,
-    created_at: '2026-01-01T00:00:00Z',
-    ...over,
-  } as Trigger;
-}
 
 afterEach(() => {
   queueMock.snapshot = null;
@@ -400,17 +370,7 @@ describe('ProjectDetail — Tasks page', () => {
     expect(screen.getByRole('navigation', { name: 'Location' }).textContent).toBe('Alpha Project/Tasks');
   });
 
-  it('shows the Queue│Automations switch only on the Tasks page', () => {
-    const { unmount } = renderProjectDetail();
-    expect(screen.queryByTestId('queue-pane-automations')).toBeNull();
-    unmount();
-
-    renderProjectDetail({ page: 'tasks' });
-    expect(screen.getByTestId('queue-pane-queue')).toBeInTheDocument();
-    expect(screen.getByTestId('queue-pane-automations')).toBeInTheDocument();
-  });
-
-  it('defaults to the queue pane and renders the queue content there', () => {
+  it('renders the queue content as the page body (no pane switch)', () => {
     render(
       <ProjectDetail
         project={mockProject}
@@ -421,73 +381,23 @@ describe('ProjectDetail — Tasks page', () => {
       />,
     );
     expect(screen.getByTestId('queue-children')).toBeInTheDocument();
-    expect(screen.getByTestId('queue-pane-queue')).toHaveAttribute('aria-selected', 'true');
-    expect(screen.queryByTestId('automations-pane')).toBeNull();
-  });
-
-  it('renders the automations pane (not the queue content) when queuePane=automations', () => {
-    render(
-      <ProjectDetail
-        project={mockProject}
-        agentStatus="idle"
-        route={{ ...baseRoute, page: 'tasks', queuePane: 'automations' }}
-        setRoute={vi.fn()}
-        pageContent={{ tasks: <div data-testid="queue-children" /> }}
-      />,
-    );
-    expect(screen.getByTestId('automations-pane')).toBeInTheDocument();
-    expect(screen.queryByTestId('queue-children')).toBeNull();
-  });
-
-  it('clicking the Automations pane sets route.queuePane', () => {
-    const setRoute = vi.fn();
-    renderProjectDetail({ page: 'tasks' }, setRoute);
-    fireEvent.click(screen.getByTestId('queue-pane-automations'));
-    expect(setRoute).toHaveBeenCalledWith(
-      expect.objectContaining({ page: 'tasks', queuePane: 'automations' }),
-    );
-  });
-
-  it('"New automation" goes back to chat with /automate picked and the schedule example as the draft', () => {
-    const setRoute = vi.fn();
-    renderProjectDetail({ page: 'tasks', queuePane: 'automations' }, setRoute);
-    fireEvent.click(screen.getByTestId('automations-new'));
-    expect(setRoute).toHaveBeenCalledWith(
-      expect.objectContaining({
-        page: undefined,
-        draftSkill: 'automate',
-        draft: 'Every weekday at 9am, summarize new GitHub issues',
-      }),
-    );
-  });
-
-  it('the empty state\'s examples go back to chat with /automate picked', () => {
-    const setRoute = vi.fn();
-    renderProjectDetail({ page: 'tasks', queuePane: 'automations' }, setRoute);
-    fireEvent.click(screen.getByText('When a new spreadsheet lands in this folder, write up a data analysis report'));
-    expect(setRoute).toHaveBeenCalledWith(
-      expect.objectContaining({
-        page: undefined,
-        draftSkill: 'automate',
-        draft: 'When a new spreadsheet lands in this folder, write up a data analysis report',
-      }),
-    );
+    expect(screen.queryByTestId('queue-pane-queue')).toBeNull();
+    expect(screen.queryByTestId('queue-pane-automations')).toBeNull();
   });
 });
 
 // Spec 137 gap 4 + decision 6: the status line under the title is the only
-// way into Tasks, so it renders always — with queued work and no
-// automations too, and as a teaching line when there is nothing at all.
+// way into Tasks, so it renders always — with queued work, and as a teaching
+// line when there is nothing at all.
 describe('ProjectDetail — the status line', () => {
-  it('renders with something queued and zero automations, and opens the Queue pane', () => {
+  it('renders with something queued and opens the Tasks page', () => {
     queueMock.snapshot = { items: [{ state: 'queued' }] };
     const setRoute = vi.fn();
     renderProjectDetail({}, setRoute);
     const line = screen.getByTestId('trigger-summary');
     expect(line.textContent).toContain('1 queued');
-    expect(line.textContent).not.toContain('automation');
     fireEvent.click(line);
-    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'queue' }));
+    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks' }));
   });
 
   it('counts running and queued items separately', () => {
@@ -498,77 +408,16 @@ describe('ProjectDetail — the status line', () => {
     expect(line.textContent).toContain('2 queued');
   });
 
-  it('with automations only, shows the count and the off-count and opens the Automations pane', () => {
-    const setRoute = vi.fn();
-    render(
-      <ProjectDetail
-        project={mockProject}
-        agentStatus="idle"
-        route={baseRoute}
-        setRoute={setRoute}
-        triggers={[makeTrigger(), makeTrigger({ id: 'trg-2', enabled: false })]}
-      />,
-    );
-    const line = screen.getByTestId('trigger-summary');
-    expect(line.textContent).toContain('2 automations');
-    expect(line.textContent).toContain('1 off');
-    // No management controls on the line — one home for that.
-    expect(screen.queryByRole('switch')).toBeNull();
-    fireEvent.click(line);
-    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
-  });
-
-  it('with nothing scheduled or queued, still renders: the teaching line, opening Automations', () => {
+  it('with nothing queued, still renders the teaching line, opening the Tasks page', () => {
     const setRoute = vi.fn();
     renderProjectDetail({}, setRoute);
     const line = screen.getByTestId('trigger-summary');
-    // The column: two deliberate lines — a title, then the /automate hint —
-    // neither of which wraps.
-    expect(screen.getByTestId('status-line-teach-title').textContent).toBe('Nothing scheduled');
-    expect(screen.getByTestId('status-line-teach-hint').textContent).toBe('Type /automate to add one');
-    expect(screen.getByTestId('status-line-teach-hint').querySelector('kbd')?.textContent).toBe('/automate');
-    // <kbd> defaults to monospace; the column has none.
-    expect(screen.getByTestId('status-line-teach-hint').querySelector('kbd')?.className).toContain('font-sans');
+    expect(screen.getByTestId('status-line-teach').textContent).toBe('Nothing queued');
     expect(line.className).toContain('whitespace-nowrap');
-    expect(screen.getByTestId('status-line-teach').innerHTML).not.toMatch(/truncate/);
-    expect(line).toHaveAttribute('title', 'Nothing scheduled · Type /automate to add one');
+    expect(line).toHaveAttribute('title', 'Nothing queued');
     expect(line).toHaveAttribute('data-tour', 'status-line');
     fireEvent.click(line);
-    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
-  });
-
-  // Keyless (2026-11-09): `/automate` is not offered without a key, so the
-  // empty state keeps its title and drops the hint.
-  it('keyless: nothing scheduled shows the title only, no /automate hint, still opening Automations', () => {
-    const setRoute = vi.fn();
-    render(
-      <ProjectDetail
-        project={{ ...mockProject, manager_ready: false } as Project}
-        agentStatus="idle"
-        route={baseRoute}
-        setRoute={setRoute}
-      />,
-    );
-    const line = screen.getByTestId('trigger-summary');
-    expect(screen.getByTestId('status-line-teach-title').textContent).toBe('Nothing scheduled');
-    expect(screen.queryByTestId('status-line-teach-hint')).toBeNull();
-    expect(line.textContent).not.toContain('/automate');
-    expect(line).toHaveAttribute('title', 'Nothing scheduled');
-    fireEvent.click(line);
-    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks', queuePane: 'automations' }));
-  });
-
-  it('keyless phone band: the title only, no /automate', () => {
-    setViewportWidth(390);
-    render(
-      <ProjectDetail
-        project={{ ...mockProject, manager_ready: false } as Project}
-        agentStatus="idle"
-        route={baseRoute}
-        setRoute={vi.fn()}
-      />,
-    );
-    expect(screen.getByTestId('status-line-teach').textContent).toBe('Nothing scheduled');
+    expect(setRoute).toHaveBeenCalledWith(expect.objectContaining({ page: 'tasks' }));
   });
 
   it('stays in the column on a page, and shows as the chosen row while Tasks is open', () => {
@@ -584,22 +433,20 @@ describe('ProjectDetail — the status line', () => {
     expect(screen.getByTestId('trigger-summary')).not.toHaveAttribute('aria-current');
   });
 
-  it('phone keeps the full teaching sentence in its full-width band', () => {
+  it('phone keeps the teaching title in its full-width band', () => {
     setViewportWidth(390);
     renderProjectDetail();
-    expect(screen.getByTestId('status-line-teach').textContent).toBe(
-      'Nothing scheduled · type /automate in the composer to add one',
-    );
+    expect(screen.getByTestId('status-line-teach').textContent).toBe('Nothing queued');
   });
 
   it('in the column it is ONE line, truncating with the facts as the tooltip, on a white surface at rest', () => {
+    queueMock.snapshot = { items: [{ state: 'running' }, { state: 'queued' }] };
     render(
       <ProjectDetail
         project={mockProject}
         agentStatus="idle"
         route={baseRoute}
         setRoute={vi.fn()}
-        triggers={[makeTrigger(), makeTrigger({ id: 'trg-2', enabled: false })]}
       />,
     );
     const line = screen.getByTestId('trigger-summary');
@@ -610,7 +457,7 @@ describe('ProjectDetail — the status line', () => {
     expect(line.className).toMatch(/(^|\s)chrome-chip(\s|$)/);
     expect(line.className).not.toContain('hover:bg-card-hover');
     expect(line.className).not.toMatch(/border/);
-    expect(line).toHaveAttribute('title', '2 automations 1 off');
+    expect(line).toHaveAttribute('title', '1 running · 1 queued');
   });
 
   it('selected on Tasks: keeps the surface and adds the accent ring (no hover tint)', () => {

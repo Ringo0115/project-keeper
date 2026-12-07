@@ -28,11 +28,11 @@ def _mkproject(tmp_path: Path, name: str) -> Path:
     return root
 
 
-def test_set_instructions_strips_and_persists(tmp_path: Path, home: Path) -> None:
+def test_set_routing_rules_strips_and_persists(tmp_path: Path, home: Path) -> None:
     register_project(_mkproject(tmp_path, "alpha"))
-    updated = set_project("alpha", instructions="  先读 docs/  ")
-    assert updated.instructions == "先读 docs/"
-    assert load_registry().projects["alpha"].instructions == "先读 docs/"
+    updated = set_project("alpha", sub_agent_deployment_instructions="  先读 docs/  ")
+    assert updated.sub_agent_deployment_instructions == "先读 docs/"
+    assert load_registry().projects["alpha"].sub_agent_deployment_instructions == "先读 docs/"
 
 
 def test_set_without_fields_is_a_noop(tmp_path: Path, home: Path) -> None:
@@ -40,12 +40,12 @@ def test_set_without_fields_is_a_noop(tmp_path: Path, home: Path) -> None:
         _mkproject(tmp_path, "alpha"),
         workers=("built-in", "codex"),
         default_worker="codex",
-        instructions="原始指令",
+        sub_agent_deployment_instructions="原始指令",
     )
     updated = set_project("alpha")
     assert updated.workers == ("built-in", "codex")
     assert updated.default_worker == "codex"
-    assert updated.instructions == "原始指令"
+    assert updated.sub_agent_deployment_instructions == "原始指令"
 
 
 def test_set_workers_and_default(tmp_path: Path, home: Path) -> None:
@@ -84,7 +84,7 @@ def test_set_rejects_empty_worker(tmp_path: Path, home: Path) -> None:
 
 def test_set_unknown_project(tmp_path: Path, home: Path) -> None:
     with pytest.raises(RegistryError, match="未注册"):
-        set_project("nope", instructions="x")
+        set_project("nope", sub_agent_deployment_instructions="x")
 
 
 def test_cli_project_set_shows_new_values(tmp_path: Path, home: Path, capsys) -> None:
@@ -94,7 +94,7 @@ def test_cli_project_set_shows_new_values(tmp_path: Path, home: Path, capsys) ->
 
     assert main([
         "project", "set", "demo",
-        "--instructions", "  先跑 pytest  ",
+        "--routing-rules", "  先跑 pytest  ",
         "--worker", "built-in",
         "--worker", "claude-code",
         "--default-worker", "claude-code",
@@ -105,7 +105,7 @@ def test_cli_project_set_shows_new_values(tmp_path: Path, home: Path, capsys) ->
     shown = capsys.readouterr().out
     assert "workers: built-in, claude-code" in shown
     assert "default_worker: claude-code" in shown
-    assert "instructions: 先跑 pytest" in shown
+    assert "routing rules: 先跑 pytest" in shown
 
 
 def test_cli_project_set_invalid_value(tmp_path: Path, home: Path, capsys) -> None:

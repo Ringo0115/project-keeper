@@ -81,7 +81,7 @@ function storageKey(projectId: string, sessionId: string | undefined) {
 function readSavedView(projectId: string, sessionId: string | undefined): PanelView {
   try {
     const saved = localStorage.getItem(storageKey(projectId, sessionId));
-    return saved === 'browser' || saved === 'files' ? saved : DEFAULT_STATE.view;
+    return saved === 'files' ? saved : DEFAULT_STATE.view;
   } catch {
     // localStorage may be unavailable in private / locked-down webviews.
     return DEFAULT_STATE.view;

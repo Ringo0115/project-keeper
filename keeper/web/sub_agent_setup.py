@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import json
 import os
 import re
 import shutil
@@ -25,10 +26,12 @@ from keeper.locate_answer import LocateAnswerError, parse_locate_answer
 from keeper.projects import keeper_home
 from keeper.sub_agent_config import SubAgentConfigStore
 from keeper.subprocess_flags import hidden_window_kwargs
+from keeper.web import agent_quota
 from keeper.workers import DEFAULT_WORKER_SPECS
 
 CACHE_TTL_SECONDS = 60.0
 PROBE_TIMEOUT_SECONDS = 15.0
+LOGIN_TIMEOUT_SECONDS = 10.0
 
 # slug -> (可执行文件名, 安装命令)。内置 loop 不在此表里。
 _CLI_INFO: dict[str, tuple[str, str]] = {
@@ -219,12 +222,202 @@ def detect_all(*, refresh: bool = False) -> dict[str, Detection]:
     return cached
 
 
+def available_agents_payload() -> list[dict]:
+    """``GET /api/v2/agents/available`` 的真数据，照 Orbital 的载荷形状。
+
+    与设置页的 ``sub_agents_payload`` 共用 ``detect_all`` 的 60 秒缓存；
+    这里只给队列/聊天选人控件需要的字段，不带安装命令和参数 schema。
+    内置 loop 不出现：选人菜单的 keeper 行代表管理者。
+
+    登录状态是真实探测（Batch 5）：
+
+    - claude-code：``claude auth status --json`` 的 ``loggedIn``；
+    - codex：``codex login status`` 的退出码。
+
+    探测超时 / 无法判断时 ``credential_state`` 为 ``"unknown"``，仍按
+    「可运行」处理（``ready`` 不因未知而 false），与 Orbital 一致：只有
+    明确的「未登录」才把 ready 压下去并给出 ``not_ready`` 原因。额度来自
+    ``keeper/web/agent_quota.py`` 的进程内快照；拿不到就不带 ``quota``。
+    """
+    detections = detect_all(refresh=False)
+    login_states = _login_states(detections)
+    quotas = agent_quota.snapshots()
+    payload: list[dict] = []
+    for spec in DEFAULT_WORKER_SPECS:
+        if spec.kind == "built-in":
+            continue
+        detection = detections[spec.slug]
+        login = login_states.get(spec.slug) or {
+            "configured": None, "state": "unknown", "detail": None}
+        missing_login = login["configured"] is False
+        ready = bool(detection.installed and not missing_login)
+        if not detection.installed:
+            not_ready = {"reason": "not_installed", "detail": None}
+        elif missing_login:
+            not_ready = {"reason": "signed_out", "detail": login.get("detail")}
+        else:
+            not_ready = None
+        entry = {
+            "slug": spec.slug,
+            "name": spec.name,
+            "installed": detection.installed,
+            "binary_path": detection.binary_path,
+            "version": detection.version,
+            "ready": ready,
+            "not_ready": not_ready,
+            "dependencies_met": True,
+            "missing_dependencies": [],
+            "credentials_configured": (
+                not missing_login if detection.installed else False),
+            "missing_credentials": (
+                [_LOGIN_KEYS[spec.slug]] if missing_login else []),
+            # None = 未安装，不适用；unknown = 探测没给出答案，但可运行。
+            "credential_state": (
+                login["state"] if detection.installed else None),
+            "update_needed": False,
+            "min_version": None,
+        }
+        if spec.slug in quotas:
+            entry["quota"] = quotas[spec.slug]
+        payload.append(entry)
+    return payload
+
+
+_LOGIN_KEYS = {
+    "claude-code": "claude_auth",
+    "codex": "codex_auth",
+    "pi": "pi_auth",
+}
+
+_login_cache: dict[str, tuple[float, dict]] = {}
+_login_lock = threading.Lock()
+
+
+def _run_login_probe(
+    slug: str, binary: str, path_prepend: list[str]
+) -> dict:
+    """跑一次登录状态探测；任何失败都收敛成 ``unknown``，不抛异常。"""
+    if slug == "claude-code":
+        argv = [binary, "auth", "status", "--json"]
+    elif slug == "codex":
+        argv = [binary, "login", "status"]
+    else:
+        return {"configured": None, "state": "unknown", "detail": None}
+    try:
+        result = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=LOGIN_TIMEOUT_SECONDS,
+            env=_probe_env(path_prepend),
+            shell=False,
+            **hidden_window_kwargs(),
+        )
+    except subprocess.TimeoutExpired:
+        return {"configured": None, "state": "unknown", "detail": "timeout"}
+    except OSError as exc:
+        return {"configured": None, "state": "unknown", "detail": str(exc)}
+
+    stdout = (result.stdout or "").strip()
+    stderr = (result.stderr or "").strip()
+    if slug == "codex":
+        # `codex login status` 是纯文本：退出码 0 = 已登录。
+        if result.returncode == 0:
+            return {"configured": True, "state": "configured", "detail": None}
+        return {
+            "configured": False,
+            "state": "missing",
+            "detail": (stdout or stderr or f"exit {result.returncode}")[:300],
+        }
+
+    if result.returncode != 0:
+        # 可能是未登录，也可能是 CLI 太旧没有 auth 子命令；两者都按
+        # Orbital 的退出码语义读作未登录，并把原话留在 detail 里。
+        return {
+            "configured": False,
+            "state": "missing",
+            "detail": (stdout or stderr or f"exit {result.returncode}")[:300],
+        }
+    try:
+        data = json.loads(stdout)
+    except ValueError:
+        # 有的 CLI 版本多行输出，但最后一行仍是完整 JSON。
+        try:
+            data = json.loads(stdout.splitlines()[-1] if stdout else "")
+        except (ValueError, IndexError):
+            return {"configured": None, "state": "unknown",
+                    "detail": stdout[:300]}
+    if not isinstance(data, dict) or "loggedIn" not in data:
+        return {"configured": None, "state": "unknown", "detail": stdout[:300]}
+    logged_in = bool(data.get("loggedIn"))
+    return {
+        "configured": logged_in,
+        "state": "configured" if logged_in else "missing",
+        "detail": None if logged_in else (stdout or None),
+    }
+
+
+def _login_states(
+    detections: dict[str, Detection], *, refresh: bool = False
+) -> dict[str, dict]:
+    """并行探测已安装 CLI 的登录状态（60 秒缓存，与安装检测同寿命）。"""
+    now = time.monotonic()
+    with _login_lock:
+        cached = {
+            slug: state for slug, (stamp, state) in _login_cache.items()
+            if not refresh and now - stamp < CACHE_TTL_SECONDS
+        }
+    pending = [
+        slug for slug in CLI_SLUGS
+        if slug not in cached
+        and detections.get(slug) is not None
+        and detections[slug].installed
+    ]
+    # 未安装的不探测：没有可执行文件，探测只会得到一条无意义的失败。
+    with _login_lock:
+        for slug in CLI_SLUGS:
+            if slug not in pending and slug not in cached:
+                _login_cache.pop(slug, None)
+    if pending:
+        def probe(slug: str) -> tuple[str, dict]:
+            detection = detections[slug]
+            binary = detection.binary_path or _CLI_INFO[slug][0]
+            if not Path(binary).is_file() and shutil.which(binary) is None:
+                # Detection said installed but the path is gone: no probe.
+                return slug, {
+                    "configured": None, "state": "unknown",
+                    "detail": "binary not found"}
+            store = _store()
+            override = store.get_override(slug)
+            path_prepend = list(override["path_prepend"]) if override else []
+            state = _run_login_probe(slug, binary, path_prepend)
+            return slug, state
+
+        with concurrent.futures.ThreadPoolExecutor(
+            max_workers=len(pending)
+        ) as pool:
+            results = dict(pool.map(probe, pending))
+        stamp = time.monotonic()
+        with _login_lock:
+            for slug, state in results.items():
+                _login_cache[slug] = (stamp, state)
+        cached.update(results)
+    return cached
+
+
 def invalidate(slug: str | None = None) -> None:
     with _cache_lock:
         if slug is None:
             _cache.clear()
         else:
             _cache.pop(slug, None)
+    with _login_lock:
+        if slug is None:
+            _login_cache.clear()
+        else:
+            _login_cache.pop(slug, None)
 
 
 _PROMPT = """keeper（一个桌面应用）在这台机器上找不到 {name}。请报告你的安装位置，方便 keeper 启动你。
@@ -294,6 +487,7 @@ def save_locate_answer(slug: str, answer: str) -> dict:
 __all__ = [
     "CLI_SLUGS",
     "Detection",
+    "available_agents_payload",
     "detect_all",
     "detect_one",
     "detected_binary",

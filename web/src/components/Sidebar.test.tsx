@@ -31,7 +31,6 @@ const mockProject: Project = {
   api_key: '',
   base_url: null,
   autonomy: 'hands_off',
-  instructions: '',
 };
 
 const defaultProps = {

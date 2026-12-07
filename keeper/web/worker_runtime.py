@@ -1,0 +1,593 @@
+"""Session-scoped worker runtime: one external agent session over a transport.
+
+D-046: every chat session has its own runtime. A session whose metadata says
+``agent="manager"`` is driven by ``SessionRuntime``'s ``AgentLoop``; a session
+whose ``agent`` is a worker slug (``claude-code`` / ``codex``) is driven by
+this class over the transport from Batch 1/3.
+
+The transport is long-lived across turns. ``send`` starts one turn and streams
+the transport's events to the SPA; the keeper session JSONL keeps the user and
+assistant text (one assistant row per turn), while the native thread id and
+the already-seen native uuids are persisted in the session meta for resume.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+from keeper.session import Session
+from keeper.transports.base import AgentTransport, TransportEvent
+from keeper.web import agent_quota
+from keeper.web.bridge import EventBridge
+
+logger = logging.getLogger(__name__)
+
+# 直连回合的 initiator（D-047 / Orbital spec 074/091）：管理者不参与该回合。
+USER_PINNED = "user_pinned"
+
+
+class TransportApprover:
+    """Route-facing shim: ``resolve`` forwards to the worker's transport.
+
+    The manager's ``WebApprover`` parks a Future; a worker's transport owns
+    its own pending requests, so this object only forwards the id and tracks
+    the card currently shown (``current``) for ``/pending-approval``.
+    """
+
+    def __init__(self, runtime: "WorkerSessionRuntime") -> None:
+        self.runtime = runtime
+        self.current: dict | None = None
+
+    def resolve(self, permission_id: str | None, approved: bool) -> bool:
+        return self.runtime.resolve_permission(permission_id or "", approved)
+
+
+class WorkerSessionRuntime:
+    """One worker session, backed by an ``AgentTransport``."""
+
+    def __init__(
+        self,
+        project_id: str,
+        root: Path,
+        session: Session,
+        ws_manager,
+        *,
+        transport: AgentTransport | None = None,
+        transport_factory: Callable[[], tuple[AgentTransport, list[str]]] | None = None,
+        agent_slug: str | None = None,
+        memory_coordinator=None,
+        owns_session: bool = True,
+    ) -> None:
+        self.project_id = project_id
+        self.root = Path(root).resolve()
+        self.session = session
+        # 执行体 slug：worker 会话用会话的 agent；管理者会话被 pin 时用
+        # pinned_target（D-047：pin 只改路由，不改会话的 agent 归属）。
+        self.agent = (
+            agent_slug
+            or (session.pinned_target if session.agent == "manager" else None)
+            or session.agent
+        )
+        self.ws = ws_manager
+        self.bridge = EventBridge(project_id, session.session_id)
+        self.transport = transport
+        self._transport_factory = transport_factory or self._default_transport
+        self._memory = memory_coordinator
+        self._owns_session = bool(owns_session)
+        self.status = "idle"
+        self.last_terminal_event: str | None = None
+        self.task: asyncio.Task | None = None
+        self.approver = TransportApprover(self)
+        self._argv: list[str] = []
+        self._needs_start = True
+        self._closing = False
+        # Queued sends keep their wire metadata so GET /pending can rebuild
+        # the composer's queue block (Orbital spec 006/195). A plain list:
+        # the runtime drains it sequentially at turn boundaries and the HTTP
+        # routes read/remove entries by dispatch id.
+        self._queue: list[dict] = []
+        self._text_parts: list[str] = []
+        self._dispatch_id: str | None = None
+        self._error_text: str | None = None
+        self._turn_started = False
+        # Registry hooks (set by RuntimeRegistry).
+        self._on_session_changed = None
+
+    # ---------- session / lifecycle ----------
+
+    @property
+    def session_id(self) -> str:
+        return self.session.session_id
+
+    def close(self) -> None:
+        """Cancel the run, stop the transport, and close the session file."""
+        self._closing = True
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+        if self.transport is not None:
+            try:
+                asyncio.create_task(self.transport.stop())
+            except RuntimeError:
+                pass
+        if self._owns_session:
+            try:
+                self.session.close()
+            except Exception:
+                logger.exception("worker session close failed (session=%s)",
+                                 self.session.session_id)
+
+    async def aclose(self) -> None:
+        """Awaitable close for async callers (routes, tests)."""
+        self._closing = True
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+        if self.transport is not None:
+            try:
+                await self.transport.stop()
+            except Exception:
+                logger.warning("worker transport stop failed", exc_info=True)
+        if self._owns_session:
+            try:
+                self.session.close()
+            except Exception:
+                logger.exception("worker session close failed (session=%s)",
+                                 self.session.session_id)
+
+    def apply_permission_mode(self, mode: Any) -> None:
+        """Stored for the next transport start; a live transport keeps its
+        thread-level policy (the transport owns it)."""
+        self._permission_mode = mode
+
+    def rebuild_registry(self) -> None:
+        """No-op: workers run in their own process, not keeper's tool registry."""
+
+    def reload_model(self) -> None:
+        """Next turn re-reads the card/config through the transport factory."""
+
+    def mark_stale(self) -> None:
+        self._needs_start = True
+
+    def apply_pending_reload(self) -> None:
+        return None
+
+    # ---------- runs ----------
+
+    async def send(
+        self,
+        content: str,
+        nonce: str | None = None,
+        session_id: str | None = None,
+    ) -> dict:
+        if self._closing:
+            return {"status": "closed"}
+        if session_id and session_id != self.session.session_id:
+            return {"status": "not_found"}
+        running = self.task is not None and not self.task.done()
+        if running:
+            # D-049 / Orbital: only an approval-time interruption steers into
+            # the running turn (deny the pending tool, then send the text).
+            # An ordinary mid-turn send is held and goes out afterwards.
+            if self.status == "pending_approval" and self.transport is not None:
+                try:
+                    steered = await self.transport.steer(content)
+                except Exception:
+                    steered = False
+                if steered:
+                    self._persist_user(content)
+                    return {"status": "queued", "nonce": nonce}
+            entry = self._queue_entry(content, nonce)
+            self._queue.append(entry)
+            return {
+                "status": "queued",
+                "nonce": nonce,
+                "dispatch_id": entry["dispatch_id"],
+            }
+        self.task = asyncio.create_task(self._run(content, nonce))
+        return {"status": "started", "nonce": nonce}
+
+    def _queue_entry(self, content: str, nonce: str | None) -> dict:
+        return {
+            "content": content,
+            "nonce": nonce,
+            "dispatch_id": f"{self.session.session_id}:{uuid.uuid4().hex[:8]}",
+            "queued_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+    def pending_entries(self) -> list[dict]:
+        """Queued sends, in order (GET /pending's `kind: worker` rows)."""
+        entries: list[dict] = []
+        for position, entry in enumerate(list(self._queue)):
+            entries.append({
+                "kind": "worker",
+                "session_id": self.session.session_id,
+                "handle": self.agent,
+                "content": entry["content"],
+                "nonce": entry.get("nonce"),
+                "dispatch_id": entry["dispatch_id"],
+                "queued_at": entry["queued_at"],
+                "position": position,
+                "steers": self.status == "pending_approval",
+            })
+        return entries
+
+    def _drop_pending(self, *, dispatch_id: str | None, nonce: str | None) -> dict | None:
+        found: dict | None = None
+        kept: list[dict] = []
+        for entry in self._queue:
+            match = (
+                (dispatch_id is not None and entry["dispatch_id"] == dispatch_id)
+                or (dispatch_id is None and nonce is not None
+                    and entry.get("nonce") == nonce)
+            )
+            if match and found is None:
+                found = entry
+            else:
+                kept.append(entry)
+        self._queue[:] = kept
+        return found
+
+    async def send_now(self, *, dispatch_id: str | None,
+                       nonce: str | None = None) -> bool:
+        """Put a held send into the running turn (Orbital's "send now")."""
+        entry = self._drop_pending(dispatch_id=dispatch_id, nonce=nonce)
+        if entry is None:
+            return False
+        if self.transport is not None:
+            try:
+                steered = await self.transport.steer(entry["content"])
+            except Exception:
+                steered = False
+            if steered:
+                self._persist_user(entry["content"])
+                return True
+        # Not steerable: it stays queued, at the back.
+        self._queue.append(entry)
+        return False
+
+    def cancel_pending(self, *, dispatch_id: str | None,
+                       nonce: str | None = None) -> bool:
+        return self._drop_pending(
+            dispatch_id=dispatch_id, nonce=nonce) is not None
+
+    def cancel(self) -> None:
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+        self._queue.clear()
+        if self.transport is not None:
+            try:
+                asyncio.create_task(self.transport.interrupt())
+            except RuntimeError:
+                return
+        self._needs_start = True
+
+    async def compact_now(self) -> dict:
+        return {"status": "unsupported"}
+
+    def resolve_permission(self, permission_id: str, approved: bool) -> bool:
+        """Schedule the transport's answer; the permission sink broadcasts the
+        resolved card and clears ``approver.current``."""
+        if self.transport is None or not permission_id:
+            return False
+        try:
+            asyncio.create_task(
+                self.transport.respond_to_permission(permission_id, approved))
+        except RuntimeError:
+            return False
+        return True
+
+    # ---------- turn execution ----------
+
+    async def _run(self, content: str, nonce: str | None) -> None:
+        try:
+            await self._run_turn(content, nonce)
+            while not self._closing and self._queue:
+                nxt = self._queue.pop(0)
+                await self._run_turn(nxt["content"], nxt.get("nonce"))
+        finally:
+            self.status = "idle"
+            self._broadcast_status("idle")
+
+    async def _run_turn(self, content: str, nonce: str | None) -> None:
+        self.status = "running"
+        self.last_terminal_event = None
+        self._text_parts = []
+        self._error_text = None
+        self._turn_started = False
+        self._dispatch_id = f"{self.session.session_id}:{uuid.uuid4().hex[:8]}"
+        if self._memory is not None:
+            self._memory.note_dispatch(self.project_id, self.session.session_id)
+        self._broadcast_status("running")
+        self._persist_user(content)
+        self._persist_marker(f"[Sub-agent] {self.agent} started")
+        self._broadcast_sub_agent("sub_agent.dispatched",
+                                  preview=content[:100])
+        try:
+            await self._ensure_started()
+            self._turn_started = True
+            await self.transport.send(content)
+            async for event in self.transport.read_stream():
+                self._handle_event(event)
+                if event.event_type == "turn_complete":
+                    break
+        except asyncio.CancelledError:
+            self.last_terminal_event = "cancelled"
+            raise
+        except Exception as exc:
+            self.last_terminal_event = "error"
+            self._error_text = str(exc)
+            self._broadcast_status("error", str(exc))
+        finally:
+            text = "".join(self._text_parts).strip()
+            self._text_parts = []
+            if text:
+                self._persist_assistant(text)
+                self.ws.broadcast(
+                    self.project_id,
+                    self.bridge.sub_agent_message_payload(
+                        text,
+                        source=self.agent,
+                        dispatch_id=self._dispatch_id,
+                        initiator=USER_PINNED,
+                    ),
+                )
+            self._finish_turn(self.last_terminal_event or "error", text)
+            if self._memory is not None:
+                self._memory.note_terminal(
+                    self.project_id, self.root, self.session.session_id)
+            self._persist_native_session()
+            if self.status == "pending_approval":
+                self.status = "running"
+            self._dispatch_id = None
+            self._turn_started = False
+
+    def _persist_marker(self, text: str) -> None:
+        self.session.append({
+            "role": "system",
+            "source": "daemon",
+            "content": text,
+        })
+
+    def _persist_user(self, content: str) -> None:
+        self.session.append({
+            "role": "user",
+            "content": content,
+            "target": self.agent,
+        })
+
+    def _persist_assistant(self, text: str) -> None:
+        self.session.append({
+            "role": "assistant",
+            "content": text,
+            "source": "sub_agent",
+            "sub_agent_handle": self.agent,
+        })
+
+    def _broadcast_sub_agent(self, kind: str, **fields) -> None:
+        self.ws.broadcast(
+            self.project_id,
+            self.bridge.sub_agent_lifecycle_payload(
+                kind,
+                source=self.agent,
+                dispatch_id=self._dispatch_id,
+                initiator=USER_PINNED,
+                **fields,
+            ),
+        )
+
+    def _finish_turn(self, cause: str, text: str) -> None:
+        """Persist the durable lifecycle marker and broadcast the terminal.
+
+        The persisted rows use Orbital's ``[Sub-agent]`` prefixes so the
+        copied chat transform renders them after a reload too.
+        """
+        error = self._error_text or cause
+        if cause == "success":
+            self._persist_marker(
+                f"[Sub-agent] {self.agent} completed. "
+                f"Summary: {text or '(no output)'}")
+            self._broadcast_sub_agent(
+                "sub_agent.completed",
+                summary=text[:200] if text else None)
+        elif cause == "interrupted":
+            self._persist_marker(
+                f"[Sub-agent] {self.agent} was stopped before completing "
+                "its current task")
+            self._broadcast_sub_agent("sub_agent.turn_interrupted")
+        elif cause in ("stopped", "cancelled"):
+            self._persist_marker(f"[Sub-agent] {self.agent} stopped by user.")
+            self._broadcast_sub_agent("sub_agent.stopped", reason=cause)
+        elif self._turn_started:
+            self._persist_marker(
+                f"[Sub-agent] {self.agent} stopped with error: {error}")
+            self._broadcast_sub_agent("sub_agent.error", error=error)
+        else:
+            self._persist_marker(
+                f"[Sub-agent] {self.agent} could not start: {error}")
+            self._broadcast_sub_agent("sub_agent.failed", reason=error)
+
+    async def _ensure_started(self) -> None:
+        if not self._needs_start:
+            return
+        if self.transport is None:
+            self.transport, self._argv = self._transport_factory()
+        env = None
+        try:
+            from keeper.dispatch import _worker_env
+            env = _worker_env(self.agent)
+        except Exception:
+            env = None
+        await self.transport.start(
+            self._argv[0], list(self._argv[1:]), str(self.root), env)
+        self._needs_start = False
+        native = self.transport.session_id
+        if native:
+            self.session.set_native_session(native)
+
+    def _handle_event(self, event: TransportEvent) -> None:
+        kind = event.event_type
+        if kind == "message":
+            self._text_parts.append(
+                event.data.get("text") or event.raw_text)
+        elif kind == "permission_request":
+            self.status = "pending_approval"
+            request_id = event.data.get("request_id") or ""
+            self.approver.current = {
+                "tool_call_id": request_id,
+                "tool_name": event.data.get("tool_name"),
+                "tool_args": event.data.get("tool_input") or {},
+                "what": event.data.get("tool_name") or "tool",
+                "recent_activity": [],
+                "source": self.agent,
+            }
+            self._broadcast_status("pending_approval")
+        elif kind == "error":
+            self.last_terminal_event = "error"
+            self._error_text = event.data.get("error") or event.raw_text
+        elif kind == "turn_complete":
+            self.last_terminal_event = event.data.get("cause") or "done"
+            self.approver.current = None
+        payloads = self.bridge.translate_worker_event(
+            event, source=self.agent)
+        for payload in payloads:
+            self.ws.broadcast(self.project_id, payload)
+
+    def _record_rate_limit(self, raw: Any) -> None:
+        """Feed a transport's rate-limit reading into the shared snapshot."""
+        if self.agent == "codex":
+            agent_quota.record_codex(raw, push=True)
+        else:
+            agent_quota.record_claude(raw)
+        snapshot = agent_quota.snapshots().get(self.agent)
+        if snapshot is not None:
+            broadcast = getattr(self.ws, "broadcast_global", None)
+            if broadcast is not None:
+                broadcast({
+                    "type": "agent.quota_updated",
+                    "agent": self.agent,
+                    "snapshot": snapshot,
+                })
+
+    def _persist_native_session(self) -> None:
+        transport = self.transport
+        if transport is None:
+            return
+        seen = getattr(transport, "seen_native_uuids", None)
+        self.session.set_native_session(
+            transport.session_id or self.session.native_session_id,
+            seen if isinstance(seen, (set, frozenset)) else None,
+        )
+
+    # ---------- broadcasts / transport factory ----------
+
+    def _broadcast_status(self, status: str, reason: str | None = None) -> None:
+        self.ws.broadcast(self.project_id, {
+            "type": "agent.status",
+            "project_id": self.project_id,
+            "session_id": self.session.session_id,
+            "status": status,
+            "reason": reason,
+            "source": self.agent,
+        })
+        # Batch 5: the status bar's own channel (Orbital Piece 3 Part D).
+        running = status in ("running", "pending_approval")
+        self.ws.broadcast(self.project_id, {
+            "type": "sub_agent.status",
+            "project_id": self.project_id,
+            "session_id": self.session.session_id,
+            "handle": self.agent,
+            "display_name": self.agent,
+            "status": "running" if running else "idle",
+            "awaiting_approval": status == "pending_approval",
+            "background_commands": [],
+        })
+
+    def _on_thread_started(self, thread_id: str) -> None:
+        self.session.set_native_session(thread_id)
+
+    def _on_permission_resolved(
+        self, permission_id: str, approved: bool, reason: str
+    ) -> None:
+        if (self.approver.current is not None
+                and self.approver.current.get("tool_call_id") == permission_id):
+            self.approver.current = None
+        if self.status == "pending_approval":
+            self.status = "running"
+            self._broadcast_status("running")
+        self.ws.broadcast(
+            self.project_id,
+            self.bridge.approval_resolved_payload(
+                permission_id, approved, reason),
+        )
+
+    def _default_transport(self) -> tuple[AgentTransport, list[str]]:
+        """Build the transport for this session's agent slug.
+
+        Model / effort come from ``keeper/sub_agent_config.py``; the command
+        and env come from the same helpers the queue dispatch path uses.
+        """
+        from keeper.dispatch import _cli_argv, _config_store
+
+        slug = self.agent
+        if slug not in ("claude-code", "codex"):
+            raise RuntimeError(
+                f"worker session agent {slug!r} has no session transport; "
+                "supported: claude-code, codex")
+        argv = _cli_argv(slug, "")
+        store = _config_store()
+        settings = store.get(slug) if store is not None else {}
+        # spec 149 precedence: this conversation > the project's pick >
+        # Settings. Empty / null at a level falls through.
+        project_params: dict = {}
+        try:
+            from keeper.projects import load_registry
+            project = load_registry().projects.get(self.project_id)
+            if project is not None:
+                project_params = (project.sub_agent_params or {}).get(slug, {})
+        except Exception:
+            project_params = {}
+        session_params = self.session.sub_agent_params.get(slug, {})
+
+        def pick(key: str) -> str | None:
+            for source in (session_params, project_params, settings or {}):
+                value = source.get(key)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+            return None
+
+        model = pick("model")
+        effort = pick("effort")
+        if slug == "claude-code":
+            from keeper.transports.claude_sdk_transport import ClaudeSDKTransport
+            transport = ClaudeSDKTransport(
+                model=model,
+                effort=effort,
+                resume_session_id=self.session.native_session_id,
+                approval_mode="interactive",
+                permission_sink=self._on_permission_resolved,
+                thread_sink=self._on_thread_started,
+                rate_limit_sink=self._record_rate_limit,
+                seen_native_uuids=self.session.seen_native_uuids,
+            )
+            return transport, argv
+        if slug == "codex":
+            from keeper.transports.codex_app_server import CodexAppServerTransport
+            transport = CodexAppServerTransport(
+                model=model,
+                effort=effort,
+                resume_thread_id=self.session.native_session_id,
+                approval_mode="interactive",
+                permission_sink=self._on_permission_resolved,
+                thread_sink=self._on_thread_started,
+                rate_limit_sink=self._record_rate_limit,
+            )
+            return transport, argv
+        raise RuntimeError(f"unsupported worker agent: {slug}")
+
+
+__all__ = ["TransportApprover", "WorkerSessionRuntime"]

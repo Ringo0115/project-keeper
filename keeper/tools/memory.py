@@ -35,6 +35,11 @@ class UpdateMemoryTool(Tool):
         "不保留原缩进层级；主题分组用 section（不带 '## '）。"
         "INDEX.md 自动生成，不能手改。写入前会展示 diff 并请求用户确认。"
     )
+    snippet: ClassVar[str] = "提议更新项目记忆（decisions / lessons / project_state）"
+    guidelines: ClassVar[tuple[str, ...]] = (
+        "项目记忆已在会话上下文中，不要用 read_file 重复读它。",
+        "耐久决策、教训或状态变化时用 update_memory 提议写入；日常流水账不记。",
+    )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {

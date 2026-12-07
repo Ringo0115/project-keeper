@@ -6,7 +6,7 @@
 // GET /api/v2/agents/available, kept live by `agent.quota_updated`.
 //
 // A module-level store rather than props: the pin control is mounted three
-// levels under App (ChatView, QueueComposer, AutomationForm) and the data is
+// levels under App (ChatView, QueueComposer) and the data is
 // account-wide, not per project. App owns the fetch-at-mount and the WS
 // subscription; the pin menu re-fetches on open (one backend-cached REST
 // hit, which also starts the codex read-through refresh).
