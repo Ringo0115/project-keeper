@@ -5,8 +5,8 @@
 """Empty stubs for the project / session panel endpoints.
 
 The SPA calls these endpoints, but keeper does not implement the underlying
-features (cost ledgers, file version history, skills, cross-project scope,
-...).  Each read route answers with the smallest shape that satisfies its
+features (cost ledgers, file version history, cross-project scope, ...).
+Each read route answers with the smallest shape that satisfies its
 TypeScript interface; each action route answers ``501 not supported``.
 
 ``register_project_stubs(app)`` is the only public entry point.  Stubs never
@@ -159,28 +159,6 @@ def register_project_stubs(app: FastAPI) -> None:
     @app.put("/api/v2/projects/{project_id}/sub-agent-memory/{slug}")
     def _stub_write_sub_agent_memory(project_id: str, slug: str) -> JSONResponse:
         return _not_supported()
-
-    # ------------------------------------------------------------------
-    # projects: skills
-    # ------------------------------------------------------------------
-
-    @app.get("/api/v2/projects/{project_id}/skills")
-    def _stub_list_skills(project_id: str) -> list:
-        # SkillMeta[] @ web/src/components/SettingsView.tsx:49
-        return []
-
-    @app.post("/api/v2/projects/{project_id}/skills")
-    def _stub_create_skill(project_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.delete("/api/v2/projects/{project_id}/skills/{item_id}")
-    def _stub_delete_skill(project_id: str, item_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.get("/api/v2/projects/{project_id}/skill-catalog")
-    def _stub_skill_catalog(project_id: str) -> list:
-        # SkillCatalogEntry[] @ web/src/lib/skill-catalog.ts:13
-        return []
 
     # ------------------------------------------------------------------
     # projects: unsandboxed runs

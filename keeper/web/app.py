@@ -29,6 +29,8 @@ from keeper.projects import (
 )
 from keeper.session import SESSIONS_DIR, Session, read_session_meta, session_title
 from keeper.session_stats import empty_view
+from keeper.skill_catalog import SkillCatalog
+from keeper.skill_prefix import format_skill_prefix, inside_root, read_skill_body
 from keeper.tasks import TaskLockError, TaskStore, TaskStoreError
 from keeper.web import agent_quota
 from keeper.web.cards import register_card_routes
@@ -40,6 +42,7 @@ from keeper.web.live_models import augment_sub_agents
 from keeper.web.platform import register_platform_routes
 from keeper.web.pinned_memory import PinnedMemoryCoordinator
 from keeper.web.queue import queue_item, queue_snapshot
+from keeper.web.project_skills_routes import register_project_skills_routes
 from keeper.web.provider_routes import register_provider_routes
 from keeper.web.queue_runner import QueueRunnerRegistry
 from keeper.web.remote_access import register_remote_access
@@ -1169,9 +1172,31 @@ def create_app() -> FastAPI:
     async def inject_message(project_id: str, request: Request):
         body = await request.json()
         content = body.get("content") or ""
+        project = _project(project_id)
+        # Spec 132: a skill picked in the composer's `/` menu. Re-resolve its
+        # path against this project's catalog (a forged path is refused), then
+        # put the pointer block before the user's text. A skill outside the
+        # project root (shared global/home) cannot be read by workspace-scoped
+        # tools, so its body travels inline instead.
+        skill = body.get("skill")
+        if skill is not None:
+            entry = None
+            if isinstance(skill, dict) and isinstance(skill.get("path"), str):
+                entry = await asyncio.to_thread(
+                    lambda: SkillCatalog(project.root).resolve(skill["path"]))
+            if entry is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="Invalid skill: not in this project's skill catalog",
+                )
+            inline_body = None
+            if not inside_root(project.root, entry["path"]):
+                inline_body = await asyncio.to_thread(
+                    read_skill_body, entry["path"])
+            content = format_skill_prefix(
+                entry["name"], entry["path"], inline_body=inline_body) + content
         if not content:
             raise HTTPException(status_code=400, detail="content is required")
-        project = _project(project_id)
         target_present = "target" in body
         target = body.get("target")
         if target_present and target is not None:
@@ -1451,9 +1476,10 @@ def create_app() -> FastAPI:
     # deferred modules, but keeping the order explicit is cheap insurance.
     register_platform_routes(app)
     register_file_routes(app)
-    # Real Settings → Skills routes. Their empty/501 stubs were removed from
-    # web/stubs_misc.py; from-project alone still answers 501 there.
+    # Real Settings → Skills routes: global, then project-level (the project
+    # settings section, composer catalog and from-project copy).
     register_skills_routes(app)
+    register_project_skills_routes(app)
     # Real Settings → Connectors routes (custom MCP servers over HTTP).
     register_connector_routes(app, runtimes)
     # Phone access through Tailscale (status + one-click `tailscale serve`).

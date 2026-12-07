@@ -4,7 +4,7 @@
 
 """Empty-shape stubs for deferred keeper web UI endpoints.
 
-Covers the pricing / skills / onboarding / push / network / workbench / update /
+Covers the pricing / onboarding / push / network / workbench / update /
 blocked / files surfaces (inventory §7). Every read endpoint answers with the empty shape the SPA parses;
 every action endpoint answers 501 so the UI shows "not supported in keeper"
 rather than failing on the SPA catch-all's HTML.
@@ -32,13 +32,6 @@ def register_misc_stubs(app: FastAPI) -> None:
 
     @app.put("/api/v2/pricing/overrides")
     async def pricing_overrides():
-        return _not_supported()
-
-    # --- skills ----------------------------------------------------------
-    # The real global routes live in web/skills_routes.py. Only the
-    # project→global copy stays deferred (project Skills is a later batch).
-    @app.post("/api/v2/skills/from-project")
-    async def skills_from_project():
         return _not_supported()
 
     # --- onboarding / push ----------------------------------------------

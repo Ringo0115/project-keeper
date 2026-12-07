@@ -24,6 +24,7 @@ import zipfile
 import yaml
 
 from keeper.atomic_write import atomic_write_text
+from keeper.memory import LAYER1_DIR
 from keeper.projects import keeper_home
 
 # Frontmatter lines read before giving up on a closing ``---``, and the H1
@@ -108,6 +109,17 @@ def _parse_lines(lines: list[str]) -> dict:
 def global_skills_dir() -> str:
     """``keeper_home()/skills``: keeper's own skills, shared by every project."""
     return os.path.join(str(keeper_home()), "skills")
+
+
+def project_skills_dir(root) -> str:
+    """``<project root>/keeper/skills``: the project's own skills.
+
+    Same Layer-1 directory the four memory files use (``keeper/``), so a
+    project's skills travel with the project and never mix with another's.
+    The Settings → Skills section lists only this folder; the composer's
+    catalog also folds in workspace-native and shared skills.
+    """
+    return os.path.join(str(root), str(LAYER1_DIR), "skills")
 
 
 def skills_home() -> str:
@@ -353,3 +365,59 @@ def _install_zip(skills_dir, content, *, validate, sanitize, name_from_skill,
 
         replaced = place_skill_dir(skills_dir, dir_name, fill, overwrite=overwrite)
         return _row(skills_dir, name, description, dir_name, replaced)
+
+
+def skill_md_inside(dir_path: str, skill_md: str) -> bool:
+    """A ``SKILL.md`` that links out of its own folder is never read."""
+    parent = os.path.realpath(dir_path).rstrip(os.sep) + os.sep
+    return os.path.realpath(skill_md).startswith(parent)
+
+
+def install_skill_dir(src_dir: str, skills_dir: str, *, validate, sanitize,
+                      overwrite: bool = False, limits=None) -> dict:
+    """Copy an existing skill folder (a project's) into ``skills_dir``, in a
+    folder named ``sanitize(name)``. The whole folder travels (a skill may
+    reference sibling files), not just its SKILL.md."""
+    skill_md = os.path.join(src_dir, "SKILL.md")
+    if not os.path.isfile(skill_md) or not skill_md_inside(src_dir, skill_md):
+        raise SkillInstallError(404, "Skill not found")
+    with open(skill_md, "r", encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    name, description = validate(text)
+    files = total = 0
+    for root, _dirs, names in os.walk(src_dir, followlinks=True):
+        for entry in names:
+            files += 1
+            try:
+                total += os.path.getsize(os.path.join(root, entry))
+            except OSError:
+                pass
+        if _too_large(files, total, limits):
+            raise SkillInstallError(413, "Skill is too large")
+    dir_name = sanitize(name)
+    replaced = place_skill_dir(skills_dir, dir_name,
+                               lambda new_dir: shutil.copytree(src_dir, new_dir),
+                               overwrite=overwrite)
+    return _row(skills_dir, name, description, dir_name, replaced)
+
+
+def delete_skill_dir(skills_dir: str, dir_name: str) -> dict:
+    """Delete one skill folder from ``skills_dir``.
+
+    A symlinked skill is unlinked, never followed: deleting a dotfiles
+    checkout's link must not delete what it points at. Raises
+    ``SkillInstallError`` with the route's 400/404 status otherwise.
+    """
+    if not dir_name or dir_name.startswith(".") or "/" in dir_name or "\\" in dir_name:
+        raise SkillInstallError(400, "Invalid skill name")
+    path = os.path.join(skills_dir, dir_name)
+    root_real = os.path.realpath(skills_dir).rstrip(os.sep) + os.sep
+    if os.path.islink(path):
+        os.unlink(path)
+        return {"deleted": dir_name}
+    if not os.path.realpath(path).startswith(root_real):
+        raise SkillInstallError(400, "Invalid skill name")
+    if not os.path.isdir(path):
+        raise SkillInstallError(404, f"Skill not found: {dir_name}")
+    shutil.rmtree(path)
+    return {"deleted": dir_name}

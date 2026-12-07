@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from keeper.memory import render_memory
 from keeper.projects import Project, keeper_home, load_registry
-from keeper.skill_catalog import scan_shared
+from keeper.skill_catalog import project_skill_rows, scan_shared
 from keeper.text_io import read_text_lenient
 from keeper.workers import WorkerSpec, render_roster
 
@@ -147,18 +147,26 @@ class PromptPlan:
     sections: dict[str, str]
 
 
-def _skills_section() -> str | None:
-    """可用技能清单：全局与用户 home 下启用中的技能。
+def _skills_section(root: Path | None = None, *, include_project: bool = True) -> str | None:
+    """可用技能清单：本项目自己的技能，其次是全局与用户 home 下的共享技能。
 
-    照搬 upstream agent_os/agent/prompt_builder.py:789-829 的表述；keeper
-    暂无项目级技能，``shadowed_by`` 为空。开关关掉的技能、被同名技能遮蔽的
-    技能都不出现，所以设置页的开关会影响下一轮 run 的上下文。
+    照搬 upstream agent_os/agent/prompt_builder.py:789-829 的表述。项目
+    技能优先：同名的共享技能被项目技能遮蔽。开关关掉的共享技能、被同名
+    技能遮蔽的技能都不出现，所以设置页的开关会影响下一轮 run 的上下文。
+    Quick Tasks（``include_project=False``）只看共享技能，避免把某个快速
+    任务存下的项目技能带给所有快速任务。
     """
+    project_rows: list[dict] = []
+    if root is not None and include_project:
+        try:
+            project_rows = project_skill_rows(root, require_description=True)
+        except Exception:
+            project_rows = []
     try:
-        rows = scan_shared(shadowed_by=(), require_description=True)
+        shared = scan_shared(shadowed_by=project_rows, require_description=True)
     except Exception:
         return None
-    if not rows:
+    if not project_rows and not shared:
         return None
     lines = [
         "## 技能",
@@ -168,7 +176,7 @@ def _skills_section() -> str | None:
         "",
         "可用技能：",
     ]
-    for row in rows:
+    for row in (*project_rows, *shared):
         lines.append(f"- {row['name']}: {row['description']} ({row['path']})")
     return "\n".join(lines)
 
@@ -223,7 +231,7 @@ def context_sections(
     routing = _routing_section(root)
     if routing:
         sections["routing"] = routing
-    skills = _skills_section()
+    skills = _skills_section(root, include_project=include_project_memory)
     if skills:
         sections["skills"] = skills
     if include_project_memory:
@@ -333,7 +341,7 @@ def manager_system_prompt(
     if preferences:
         parts.append(preferences)
 
-    skills = _skills_section()
+    skills = _skills_section(root_path)
     if skills:
         parts.append(skills)
 

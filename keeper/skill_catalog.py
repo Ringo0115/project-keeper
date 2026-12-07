@@ -99,6 +99,18 @@ def home_skill_folders(home: str | None = None) -> list[tuple[str, str]]:
     ]
 
 
+def project_skill_folders(workspace) -> list[tuple[str, str]]:
+    """``[(source, folder)]`` for one project, highest precedence first: the
+    project's own ``keeper/skills``, then the workspace-native CLI folders.
+    A shared skill of the same name is hidden by any of these."""
+    root = str(workspace)
+    return [
+        ("project", _skills.project_skills_dir(root)),
+        ("workspace", os.path.join(root, ".claude", "skills")),
+        ("workspace", os.path.join(root, ".agents", "skills")),
+    ]
+
+
 def shared_skill_folders(*, home: str | None = None) -> list[tuple[str, str]]:
     """``[(source, folder)]`` for the global folder and the home folders, in
     precedence order."""
@@ -185,3 +197,66 @@ def shared_skill_groups(*, home: str | None = None, disabled=None) -> list[dict]
         "exists": os.path.isdir(root),
         "skills": sorted(groups[source], key=lambda r: r["id"]),
     } for source, root in folders]
+
+
+def project_skill_rows(root, *, require_description: bool = False) -> list[dict]:
+    """The project's own ``keeper/skills`` rows, by folder name.
+
+    This is what Settings → Skills lists and deletes (project-only), and the
+    first block of the manager's prompt listing. ``require_description``
+    matches the prompt's rule (a row without a description is not listed)."""
+    rows = []
+    for entry, _dir_real in _folder_entries(_skills.project_skills_dir(root)):
+        meta = parse_skill_md(os.path.join(entry.path, "SKILL.md"))
+        if meta is None:
+            continue
+        if require_description and (not meta["name"] or not meta["description"]):
+            continue
+        name = meta["name"] or entry.name
+        rows.append({
+            "key": _normalize(name),
+            "name": name,
+            "description": meta["description"] or "",
+            "source": "project",
+            "path": os.path.abspath(os.path.join(entry.path, "SKILL.md")),
+            "dir_name": entry.name,
+        })
+    return rows
+
+
+class SkillCatalog:
+    """Every skill one project can use, in precedence order.
+
+    The composer's ``/`` picker lists ``scan()``; the inject route re-resolves
+    a picked ``path`` against the same catalog, so a forged path can never
+    point an agent at an arbitrary file. Sources: the project's own
+    ``keeper/skills``, then workspace-native ``.claude/skills`` /
+    ``.agents/skills``, then the shared global + home folders.
+    """
+
+    def __init__(self, workspace, *, home: str | None = None, disabled=None):
+        self.workspace = str(workspace) if workspace else ""
+        self._disabled = disabled
+        self._sources = project_skill_folders(self.workspace) if self.workspace else []
+        self._sources += shared_skill_folders(home=home)
+
+    def scan(self) -> list[dict]:
+        """``[{key, name, description, source, path, dir_name}]``, sorted by
+        key. The first source that offers a name wins; shared skills switched
+        off in Settings are dropped."""
+        if self._disabled is not None:
+            disabled = self._disabled
+        else:
+            disabled = _skills.read_disabled_skills()
+        out = [row for row, state, _ in _walk(self._sources, disabled) if state == "ok"]
+        out.sort(key=lambda e: e["key"])
+        return out
+
+    def resolve(self, path: str) -> dict | None:
+        """The catalog entry whose ``path`` is exactly ``path``, else None."""
+        if not path:
+            return None
+        for entry in self.scan():
+            if entry["path"] == path:
+                return entry
+        return None
