@@ -98,10 +98,16 @@ def test_stream_accumulates_chunks_and_first_token() -> None:
     client = _client_with(
         SimpleNamespace(generate_content_stream=generate_content_stream)
     )
+    seen: list[str] = []
     result = asyncio.run(
-        client.chat([{"role": "user", "content": "hi"}], stream=True)
+        client.chat(
+            [{"role": "user", "content": "hi"}],
+            stream=True,
+            on_text_delta=seen.append,
+        )
     )
 
+    assert seen == ["he", "llo"]
     assert result.message == {"role": "assistant", "content": "hello"}
     assert result.finish_reason == "stop"
     assert result.first_token_at is not None

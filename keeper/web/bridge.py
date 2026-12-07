@@ -52,7 +52,22 @@ class EventBridge:
                 "timestamp": _timestamp(ts),
             }]
 
+        if kind == "assistant_text_delta":
+            self._seq += 1
+            return [{
+                "type": "chat.stream_delta",
+                "project_id": self.project_id,
+                "session_id": self.session_id,
+                "text": data.get("text", ""),
+                "source": "management",
+                "is_final": False,
+                "seq": self._seq,
+            }]
+
         if kind == "assistant_text":
+            # 流式模式下增量已经到过前端；整段文本只给 CLI/任务等消费者。
+            if data.get("streamed"):
+                return []
             self._seq += 1
             return [{
                 "type": "chat.stream_delta",
@@ -70,7 +85,9 @@ class EventBridge:
                 "type": "chat.stream_delta",
                 "project_id": self.project_id,
                 "session_id": self.session_id,
-                "text": data.get("text", ""),
+                # 前端把增量累加在 live buffer 里，最终帧只需要收尾；
+                # 未流式（无增量）时仍整段下发，老路径不受影响。
+                "text": "" if data.get("streamed") else data.get("text", ""),
                 "source": "management",
                 "is_final": True,
                 "seq": self._seq,

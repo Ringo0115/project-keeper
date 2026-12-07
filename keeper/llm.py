@@ -7,7 +7,7 @@ import hashlib
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 import anthropic
 import httpx
@@ -395,6 +395,7 @@ class LLMClient:
         max_tokens: int | None = None,
         max_retries: int | None = None,
         stream: bool = False,
+        on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         prompt_cache_key, prompt_cache_retention = _chat_cache_fields(
             cache=cache,
@@ -443,7 +444,7 @@ class LLMClient:
         if extra_headers:
             request["extra_headers"] = extra_headers
         if stream:
-            return await self._chat_stream(client, request)
+            return await self._chat_stream(client, request, on_text_delta)
         try:
             response = await client.chat.completions.create(**request)
         except Exception as exc:
@@ -451,7 +452,12 @@ class LLMClient:
 
         return _parse_chat_response(response)
 
-    async def _chat_stream(self, client: Any, request: dict[str, Any]) -> LLMResponse:
+    async def _chat_stream(
+        self,
+        client: Any,
+        request: dict[str, Any],
+        on_text_delta: Callable[[str], None] | None = None,
+    ) -> LLMResponse:
         """流式调用：拼回非流式的 LLMResponse，同时记下首字时间。
 
         ``stream_options.include_usage`` 让最后一个 chunk 带 usage；部分
@@ -498,6 +504,8 @@ class LLMClient:
                         first_token_at = time.perf_counter()
                     if text:
                         content_parts.append(text)
+                        if on_text_delta is not None:
+                            on_text_delta(text)
                     if reasoning:
                         reasoning_parts.append(reasoning)
                     for tool_delta in getattr(delta, "tool_calls", None) or []:
@@ -594,6 +602,7 @@ class AnthropicClient:
         max_tokens: int | None = None,
         max_retries: int | None = None,
         stream: bool = False,
+        on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         # Anthropic 协议没有 prompt_cache_key 一类的字段；session_id 通过
         # 兼容网关的亲和头使用（见 _session_affinity_headers）。
@@ -631,7 +640,7 @@ class AnthropicClient:
             else self._client
         )
         if stream:
-            return await self._chat_stream(client, kwargs)
+            return await self._chat_stream(client, kwargs, on_text_delta)
         try:
             response = await client.messages.create(**kwargs)
         except (asyncio.TimeoutError, TimeoutError) as exc:
@@ -655,7 +664,12 @@ class AnthropicClient:
             finish_reason=result["finish_reason"],
         )
 
-    async def _chat_stream(self, client: Any, kwargs: dict[str, Any]) -> LLMResponse:
+    async def _chat_stream(
+        self,
+        client: Any,
+        kwargs: dict[str, Any],
+        on_text_delta: Callable[[str], None] | None = None,
+    ) -> LLMResponse:
         """流式收尾仍用 SDK 组装好的 Message，首字时间单独记。
 
         首个 ``content_block_delta`` 的 text/thinking 就是 decode 的起点；
@@ -668,13 +682,17 @@ class AnthropicClient:
                     if getattr(event, "type", None) != "content_block_delta":
                         continue
                     delta = getattr(event, "delta", None)
+                    visible = getattr(delta, "text", None) or ""
                     text = (
-                        getattr(delta, "text", None)
+                        visible
                         or getattr(delta, "thinking", None)
                         or ""
                     )
                     if text and first_token_at is None:
                         first_token_at = time.perf_counter()
+                    # Only visible text reaches the UI; thinking stays internal.
+                    if visible and on_text_delta is not None:
+                        on_text_delta(visible)
                 final = await stream.get_final_message()
         except (asyncio.TimeoutError, TimeoutError) as exc:
             raise LLMError("Request timed out") from exc
@@ -751,6 +769,7 @@ class ResponsesClient:
         max_tokens: int | None = None,
         max_retries: int | None = None,
         stream: bool = False,
+        on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         translated = translate_messages_to_responses(messages, tools)
         kwargs: dict[str, Any] = {
@@ -794,7 +813,7 @@ class ResponsesClient:
             else self._client
         )
         if stream:
-            return await self._chat_stream(client, kwargs)
+            return await self._chat_stream(client, kwargs, on_text_delta)
 
         try:
             response = await client.responses.create(**kwargs)
@@ -823,7 +842,12 @@ class ResponsesClient:
             finish_reason=result["finish_reason"],
         )
 
-    async def _chat_stream(self, client: Any, kwargs: dict[str, Any]) -> LLMResponse:
+    async def _chat_stream(
+        self,
+        client: Any,
+        kwargs: dict[str, Any],
+        on_text_delta: Callable[[str], None] | None = None,
+    ) -> LLMResponse:
         """Consume the event stream, keeping the completed response object."""
         first_token_at: float | None = None
         final: Any = None
@@ -843,13 +867,13 @@ class ResponsesClient:
             async for event in stream:
                 event_type = getattr(event, "type", "")
                 delta = getattr(event, "delta", None)
-                if (
-                    isinstance(delta, str)
-                    and delta
-                    and event_type.endswith(".delta")
-                    and first_token_at is None
-                ):
-                    first_token_at = time.perf_counter()
+                if isinstance(delta, str) and delta and event_type.endswith(".delta"):
+                    if first_token_at is None:
+                        first_token_at = time.perf_counter()
+                    # Only assistant-visible text streams to the UI; reasoning
+                    # summaries and function-argument deltas stay internal.
+                    if event_type == "response.output_text.delta" and on_text_delta is not None:
+                        on_text_delta(delta)
                 if event_type in ("response.completed", "response.incomplete"):
                     final = getattr(event, "response", None)
                 elif event_type == "response.failed":
@@ -950,6 +974,7 @@ class GeminiClient:
         max_tokens: int | None = None,
         max_retries: int | None = None,
         stream: bool = False,
+        on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         # Gemini has no keeper-side cache-control hook; the API reports cached
         # tokens in usage when the endpoint caches automatically.
@@ -957,7 +982,9 @@ class GeminiClient:
         config = self._config(translated, temperature, max_tokens)
         try:
             if stream:
-                return await self._chat_stream(translated["contents"], config)
+                return await self._chat_stream(
+                    translated["contents"], config, on_text_delta
+                )
             response = await self._client.aio.models.generate_content(
                 model=self._model,
                 contents=translated["contents"],
@@ -976,7 +1003,10 @@ class GeminiClient:
         )
 
     async def _chat_stream(
-        self, contents: list[Any], config: genai_types.GenerateContentConfig
+        self,
+        contents: list[Any],
+        config: genai_types.GenerateContentConfig,
+        on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         state = GeminiStreamState()
         try:
@@ -986,7 +1016,7 @@ class GeminiClient:
                 config=config,
             )
             async for chunk in stream:
-                state.consume(chunk)
+                state.consume(chunk, on_text_delta=on_text_delta)
         except Exception as exc:
             _classify_gemini_error(exc)
         result = state.finalize()

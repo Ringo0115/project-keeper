@@ -11,6 +11,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any, AsyncGenerator, Iterator, Protocol
 
@@ -38,6 +39,7 @@ from keeper.events import (
     ApprovalRequest,
     ApprovalResult,
     AssistantText,
+    AssistantTextDelta,
     CompactionDone,
     CompactionFailed,
     CompactionStart,
@@ -714,6 +716,7 @@ class AgentLoop:
 
         steps = 0
         final_text = ""
+        final_streamed = False
         empty_response_nudges = 0
         # 每个外层 round 是一轮；steering 留在同一轮，follow-up 开新一轮。
         while True:
@@ -760,20 +763,30 @@ class AgentLoop:
                         request_tools = self.registry.schemas()
                         self.last_request = (request_messages, request_tools)
                         overflow_recovery_attempted = False
+                        streamed_text = False
                         while True:
                             try:
-                                chat_kwargs = (
-                                    {"stream": True}
-                                    if getattr(self.llm, "supports_streaming", False)
-                                    else {}
-                                )
-                                response = await self.llm.chat(
-                                    request_messages,
-                                    tools=request_tools,
-                                    cache=True,
-                                    session_id=self.session.session_id,
-                                    **chat_kwargs,
-                                )
+                                if getattr(self.llm, "supports_streaming", False):
+                                    # 增量边到边 yield，完整响应从 result 取回。
+                                    # aclosing：消费者提前关闭时，取消后台请求。
+                                    stream_result: dict[str, Any] = {}
+                                    async with aclosing(self._stream_chat(
+                                        request_messages,
+                                        request_tools,
+                                        stream_result,
+                                    )) as streamed:
+                                        async for event in streamed:
+                                            yield event
+                                    response = stream_result["response"]
+                                    streamed_text = stream_result["streamed"]
+                                else:
+                                    response = await self.llm.chat(
+                                        request_messages,
+                                        tools=request_tools,
+                                        cache=True,
+                                        session_id=self.session.session_id,
+                                    )
+                                    streamed_text = False
                                 self.last_usage = getattr(response, "usage", None)
                                 break
                             except Exception as exc:
@@ -871,6 +884,7 @@ class AgentLoop:
                                 return
 
                             final_text = text
+                            final_streamed = streamed_text
                             # pi agent-loop.ts:305：即便本轮没有工具调用，也先 poll
                             # steering；有货就注入并继续内层，不提前发 FinalAnswer。
                             pending_steering = self.steering_queue.drain()
@@ -880,7 +894,7 @@ class AgentLoop:
                             continue
 
                         if text.strip():
-                            yield AssistantText(text=text)
+                            yield AssistantText(text=text, streamed=streamed_text)
 
                         for call in tool_calls:
                             async for event in self._run_tool_call(call):
@@ -931,10 +945,71 @@ class AgentLoop:
                         yield UserMessage(text=queued_message.get("content") or "")
                     continue
 
-                yield FinalAnswer(text=final_text)
+                yield FinalAnswer(text=final_text, streamed=final_streamed)
                 return
             finally:
                 self._record_turn_end(turn)
+
+    async def _stream_chat(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        result: dict[str, Any],
+    ) -> AsyncGenerator[Event, None]:
+        """流式调用模型：文本增量即时 yield，完整响应收进 ``result``。
+
+        ``result`` 回填 ``response``（``LLMResponse``）与 ``streamed``（是否
+        真的产生过可见文本增量）。增量只服务 Web 的逐字渲染；CLI/任务仍消费
+        整步结束后 ``AssistantText`` / ``FinalAnswer`` 的完整文本。
+        """
+        deltas: asyncio.Queue[str] = asyncio.Queue()
+
+        def on_text_delta(text: str) -> None:
+            if text:
+                deltas.put_nowait(text)
+
+        task = asyncio.create_task(
+            self.llm.chat(
+                messages,
+                tools=tools,
+                cache=True,
+                session_id=self.session.session_id,
+                stream=True,
+                on_text_delta=on_text_delta,
+            )
+        )
+        streamed = False
+        try:
+            while True:
+                if task.done():
+                    # 回调是同步入队的，任务结束时队列里不会再有后续写入。
+                    while not deltas.empty():
+                        streamed = True
+                        yield AssistantTextDelta(text=deltas.get_nowait())
+                    break
+                getter = asyncio.create_task(deltas.get())
+                done, _ = await asyncio.wait(
+                    {task, getter}, return_when=asyncio.FIRST_COMPLETED
+                )
+                if getter in done:
+                    streamed = True
+                    yield AssistantTextDelta(text=getter.result())
+                else:
+                    getter.cancel()
+                    try:
+                        await getter
+                    except asyncio.CancelledError:
+                        pass
+            result["response"] = await task
+            result["streamed"] = streamed
+        finally:
+            # 消费者提前关闭（取消/断连）时，别让请求继续空转。
+            if not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:  # noqa: BLE001 - 清理路径吞掉取消/错误
+                    pass
 
     async def _run_tool_call(
         self, call: dict[str, Any]

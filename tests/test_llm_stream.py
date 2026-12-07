@@ -80,6 +80,22 @@ def test_openai_stream_assembles_text_usage_and_first_token() -> None:
     assert completions.kwargs["stream_options"] == {"include_usage": True}
 
 
+def test_openai_stream_reports_only_visible_text_deltas() -> None:
+    chunks = [
+        _openai_chunk(reasoning="thinking"),
+        _openai_chunk(content="he"),
+        _openai_chunk(content="llo", finish="stop"),
+    ]
+    client = LLMClient(base_url="http://localhost", api_key="x", model="m")
+    fake, _ = _openai_client(chunks)
+
+    seen: list[str] = []
+    result = asyncio.run(client._chat_stream(fake, {"model": "m"}, seen.append))
+    # Reasoning content stays internal; only answer text reaches the UI.
+    assert seen == ["he", "llo"]
+    assert result.message == {"role": "assistant", "content": "hello"}
+
+
 def test_openai_stream_assembles_tool_call_deltas() -> None:
     first = SimpleNamespace(
         index=0,
@@ -157,6 +173,40 @@ class _FakeAnthropicStream:
 
     async def get_final_message(self):
         return self._final
+
+
+def test_anthropic_stream_reports_only_visible_text_deltas() -> None:
+    events = [
+        SimpleNamespace(
+            type="content_block_delta",
+            delta=SimpleNamespace(thinking="hmm"),
+        ),
+        SimpleNamespace(
+            type="content_block_delta",
+            delta=SimpleNamespace(text="he"),
+        ),
+        SimpleNamespace(
+            type="content_block_delta",
+            delta=SimpleNamespace(text="llo"),
+        ),
+    ]
+    final = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text="hello")],
+        stop_reason="end_turn",
+        usage=SimpleNamespace(input_tokens=1, output_tokens=2),
+    )
+
+    class Messages:
+        def stream(self, **kwargs):
+            return _FakeAnthropicStream(events, final)
+
+    client = AnthropicClient(base_url="http://localhost", api_key="x", model="m")
+    seen: list[str] = []
+    result = asyncio.run(
+        client._chat_stream(SimpleNamespace(messages=Messages()), {"model": "m"}, seen.append)
+    )
+    assert seen == ["he", "llo"]
+    assert result.message == {"role": "assistant", "content": "hello"}
 
 
 def test_anthropic_stream_uses_first_text_or_thinking_delta() -> None:

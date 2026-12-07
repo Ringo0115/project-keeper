@@ -15,7 +15,7 @@ import json
 import re
 import time
 import uuid
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from google.genai import types
@@ -267,7 +267,11 @@ class GeminiStreamState:
         self.usage: dict[str, Any] = {}
         self.first_token_at: float | None = None
 
-    def consume(self, chunk: Any) -> None:
+    def consume(
+        self,
+        chunk: Any,
+        on_text_delta: Callable[[str], None] | None = None,
+    ) -> None:
         candidates = _field(chunk, "candidates", None) or []
         if candidates:
             candidate = candidates[0]
@@ -309,6 +313,8 @@ class GeminiStreamState:
                     self.reasoning_parts.append(str(text))
                 else:
                     self.text_parts.append(str(text))
+                    if on_text_delta is not None:
+                        on_text_delta(str(text))
             reason = finish_reason_of(candidate)
             if reason:
                 self.finish_reason = reason

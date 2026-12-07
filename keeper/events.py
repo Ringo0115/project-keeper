@@ -41,9 +41,22 @@ class StepStart(Event):
 
 @dataclass
 class AssistantText(Event):
-    """中间轮次的 assistant 文本（后面还跟着工具调用）。"""
+    """中间轮次的 assistant 文本（后面还跟着工具调用）。
+
+    ``streamed`` 为真表示这段文本已由随后的 ``AssistantTextDelta`` 逐段
+    发过；Web 桥接据此不再重复下发整段。
+    """
 
     type: ClassVar[str] = "assistant_text"
+    text: str = ""
+    streamed: bool = False
+
+
+@dataclass
+class AssistantTextDelta(Event):
+    """流式回复的增量文本；按到达顺序拼接等于该步的整段文本。"""
+
+    type: ClassVar[str] = "assistant_text_delta"
     text: str = ""
 
 
@@ -90,6 +103,8 @@ class ApprovalResult(Event):
 class FinalAnswer(Event):
     type: ClassVar[str] = "final_answer"
     text: str = ""
+    # 同 AssistantText：文本已以增量形式发过，下游不必再整段重发。
+    streamed: bool = False
 
 
 @dataclass

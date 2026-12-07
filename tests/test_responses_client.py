@@ -124,6 +124,30 @@ def test_stream_keeps_the_completed_response_and_first_token() -> None:
     assert result.first_token_at is not None
 
 
+def test_stream_reports_only_visible_text_deltas() -> None:
+    events = [
+        SimpleNamespace(type="response.reasoning_summary_text.delta", delta="why"),
+        SimpleNamespace(type="response.output_text.delta", delta="he"),
+        SimpleNamespace(type="response.output_text.delta", delta="llo"),
+        SimpleNamespace(type="response.completed", response=_response("hello")),
+    ]
+
+    async def create(**kwargs):
+        return _FakeStream(events)
+
+    client = _client_with(SimpleNamespace(create=create))
+    seen: list[str] = []
+    result = asyncio.run(
+        client.chat(
+            [{"role": "user", "content": "hi"}],
+            stream=True,
+            on_text_delta=seen.append,
+        )
+    )
+    assert seen == ["he", "llo"]
+    assert result.message == {"role": "assistant", "content": "hello"}
+
+
 def test_stream_without_a_terminal_event_is_an_error() -> None:
     async def create(**kwargs):
         return _FakeStream(
