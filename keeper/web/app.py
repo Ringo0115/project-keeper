@@ -12,6 +12,7 @@ import asyncio
 import json
 import os
 import shutil
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,8 @@ from fastapi.responses import JSONResponse
 from keeper import credentials
 from keeper.attachments import normalize_attachments
 from keeper.config import load_config
+from keeper.history import set_active as set_history_service
+from keeper.history.service import HistoryService
 from keeper.loop import COMPACT_AT_WINDOW_RATIO
 from keeper.projects import (
     UNSET,
@@ -51,6 +54,7 @@ from keeper.web.connector_routes import register_connector_routes
 from keeper.web.context import project_context_payload
 from keeper.web.files import register_file_routes
 from keeper.web.history import read_left_off, read_messages, resolve_session_path
+from keeper.web.history_routes import register_history_routes
 from keeper.web.live_models import augment_sub_agents
 from keeper.web.platform import register_platform_routes
 from keeper.web.pinned_memory import PinnedMemoryCoordinator
@@ -235,7 +239,22 @@ def _stop_sub_agent_runtime(
 
 def create_app() -> FastAPI:
     """Create and configure the FastAPI application."""
-    app = FastAPI(title="keeper", version="2.0")
+    # The file-history service is built below, after the registries it polls;
+    # this holder lets the lifespan close over it without reordering startup.
+    _life: dict[str, HistoryService | None] = {"history": None}
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        service = _life["history"]
+        if service is not None and os.environ.get("KEEPER_FILE_HISTORY", "1") != "0":
+            service.start()
+        try:
+            yield
+        finally:
+            if service is not None:
+                service.stop()
+
+    app = FastAPI(title="keeper", version="2.0", lifespan=_lifespan)
     ws_manager = WebSocketManager()
 
     # Agent-held connectors (the MCP servers a pinned Claude/Codex session
@@ -916,11 +935,6 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=409, detail="queue already running")
         return result
 
-    @app.get("/api/v2/projects/{project_id}/files/history/status")
-    async def files_history_status(project_id: str):
-        _project(project_id)
-        return {"status": "unavailable", "has_changes": False}
-
     @app.get("/api/v2/projects/{project_id}/context")
     async def project_context(project_id: str, fresh: int = 0):
         project = _project(project_id)
@@ -932,6 +946,27 @@ def create_app() -> FastAPI:
     pinned_memory = PinnedMemoryCoordinator()
     runtimes = RuntimeRegistry(ws_manager, memory_coordinator=pinned_memory)
     queue_runners = QueueRunnerRegistry(ws_manager)
+
+    # File version history (U8): one watcher service per app, started with the
+    # server's lifespan so a TestClient that never enters the context manager
+    # does not spawn observers against the developer's registry.
+    history = HistoryService(
+        runtimes=runtimes,
+        queue_runners=queue_runners,
+        debug=os.environ.get("KEEPER_FILE_HISTORY_DEBUG") == "1",
+        watch=os.environ.get("KEEPER_FILE_HISTORY", "1") != "0",
+    )
+    set_history_service(history)
+    _life["history"] = history
+    app.state.file_history = history
+
+    async def _history_status_hook(_project_id: str, payload: dict) -> None:
+        # agent.status / sub_agent.status fire at turn boundaries; polling the
+        # registries here closes an interval seconds before the 1s tick would.
+        if payload.get("type") in ("agent.status", "sub_agent.status"):
+            history.poll_now()
+
+    ws_manager.add_broadcast_hook(_history_status_hook)
 
     # Delete a project (settings → Danger zone). Ported from Orbital's
     # `DELETE /projects/{id}`, adapted to keeper's data layout:
@@ -968,6 +1003,9 @@ def create_app() -> FastAPI:
             )
         except OSError:
             pass  # registry is gone; a leftover folder is harmless
+        # Drop the watcher now: a stale observer would recreate the
+        # `.agent/file-history` directory the delete just removed.
+        history.sync_projects()
         return {"status": "deleted"}
 
     @app.get("/api/v2/projects/{project_id}/sessions")
@@ -1196,7 +1234,7 @@ def create_app() -> FastAPI:
 
     @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/fork")
     async def fork_session(project_id: str, session_id: str, request: Request):
-        """Copy the history before an edited user row into a new session."""
+        """Copy history before an edited row (default) or through any message."""
         project = _project(project_id)
         body = await request.json()
         if not isinstance(body, dict):
@@ -1207,13 +1245,20 @@ def create_app() -> FastAPI:
         name = body.get("name")
         if name is not None and not isinstance(name, str):
             raise HTTPException(status_code=400, detail="name must be a string")
+        mode = body.get("mode", "before")
+        if mode not in session_admin.FORK_MODES:
+            raise HTTPException(status_code=400, detail="bad_mode")
+        role = body.get("role")
+        if role is not None and not isinstance(role, str):
+            raise HTTPException(status_code=400, detail="role must be a string")
         runtime = runtimes.get_session(project_id, session_id)
         if _session_is_running(runtime):
             raise HTTPException(status_code=409, detail="session_running")
         try:
             result = await asyncio.to_thread(
                 session_admin.fork_session_file,
-                Path(project.root), session_id, at=at, name=name)
+                Path(project.root), session_id,
+                at=at, name=name, mode=mode, role=role)
         except session_admin.SessionAdminError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.code) from exc
         return result
@@ -1764,6 +1809,9 @@ def create_app() -> FastAPI:
     # deferred modules, but keeping the order explicit is cheap insurance.
     register_platform_routes(app)
     register_file_routes(app)
+    # Real file version history (U8); registered before the stubs module, whose
+    # history entries are gone, so a later duplicate cannot shadow them.
+    register_history_routes(app)
     # Real Settings → Skills routes: global, then project-level (the project
     # settings section, composer catalog and from-project copy).
     register_skills_routes(app)

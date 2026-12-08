@@ -79,13 +79,16 @@ function escapeRe(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-/** A trailing `· 改自 14:32` / `· edited 14:32`, in either locale. */
+/** A trailing edit/branch suffix (`· 改自 14:32`, `· 分支 14:32`, both locales). */
 const FORK_SUFFIX_RE = (() => {
-  const alts = (['zh', 'en'] as const).map((loc) => {
-    const tpl = translate(loc, 'chat.edit.forkName', { name: '\u0000', time: '\u0001' });
-    const tail = tpl.slice(tpl.indexOf('\u0000') + 1);
-    return escapeRe(tail).replace('\u0001', '\\d{1,2}:\\d{2}');
-  });
+  const alts: string[] = [];
+  for (const key of ['chat.edit.forkName', 'chat.rewind.forkName'] as const) {
+    for (const loc of ['zh', 'en'] as const) {
+      const tpl = translate(loc, key, { name: '\u0000', time: '\u0001' });
+      const tail = tpl.slice(tpl.indexOf('\u0000') + 1);
+      alts.push(escapeRe(tail).replace('\u0001', '\\d{1,2}:\\d{2}'));
+    }
+  }
   return new RegExp(`(?:${alts.join('|')})$`);
 })();
 
@@ -105,6 +108,13 @@ export function forkSessionName(parentName: string, editedAt: string, t: Transla
   let name = parentName.trim();
   while (FORK_SUFFIX_RE.test(name)) name = name.replace(FORK_SUFFIX_RE, '').trimEnd();
   return t('chat.edit.forkName', { name, time: clock(editedAt) });
+}
+
+/** Plain "fork from here": `{name} · 分支 HH:MM` (never "edited"). */
+export function forkBranchName(parentName: string, fromAt: string, t: Translator = EN): string {
+  let name = parentName.trim();
+  while (FORK_SUFFIX_RE.test(name)) name = name.replace(FORK_SUFFIX_RE, '').trimEnd();
+  return t('chat.rewind.forkName', { name, time: clock(fromAt) });
 }
 
 // ── the edited message waiting for its fork to open ─────────────────────────

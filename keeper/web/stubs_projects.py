@@ -75,54 +75,9 @@ def register_project_stubs(app: FastAPI) -> None:
     # projects: files
     #
     # listing / content read+write / recent / resolve / upload / reveal /
-    # open-in-browser are real routes in ``keeper/web/files.py``. Only the
-    # file version history remains deferred and stays here as a stub.
+    # open-in-browser are real routes in ``keeper/web/files.py``; file version
+    # history is real in ``keeper/web/history_routes.py``.
     # ------------------------------------------------------------------
-
-    @app.get("/api/v2/projects/{project_id}/files/history")
-    def _stub_file_history(project_id: str) -> dict:
-        # FileHistoryList @ web/src/types.ts:1739
-        return {
-            "path": "",
-            "status": "unavailable",
-            "whole_file_only": False,
-            "versions": [],
-        }
-
-    @app.get("/api/v2/projects/{project_id}/files/history/view")
-    def _stub_history_view(project_id: str) -> dict:
-        # HistoryView @ web/src/types.ts:1769
-        return {
-            "path": "",
-            "v": 0,
-            "sha": None,
-            "from_v": None,
-            "from_sha": None,
-            "editors": [],
-            "whole_file_only": False,
-            "size": None,
-            "from_size": None,
-            "lines": [],
-            "first_change": None,
-        }
-
-    @app.get("/api/v2/projects/{project_id}/files/history/turn")
-    def _stub_history_turn(project_id: str) -> dict:
-        # TurnFiles @ web/src/types.ts:1806
-        return {
-            "status": "unavailable",
-            "session_id": "",
-            "files": [],
-            "no_history": 0,
-        }
-
-    @app.post("/api/v2/projects/{project_id}/files/history/restore")
-    def _stub_history_restore(project_id: str) -> JSONResponse:
-        return _not_supported()
-
-    @app.post("/api/v2/projects/{project_id}/files/history/name")
-    def _stub_history_name(project_id: str) -> JSONResponse:
-        return _not_supported()
 
     # ------------------------------------------------------------------
     # projects: imported notes / sub-agent memory

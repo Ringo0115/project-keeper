@@ -458,6 +458,59 @@ describe('ChatMessage — action row (spec 156 §5.1, 164)', () => {
     expect(screen.queryByTestId('message-undo-since')).toBeNull();
   });
 
+  it('rewind menu: fork / code / both, with the gates ChatView passes', () => {
+    const onRewind = vi.fn();
+    const msg = userMsg('q');
+    const { rerender } = render(
+      <ChatMessage
+        message={msg}
+        canRewind
+        canForkSession
+        canRewindCode
+        onRewind={onRewind}
+      />,
+    );
+    const ids = Array.from(screen.getByTestId('message-actions').querySelectorAll('button')).map((b) =>
+      b.getAttribute('data-testid'),
+    );
+    expect(ids).toContain('message-rewind');
+    fireEvent.click(screen.getByTestId('message-rewind'));
+    expect(screen.getByTestId('rewind-menu')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('rewind-fork'));
+    expect(onRewind).toHaveBeenCalledWith(msg, 'fork');
+
+    // Worker session: fork disabled, code still offered.
+    rerender(
+      <ChatMessage
+        message={agentMsg('a')}
+        canRewind
+        canForkSession={false}
+        canRewindCode
+        onRewind={onRewind}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('message-rewind'));
+    expect(screen.getByTestId('rewind-fork')).toBeDisabled();
+    expect(screen.getByTestId('rewind-code')).not.toBeDisabled();
+    fireEvent.click(screen.getByTestId('rewind-code'));
+    expect(onRewind).toHaveBeenCalledWith(expect.objectContaining({ type: 'agent_message' }), 'code');
+
+    // History not watching yet: code and both disabled, fork stays.
+    rerender(
+      <ChatMessage
+        message={msg}
+        canRewind
+        canForkSession
+        canRewindCode={false}
+        onRewind={onRewind}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('message-rewind'));
+    expect(screen.getByTestId('rewind-code')).toBeDisabled();
+    expect(screen.getByTestId('rewind-both')).toBeDisabled();
+    expect(screen.getByTestId('rewind-fork')).not.toBeDisabled();
+  });
+
   it('a header-only agent row gets no row at all, even as the retry anchor', () => {
     const headerOnly = { ...agentMsg(''), isHeaderOnly: true } as AgentMessage;
     render(<ChatMessage message={headerOnly} canRetry onRetry={() => {}} />);

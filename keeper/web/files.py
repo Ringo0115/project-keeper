@@ -20,6 +20,7 @@ import os
 import stat as stat_mod
 import subprocess
 import sys
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, UploadFile
@@ -63,6 +64,20 @@ class WriteFileRequest(BaseModel):
 
 class RevealRequest(BaseModel):
     path: str
+
+
+def _note_user_write(workspace, rel: str) -> None:
+    """Tell file history a human saved this path, so it is not misattributed
+    to an agent turn that happens to be running. Best-effort: history is
+    optional (disabled in tests, absent before the service starts)."""
+    try:
+        from keeper.history import active as history_active
+
+        service = history_active()
+        if service is not None:
+            service.note_user_write(Path(workspace), rel)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _is_network_or_device_path(path: str) -> bool:
@@ -387,6 +402,7 @@ async def upload_file(
 
     rel_dir = path.strip("/")
     rel_path = f"{rel_dir}/{safe_name}" if rel_dir else safe_name
+    _note_user_write(_workspace(project_id), rel_path)
     return {"path": rel_path, "size": len(data)}
 
 
@@ -654,6 +670,7 @@ async def write_file_content(project_id: str, req: WriteFileRequest, request: Re
             f.write(req.content)
     except OSError as e:
         raise HTTPException(status_code=400, detail=f"Cannot write file: {e}")
+    _note_user_write(_workspace_root, req.path)
     return {"path": req.path, "size": len(data)}
 
 

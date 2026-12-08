@@ -17,6 +17,7 @@ import MarkdownContent from './MarkdownContent';
 import MessageAvatar from './MessageAvatar';
 import CopyButton from './CopyButton';
 import { UndoGlyph } from './history/TurnChangedLine';
+import RewindMenu, { type RewindAction } from './history/RewindMenu';
 import { useT } from '../i18n/useT';
 import { agentTint, MAIN_AGENT_HANDLE } from '../utils/agentIcons';
 import { displayAgentText } from '../utils/statusTag';
@@ -70,6 +71,16 @@ interface ChatMessageProps {
    */
   canUndoSince?: boolean;
   onUndoSince?: (message: MessageItem) => void;
+  /**
+   * Claude Code's per-message rewind menu: fork the session from here, rewind
+   * the workspace to here, or both. ChatView owns the gates (worker sessions
+   * cannot fork; code rewind needs the history watcher).
+   */
+  canRewind?: boolean;
+  canForkSession?: boolean;
+  canRewindCode?: boolean;
+  rewindBusy?: boolean;
+  onRewind?: (message: MessageItem, action: RewindAction) => void;
 }
 
 /**
@@ -295,6 +306,11 @@ export default function ChatMessage({
   queuedHint,
   canUndoSince = false,
   onUndoSince,
+  canRewind = false,
+  canForkSession = true,
+  canRewindCode = true,
+  rewindBusy = false,
+  onRewind,
 }: ChatMessageProps) {
   const t = useT();
   const time = formatTime(message.timestamp);
@@ -340,6 +356,7 @@ export default function ChatMessage({
     const showEdit = canEdit && onEdit !== undefined;
     const showRetry = canRetry && onRetry !== undefined;
     const showUndoSince = canUndoSince && onUndoSince !== undefined;
+    const showRewind = canRewind && onRewind !== undefined;
 
     return (
       <div
@@ -411,7 +428,7 @@ export default function ChatMessage({
             )}
           </div>
         )}
-        {!showEditor && (hasText || showRetry || showEdit || showUndoSince) && (
+        {!showEditor && (hasText || showRetry || showEdit || showUndoSince || showRewind) && (
           <ActionRow side="right">
             {/* Copy carries the message's own text, with the <attached_files>
                 and <use_skill> blocks already stripped — that block is machine
@@ -456,6 +473,14 @@ export default function ChatMessage({
                 <UndoGlyph size={13} />
               </button>
             )}
+            {showRewind && (
+              <RewindMenu
+                canFork={canForkSession}
+                canCode={canRewindCode}
+                busy={rewindBusy}
+                onSelect={(action) => onRewind(message, action)}
+              />
+            )}
           </ActionRow>
         )}
       </div>
@@ -481,6 +506,7 @@ export default function ChatMessage({
   const bodyText = displayAgentText(message.content);
   const hasBody = !isHeaderOnly && bodyText.length > 0;
   const showRetry = !isHeaderOnly && canRetry && onRetry !== undefined;
+  const showRewind = canRewind && onRewind !== undefined;
 
   return (
     <div
@@ -511,7 +537,7 @@ export default function ChatMessage({
         )}
         {/* Header-only rows are an anchor for the capsule that follows and
             carry no body: no row (a copy there would copy nothing). */}
-        {(hasBody || showRetry) && (
+        {(hasBody || showRetry || showRewind) && (
           <ActionRow side="left">
             {hasBody && (
               <CopyButton
@@ -522,6 +548,14 @@ export default function ChatMessage({
               />
             )}
             {showRetry && <RetryButton onRetry={() => onRetry(message)} />}
+            {showRewind && (
+              <RewindMenu
+                canFork={canForkSession}
+                canCode={canRewindCode}
+                busy={rewindBusy}
+                onSelect={(action) => onRewind(message, action)}
+              />
+            )}
           </ActionRow>
         )}
       </div>

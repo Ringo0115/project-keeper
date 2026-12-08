@@ -93,6 +93,47 @@ def test_fork_copies_history_before_the_edited_user_row(tmp_path):
         fork.close()
 
 
+def test_fork_through_keeps_the_selected_assistant_message(tmp_path):
+    root = _project(tmp_path, "p1")
+    session_id, _ = _session_with_messages(root)
+
+    response = _client().post(
+        f"/api/v2/agents/p1/sessions/{session_id}/fork",
+        json={"at": _iso(1001.0), "name": "branch",
+              "mode": "through", "role": "assistant"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    fork_path = root / SESSIONS_DIR / f"{body['session_id']}.jsonl"
+    fork = Session.load(fork_path, root)
+    try:
+        assert [message["content"] for message in fork.messages] == [
+            "first", "answer one"]
+    finally:
+        fork.close()
+
+
+def test_fork_through_keeps_the_selected_user_message(tmp_path):
+    root = _project(tmp_path, "p1")
+    session_id, _ = _session_with_messages(root)
+
+    response = _client().post(
+        f"/api/v2/agents/p1/sessions/{session_id}/fork",
+        json={"at": _iso(1002.0), "name": "branch",
+              "mode": "through", "role": "user"},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    fork = Session.load(
+        root / SESSIONS_DIR / f"{body['session_id']}.jsonl", root
+    )
+    try:
+        assert [message["content"] for message in fork.messages] == [
+            "first", "answer one", "second"]
+    finally:
+        fork.close()
+
+
 def test_fork_rejects_an_unknown_timestamp(tmp_path):
     root = _project(tmp_path, "p1")
     session_id, _ = _session_with_messages(root)

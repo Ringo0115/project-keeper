@@ -44,7 +44,7 @@ import {
 import { publishDispatchCards, type WorkerPanelTarget } from '../utils/dispatchCardsStore';
 import DispatchCard from './DispatchCard';
 import { createFrameTextBuffer, type FrameTextBuffer } from '../utils/frameTextBuffer';
-import type { ChatMessage as ChatMessageRow, AgentStatusEvent } from '../types';
+import type { ChatMessage as ChatMessageRow, AgentStatusEvent, TurnFile, TurnFiles } from '../types';
 import AgentErrorNotice from './AgentErrorNotice';
 import { parseProviderError } from '../utils/providerError';
 import { markFreshSession, consumeFreshSession } from '../utils/freshSession';
@@ -97,9 +97,10 @@ import { isMemoryFile, lastCapsuleOfTurns, stripFileEditCounts } from './history
 import { isStatusFold, isStatusOnly, latestStatus, statusOf, statusSteps, stripStatusTags, type StatusStep } from '../utils/statusTag';
 import { historyApi, historyVisible, requestHistoryFocus, useCapsuleTurn, useHistoryStatus, useSeenOnce } from '../hooks/useFileHistory';
 import type { TurnRef } from './history/TurnUndoSheet';
+import type { RewindAction } from './history/RewindMenu';
 import { classifySessionName } from '../lib/sessionLabel';
 import { parseTriggerHeader } from '../lib/trigger-parsing';
-import { forkSessionName, rebuildEditedContent, splitUserWire, stashForkSend, takeForkSend } from '../utils/editMessage';
+import { forkBranchName, forkSessionName, rebuildEditedContent, splitUserWire, stashForkSend, takeForkSend } from '../utils/editMessage';
 
 type AgentRunItem = Extract<DisplayItem, { type: 'agent_run' }>;
 type CapsuleChild = AgentRunItem['items'][number];
@@ -2763,6 +2764,22 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const historyStatus = useHistoryStatus(undoWired ? projectId : undefined);
   const undoSinceOk = undoWired && historyStatus?.status === 'watching' && historyVisible(projectId, historyStatus);
 
+  // Claude Code's per-message rewind menu. Fork needs a real session to copy
+  // and a place to open the fork; a worker-owned session's native thread
+  // cannot be copied, so only code rewind is offered there. Code rewind needs
+  // the history watcher and the undo sheet.
+  const currentSessionRow = pinSessions.find(
+    (s) => s.session_id === sessionId || s.session_uuid === sessionId,
+  );
+  const workerOwnedSession = !!currentSessionRow?.agent
+    && currentSessionRow.agent !== 'manager';
+  const rewindForkOk = sessionId !== undefined
+    && onOpenSession !== undefined && !workerOwnedSession;
+  const rewindCodeOk = undoWired
+    && historyStatus?.status === 'watching'
+    && historyVisible(projectId, historyStatus);
+  const rewindMenuOk = rewindForkOk || rewindCodeOk;
+
   // The latest turn: the last user row in the loaded items, when it is a
   // persisted human input (not optimistic or queued, not an automation run or
   // a queue item, not another session's history). 重试 sits once, under that
@@ -2804,12 +2821,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     send: (m: MessageRow, body: string) => void;
     retry: () => Promise<unknown>;
     undoSince: (m: MessageRow) => void;
+    rewind: (m: MessageRow, action: RewindAction) => void;
   } | null>(null);
   const onEditMessage = useCallback((m: MessageRow) => actionHandlersRef.current?.edit(m), []);
   const onEditCancel = useCallback(() => actionHandlersRef.current?.cancel(), []);
   const onEditSend = useCallback((m: MessageRow, body: string) => actionHandlersRef.current?.send(m, body), []);
   const onRetryMessage = useCallback(() => actionHandlersRef.current?.retry(), []);
   const onUndoSinceMessage = useCallback((m: MessageRow) => actionHandlersRef.current?.undoSince(m), []);
+  const onRewindMessage = useCallback(
+    (m: MessageRow, action: RewindAction) => actionHandlersRef.current?.rewind(m, action),
+    [],
+  );
   // An edit whose 065 sheet is open: cancelling the editor closes it too.
   const editSheetOpenRef = useRef(false);
 
@@ -2841,6 +2863,95 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     } finally {
       setEditBusy(false);
     }
+  }
+
+  function messageRoleOf(m: MessageRow): 'user' | 'assistant' {
+    return m.type === 'user_message' ? 'user' : 'assistant';
+  }
+
+  /** Plain "fork session from here": copy through the selected message. */
+  async function forkFromMessage(m: MessageRow) {
+    const fromSession = sessionId;
+    if (fromSession === undefined) return;
+    if (actionStateRef.current.sessionBusy || actionStateRef.current.editBusy) {
+      setActionToast(t('chat.edit.busy'));
+      return;
+    }
+    const parent = pinSessions.find(
+      (s) => s.session_id === fromSession || s.session_uuid === fromSession,
+    );
+    const parentName =
+      classifySessionName(parent?.name, parent?.origin).displayName ?? t('sessionHeading.new');
+    const name = forkBranchName(parentName, m.timestamp, t);
+    try {
+      const res = await api<{ session_id: string }>(
+        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(fromSession)}/fork`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            at: m.timestamp, name, mode: 'through', role: messageRoleOf(m),
+          }),
+        },
+      );
+      onOpenSession?.(res.session_id);
+    } catch (err) {
+      setActionToast(
+        err instanceof ApiError && err.status === 409 ? t('chat.edit.busy') : t('chat.injectError'),
+      );
+    }
+  }
+
+  /** What rewinding code to this row would change (null = history unavailable). */
+  async function previewRewind(m: MessageRow): Promise<TurnFile[] | null> {
+    if (sessionId === undefined) return null;
+    const params = new URLSearchParams({
+      session_id: sessionId,
+      at: m.timestamp,
+      mode: m.type === 'user_message' ? 'before' : 'through',
+      role: messageRoleOf(m),
+    });
+    try {
+      const res = await api<TurnFiles>(
+        `/api/v2/projects/${encodeURIComponent(projectId)}/files/history/at?${params}`,
+      );
+      if (res.status !== 'watching') return null;
+      return res.files;
+    } catch {
+      return null;
+    }
+  }
+
+  async function rewindMenuAction(m: MessageRow, action: RewindAction) {
+    if (action === 'fork') {
+      await forkFromMessage(m);
+      return;
+    }
+    if (sessionId === undefined) return;
+    if (actionStateRef.current.sessionBusy) {
+      setActionToast(t('chat.edit.busy'));
+      return;
+    }
+    const files = await previewRewind(m);
+    if (files === null) {
+      setActionToast(t('rewind.codeUnavailable'));
+      return;
+    }
+    if (files.length === 0) {
+      if (action === 'both') await forkFromMessage(m);
+      else setActionToast(t('rewind.nothing'));
+      return;
+    }
+    onUndoTurn?.({
+      sessionId,
+      fromTs: m.timestamp,
+      toTs: null,
+      rewind: {
+        files,
+        // "fork and rewind": the sheet restores first and only then forks, so
+        // a conflict leaves both the files and the conversation untouched.
+        onProceed: action === 'both' ? () => void forkFromMessage(m) : undefined,
+      },
+    });
   }
 
   actionHandlersRef.current = {
@@ -2904,6 +3015,9 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     undoSince: (m) => {
       if (sessionId === undefined || actionStateRef.current.sessionBusy) return;
       onUndoTurn?.({ sessionId, fromTs: m.timestamp, toTs: null, since: true });
+    },
+    rewind: (m, action) => {
+      void rewindMenuAction(m, action);
     },
     retry: async () => {
       // 164 §2.3: re-checked at click time; the latest input, raw, to its
@@ -5120,6 +5234,12 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   queuedHint={queuedHintFor(item)}
                   canUndoSince={undoSinceOk && !sessionBusy && isPersistedHumanInput(item, optimisticTsRef.current)}
                   onUndoSince={onUndoSinceMessage}
+                  canRewind={rewindMenuOk && !historical
+                    && isPersistedHumanInput(item, optimisticTsRef.current)}
+                  canForkSession={rewindForkOk}
+                  canRewindCode={rewindCodeOk}
+                  rewindBusy={sessionBusy}
+                  onRewind={onRewindMessage}
                 />
               );
             } else if (item.type === 'dispatch_card') {
@@ -5154,6 +5274,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                   onOpenPath={onOpenPath}
                   canRetry={!sessionBusy && retryPlan?.anchor === index}
                   onRetry={onRetryMessage}
+                  canRewind={rewindMenuOk && !historical}
+                  canForkSession={rewindForkOk}
+                  canRewindCode={rewindCodeOk}
+                  rewindBusy={sessionBusy}
+                  onRewind={onRewindMessage}
                 />
               );
             } else if (item.type === 'sub_agent_activity') {

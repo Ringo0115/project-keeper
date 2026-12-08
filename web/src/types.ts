@@ -666,6 +666,9 @@ export interface SessionListEntry {
   session_id: string;
   status: AgentRunStatus;
   session_uuid: string | null;
+  /** Owning agent slug: null/`manager` for a manager session, a worker slug
+   *  for a worker-owned one. The rewind menu cannot fork the latter. */
+  agent?: string | null;
   /** Spec 180: keeper chose the project (Workbench 自动); see WorkbenchFeedRow. */
   routed_by?: 'model' | 'fallback' | null;
   /**

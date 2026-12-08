@@ -43,6 +43,13 @@ export interface TurnRef {
    * conversation is not rewound.
    */
   since?: boolean;
+  /**
+   * Rewind-to-message preview (the message's rewind menu). The rows are the
+   * list `/files/history/at` computed; restoring writes them back. When
+   * `onProceed` is present ("fork and rewind"), it runs only after every
+   * checked file restored.
+   */
+  rewind?: { files: TurnFile[]; onProceed?: () => void };
 }
 
 export interface TurnUndoSheetProps {
@@ -106,9 +113,14 @@ function EyeGlyph() {
 export default function TurnUndoSheet({ projectId, turn, onView, onRestored }: TurnUndoSheetProps) {
   const t = useT();
   const { locale } = useLocale();
-  const data = useTurnFiles(projectId, turn.sessionId, turn.fromTs, turn.toTs, true);
+  const data = useTurnFiles(
+    projectId, turn.sessionId, turn.fromTs, turn.toTs, turn.rewind === undefined,
+  );
   // Work files first; memory files last, under 记忆, never pre-checked.
-  const { work, memory } = useMemo(() => splitTurnFiles(data?.files ?? []), [data]);
+  const { work, memory } = useMemo(
+    () => splitTurnFiles(turn.rewind ? turn.rewind.files : data?.files ?? []),
+    [turn.rewind, data],
+  );
   const files = useMemo(() => [...work, ...memory], [work, memory]);
 
   // Re-read when the sheet opens: what changed since the line last looked
@@ -123,7 +135,11 @@ export default function TurnUndoSheet({ projectId, turn, onView, onRestored }: T
   const [rowNote, setRowNote] = useState<Map<string, 'busy' | 'refused'>>(() => new Map());
   const [working, setWorking] = useState(false);
   const [failed, setFailed] = useState(false);
-  const checked = (f: TurnFile) => checks.get(f.path) ?? defaultChecked(f);
+  // A rewind's point is to remove files that did not exist at that moment, so
+  // deletes start checked there; a turn undo leaves them unchecked because
+  // undoing one turn should not silently delete the user's newer work.
+  const checked = (f: TurnFile) =>
+    checks.get(f.path) ?? (turn.rewind ? f.clean : defaultChecked(f));
   const selected = files.filter(checked);
   const n = selected.length;
   // Spec 196 decision 5: the sheet is the confirmation, so with unchecked
@@ -169,6 +185,9 @@ export default function TurnUndoSheet({ projectId, turn, onView, onRestored }: T
       // to look at. A conflict (or a busy / refused file) keeps the sheet
       // open with that row amber and sends nothing.
       if (turn.edit && ok.length === results.length) turn.edit.onProceed();
+      if (turn.rewind?.onProceed && ok.length === results.length) {
+        turn.rewind.onProceed();
+      }
     } catch {
       setFailed(true);
     } finally {
@@ -232,15 +251,17 @@ export default function TurnUndoSheet({ projectId, turn, onView, onRestored }: T
                   {note === 'refused' && <span className="text-warning-text">· {t('history.restoreFailed')}</span>}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => onView(f.path, f.last_v)}
-                aria-label={t('turn.view')}
-                title={t('turn.view')}
-                className="-mt-[5px] flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-accent/10 hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
-              >
-                <EyeGlyph />
-              </button>
+              {f.last_v > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onView(f.path, f.last_v)}
+                  aria-label={t('turn.view')}
+                  title={t('turn.view')}
+                  className="-mt-[5px] flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-accent/10 hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50"
+                >
+                  <EyeGlyph />
+                </button>
+              )}
             </div>
             </Fragment>
           );

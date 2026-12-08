@@ -36,6 +36,7 @@ from keeper.session import (
     new_session_id,
     session_title,
 )
+from keeper.session_tree import TREE_RECORD_TYPES, SessionTree
 
 SCOPE_MODES = ("all", "selected", "off")
 DEFAULT_SCRATCH_SCOPE: dict[str, Any] = {
@@ -136,43 +137,64 @@ def _fork_name(parent_name: str | None, fallback: str, requested: Any) -> str:
     return f"{base} (fork)"
 
 
+FORK_MODES = ("before", "through")
+
+
 def fork_session_file(
     root: Path,
     session_id: str,
     *,
     at: str,
     name: Any = None,
+    mode: str = "before",
+    role: str | None = None,
 ) -> dict[str, Any]:
-    """Copy the parent history *before* the user row whose timestamp is ``at``.
+    """Copy the parent history into a new session.
 
-    Mirrors Orbital spec 156: the edited message itself is not copied; the
-    client sends it into the returned session with the ordinary send path.
+    ``mode="before"`` (the edit flow): copy everything *before* the user row at
+    ``at``; the edited message is re-sent into the fork, as Orbital spec 156
+    does. ``mode="through"`` (plain "fork from here"): copy the selected
+    message itself too, and accept any message role, so a fork can start after
+    an assistant reply as well as from a user turn. ``role`` disambiguates two
+    rows that share a second.
+
     Returns ``{session_id, session_uuid, target, name}``.
     """
+    if mode not in FORK_MODES:
+        raise SessionAdminError("bad_mode")
     path = _path(root, session_id)
     _require_file(path)
     fallback_ts = path.stat().st_mtime
     lines, records = _read_records(path)
 
     target_index: int | None = None
+    fallback_index: int | None = None
     for index, record in enumerate(records):
         if record is None or record.get("type") != "message":
             continue
         message = record.get("message")
-        if not isinstance(message, dict) or message.get("role") != "user":
+        if not isinstance(message, dict):
+            continue
+        if mode == "before" and message.get("role") != "user":
             continue
         if _iso(record.get("ts"), fallback_ts) != at:
             continue
-        # Orbital's cut_for_fork takes the first user row with this stamp.
+        if fallback_index is None:
+            fallback_index = index
+        if role is not None and message.get("role") != role:
+            continue
+        # Orbital's cut_for_fork takes the first row with this stamp.
         target_index = index
         break
+    if target_index is None and mode == "through":
+        target_index = fallback_index
     if target_index is None:
         raise MessageNotFound()
     target = records[target_index]
     assert target is not None
     target_message = target.get("message")
-    if isinstance(target_message, dict) and target_message.get("source") not in (
-            None, "user"):
+    if mode == "before" and isinstance(target_message, dict) and (
+            target_message.get("source") not in (None, "user")):
         raise MessageNotEditable()
 
     parent = Session.load(path, root)
@@ -202,6 +224,7 @@ def fork_session_file(
             "scope": parent.scope,
             "forked_from": path.stem,
             "forked_at": at,
+            "forked_mode": mode,
         }
         target_agent = (
             parent.pinned_target if parent.agent == "manager" else parent.agent
@@ -209,11 +232,26 @@ def fork_session_file(
     finally:
         parent.close()
 
+    cut = target_index + 1 if mode == "through" else target_index
+    # Copy the ACTIVE path, not every line before the cut: after `/tree` a
+    # file can hold records from abandoned branches, and copying them would
+    # give the fork a leaf somewhere the user never was. Linear/legacy files
+    # have every record on the active path, so behavior is unchanged there.
+    on_path = {id(node.record) for node in SessionTree.from_records(records).active_path()}
     new_path = path.parent / f"{meta_record['session_id']}.jsonl"
     out: list[str] = [json.dumps(meta_record, ensure_ascii=False)]
-    for line, record in zip(lines[:target_index], records[:target_index]):
-        if record is not None and record.get("type") in ("meta", "meta_update"):
-            # Effective metadata is already written into the new meta row.
+    for line, record in zip(lines[:cut], records[:cut]):
+        if record is not None and record.get("type") in (
+            "meta", "meta_update", "branch",
+        ):
+            # Effective metadata is already written into the new meta row; a
+            # copied branch pointer would fight the new linear leaf.
+            continue
+        if (
+            record is not None
+            and record.get("type") in TREE_RECORD_TYPES
+            and id(record) not in on_path
+        ):
             continue
         out.append(line)
     tmp = new_path.with_name(f"{new_path.name}.tmp.{os.getpid()}")

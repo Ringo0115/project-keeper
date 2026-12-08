@@ -21,6 +21,9 @@ _genai_datas, _genai_binaries, _genai_hiddenimports = collect_all('google.genai'
 # MCP transports are imported lazily inside keeper/mcp_connectors.py, so the
 # frozen build needs them named explicitly (Settings → Connectors).
 _mcp_datas, _mcp_binaries, _mcp_hiddenimports = collect_all('mcp')
+# File version history watches workspaces through watchdog, whose platform
+# observer modules are selected at import time.
+_watchdog_datas, _watchdog_binaries, _watchdog_hiddenimports = collect_all('watchdog')
 # collect_all also drags in google.genai.tests, whose tokenizer tests import
 # HuggingFace `transformers` (and fail the build when its optional `filelock`
 # dependency is absent). keeper never runs these tests from the frozen app.
@@ -40,8 +43,8 @@ _genai_hiddenimports = [
 a = Analysis(
     [os.path.join(project_root, 'keeper', 'desktop', 'main.py')],
     pathex=[project_root],
-    binaries=_httptools_binaries + _genai_binaries + _mcp_binaries,
-    datas=_httptools_datas + _genai_datas + _mcp_datas,
+    binaries=_httptools_binaries + _genai_binaries + _mcp_binaries + _watchdog_binaries,
+    datas=_httptools_datas + _genai_datas + _mcp_datas + _watchdog_datas,
     hiddenimports=[
         'uvicorn.logging',
         'uvicorn.loops',
@@ -60,7 +63,7 @@ a = Analysis(
         'PIL',
         'claude_agent_sdk',
         'claude_agent_sdk.types',
-    ] + _httptools_hiddenimports + _genai_hiddenimports + _mcp_hiddenimports,
+    ] + _httptools_hiddenimports + _genai_hiddenimports + _mcp_hiddenimports + _watchdog_hiddenimports,
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

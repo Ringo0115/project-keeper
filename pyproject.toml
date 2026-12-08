@@ -24,6 +24,7 @@ dependencies = [
     "pywebview",
     "pystray",
     "pillow",
+    "watchdog>=3.0",
 ]
 
 [project.scripts]

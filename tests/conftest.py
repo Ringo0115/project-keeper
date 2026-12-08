@@ -27,6 +27,9 @@ def pytest_collection_modifyitems(config, items):
 def _isolate_keeper_home(monkeypatch, tmp_path_factory):
     home = tmp_path_factory.mktemp("keeper-home")
     monkeypatch.setenv("KEEPER_HOME", str(home))
+    # File history spawns a watchdog observer and threads when the app's
+    # lifespan runs. Unit tests drive HistoryService directly instead.
+    monkeypatch.setenv("KEEPER_FILE_HISTORY", "0")
     # Prompts list the user's home skill folders; point them at an empty
     # folder so a developer's own ~/.agents / ~/.claude skills never leak
     # into a test (Orbital's ORBITAL_SKILLS_HOME does the same).
