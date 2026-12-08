@@ -1,5 +1,6 @@
 # keeper — 项目级持久化 Agent（CLI）
 # Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Claude Agent SDK 助手：原生 CLI 查找 + 工具风险分级。

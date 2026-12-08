@@ -1,5 +1,6 @@
 # keeper — project-level persistent agent
 # Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Codex live journeys — ported from Orbital's

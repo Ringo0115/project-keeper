@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M4 纯函数：token 估算、切点、摘要输入、保真与降级、配置。"""
 
 from __future__ import annotations

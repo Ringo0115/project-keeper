@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Real provider routes for the Settings → model service page.
 
 ``GET /providers`` and ``/providers/catalog`` serve keeper's four presets;

@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """任务队列跨进程锁：真起 python 进程验证互斥、释放、陈旧锁与双 running。"""
 
 from __future__ import annotations

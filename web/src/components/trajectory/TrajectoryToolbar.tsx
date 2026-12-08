@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Trajectory toolbar: timeline scale, whole-ledger folds and the live search
 // query. Its controls mirror dsh's 时长 / 轮次 / 调用, minus 子调用 — keeper's
 // tools do not nest. Folding is visual only; the host projection is unchanged.

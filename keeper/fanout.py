@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """fanout 批次记录：一次并行派发的落盘状态 + 只收尾一次。
 
 对齐 upstream 的 ``agent_os/daemon_v2/fanout.py``：一组并行任务由

@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // The fixed timing overview above the ledger: three lanes (input / model /
 // tool) projected left-to-right. Two scales mirror dsh's 时长 toggle:
 //   - actual: the session's wall-clock domain (or the zoomed window), so idle

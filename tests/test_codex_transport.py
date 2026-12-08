@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Batch 3：Codex app-server transport 单测（假 app-server，不启真实 CLI）。"""
 
 from __future__ import annotations

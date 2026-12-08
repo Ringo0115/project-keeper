@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.1b：pinned 的代码级保护（改 / 移 / 删 / 转档都从备份回滚）。"""
 
 import pytest

@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.1b：agent 主动 checkpoint 的请求标记。
 
 会话中的 agent 只能“请求”整理，不能直接跑整理：工具把请求写到

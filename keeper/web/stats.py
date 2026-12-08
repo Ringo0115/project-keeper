@@ -1,3 +1,8 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Read a session's persisted status-bar projection without loading messages.
 
 The web endpoint is used for sessions no live ``SessionRuntime`` owns (the

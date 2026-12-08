@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """三级权限模式，参照 deepseek harness 的 sandbox/preset 模型。
 
 对外只暴露一个用户可选的 ``PermissionMode``（预设），内部同时收紧两件事：

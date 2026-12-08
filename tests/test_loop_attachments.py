@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """U6: the loop keeps plain text on disk but sends image blocks to the model."""
 
 from __future__ import annotations

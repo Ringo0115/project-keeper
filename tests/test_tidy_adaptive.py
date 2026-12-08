@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.1b：自适应冷却（连续 no-change 只延长、不缩短基础闸门）。"""
 
 import asyncio

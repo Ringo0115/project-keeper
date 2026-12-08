@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M6 R5：worker 输入拼装。
 
 只拼字符串，不起进程、不做派发、不做审批。路径一律用绝对路径，读路径

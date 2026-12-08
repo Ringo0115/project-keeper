@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Ledger row packing shared by the view (height math for virtualization) and
 // the turn renderer. Every ledger row is exactly 38px, every step boundary
 // 26px, and every turn header exactly 32px (single-line, border-box), so a

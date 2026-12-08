@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Static provider catalog for the web Settings → model service page.
 
 keeper's protocol layer supports four wire protocols — OpenAI Chat

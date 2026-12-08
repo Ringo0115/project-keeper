@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """项目运行时记忆：目标项目的 keeper/ 下的 Markdown 文件。
 
 一条 entry = 一个顶层 ``- `` bullet；缩进行是它的细节；``## `` 是主题分组。

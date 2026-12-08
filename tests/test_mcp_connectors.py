@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """keeper's MCP connector store, tool reflection, and result rendering."""
 
 from __future__ import annotations

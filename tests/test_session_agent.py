@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """会话归属与 pin 元数据（D-046 / D-047）的持久化测试。"""
 
 from __future__ import annotations

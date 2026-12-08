@@ -1,5 +1,5 @@
 // keeper — persistent project memory for AI agents
-// Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 /** The executable a command runs: its first token (spec 117 D5). */

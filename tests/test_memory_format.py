@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.0 存储层：entry id、时间戳、预算与注入视图。"""
 
 import hashlib

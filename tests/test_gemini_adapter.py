@@ -1,3 +1,8 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Gemini API: message/tool translation, response parsing and streaming."""
 
 from __future__ import annotations

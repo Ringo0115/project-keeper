@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """设置页子 agent：真实检测、安装提示、locate 与参数配置。
 
 前端 ``SubAgentSettings.tsx`` 的 ``SubAgentEntry`` 形状来自 keeper 的

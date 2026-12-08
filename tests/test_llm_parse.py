@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """LLM 客户端解析：finish_reason 必须保留，摘要层用它识别被截断的响应。"""
 
 from __future__ import annotations

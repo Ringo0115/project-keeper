@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.1b：预算按 worker 上下文窗口缩放（只影响预算，不改口径）。"""
 
 import keeper.memory as memory

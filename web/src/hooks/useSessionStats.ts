@@ -1,3 +1,8 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Per-session status-bar projection. The host is the only place that folds
 // steps/usage/context; this hook reads the finished value over HTTP and
 // applies live `chat.stats` pushes. It never derives numbers from the

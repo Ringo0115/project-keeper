@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Shared JSON-container parsing for the trajectory inspector: a payload is
 // only worth a JSON tree when it parses to an object or array.
 

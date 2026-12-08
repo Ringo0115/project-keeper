@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """system prompt 的工具清单和规则必须从 registry 生成，避免和 tools schema 漂移。"""
 
 from __future__ import annotations

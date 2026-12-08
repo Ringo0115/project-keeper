@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Batch 1：Claude Code SDK transport 单测（假 SDK，不启真实 CLI）。"""
 
 from __future__ import annotations

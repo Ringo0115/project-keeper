@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """跨进程 LLM 请求不在 keeper 内本地排队（真实 HTTP + 两个子进程）。
 
 这是 M5.1b 后台整理可行性评估的常驻回归：后台整理请求在飞时，前台会话

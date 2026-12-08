@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M4 loop 集成：阈值、摘要调用、JSONL compaction、resume 与失败降级。
 
 全部使用 fake LLM / 本地工具，不联网。

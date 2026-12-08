@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """workspace-write 越界写的完整链路：review → 审批 → 一次性放行执行。"""
 
 import asyncio

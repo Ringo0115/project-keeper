@@ -1,5 +1,6 @@
 # keeper — 项目级持久化 Agent（桌面 / Web / CLI）
 # Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Claude Code 会话 transport（claude-agent-sdk / stream-json）。

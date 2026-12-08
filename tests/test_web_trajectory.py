@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Trajectory projection: turn grouping, row timing/tokens and edge cases.
 
 The projection is pure over the records ``keeper/session.py`` already writes,

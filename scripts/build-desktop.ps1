@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
 # keeper desktop build — mirrors keeper's scripts/build-desktop.sh
 # (SPA copy step from line 26: the frozen app resolves web/ next to the exe).
 # Run from anywhere: powershell -File scripts/build-desktop.ps1

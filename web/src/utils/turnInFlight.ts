@@ -1,5 +1,6 @@
 // keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Spec 185: the one answer to "is a turn in flight for the session I am

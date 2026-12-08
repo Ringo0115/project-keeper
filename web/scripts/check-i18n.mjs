@@ -1,5 +1,6 @@
 // keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Validates web/src/i18n/strings.ts. Run from repo root: node web/scripts/check-i18n.mjs

@@ -1,3 +1,8 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Trajectory tab data: the host projects the session JSONL into turn
 // sections; this hook reads it over HTTP and refreshes it while the session
 // runs. Live updates ride the existing `chat.stats` push (one per step) and

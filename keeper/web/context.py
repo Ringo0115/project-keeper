@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """项目上下文面板的数据：把 keeper 的磁盘状态翻译成前端的 ProjectPageData。
 
 为什么单独成模块：``web/app.py`` 只负责路由和线程切换，真正阻塞的磁盘读

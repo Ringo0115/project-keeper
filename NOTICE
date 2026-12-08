@@ -1,0 +1,43 @@
+keeper — 项目级持久化 Agent（桌面 / Web / CLI）
+Copyright (C) 2026 keeper contributors
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+The full text of the GNU General Public License v3.0 is in the LICENSE file.
+
+This distribution includes portions derived from other works:
+
+  * Orbital — https://github.com/zqiren/Orbital
+    Copyright (C) 2026 Orbital Contributors
+    Licensed under GPL-3.0-or-later.
+    The web frontend is ported from Orbital's web UI; a number of backend
+    utilities, provider adapters and transports are adapted from Orbital.
+    See ATTRIBUTION.md for the file lists and the audited upstream commit.
+
+  * pi-agent — https://github.com/earendil-works/pi
+    Copyright (c) 2025 Mario Zechner
+    Licensed under the MIT License.
+    Ported portions: keeper/compaction.py, keeper/tools/fs.py,
+    keeper/loop.py, keeper/message_queue.py.
+    The full MIT permission notice is reproduced in ATTRIBUTION.md.
+
+  * The project page under web/src/vendor/project-page/ is a byte-identical
+    vendored copy from the Orbital plugin repository, commit 5017abe,
+    licensed under GPL-3.0-or-later and copyright 2026 Orbital Contributors.
+    That repository has no public URL; the copy was obtained through
+    Orbital's vendor directory. It is guarded by MANIFEST.json and is not
+    edited in this tree.
+
+keeper is an independent project and is not affiliated with, endorsed by,
+or sponsored by the Orbital or pi-agent projects.

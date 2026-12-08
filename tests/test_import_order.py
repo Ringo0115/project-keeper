@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """回归：keeper.tidy 必须能作为第一个导入的 keeper 模块。
 
 修复前 ``keeper.tidy`` -> ``keeper.tools.base`` 会触发包初始化

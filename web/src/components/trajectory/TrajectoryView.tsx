@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // The 轨迹 surface: a toolbar (scale, folds, search), the interactive timing
 // overview, the turn-aware ledger, and a right-side inspector for the
 // selected row. The host owns the projection; this component fetches it and

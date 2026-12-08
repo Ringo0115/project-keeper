@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M6 R3：worker 名册与 R11 私有记忆路径。
 
 名册是静态数据，渲染进管理者 prompt，由模型选择；不做打分路由，也不做

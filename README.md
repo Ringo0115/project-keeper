@@ -205,7 +205,7 @@ keeper project use api
 
 ## 不做
 
-Web UI、后台常驻服务、OS 级沙箱、向量库 / RAG、外部事件触发器（GitHub / 飞书 / 日历）、递归的内部子 agent（管理者可以派发，worker 不能再派）。
+后台常驻服务、OS 级沙箱、向量库 / RAG、外部事件触发器（GitHub / 飞书 / 日历）、递归的内部子 agent（管理者可以派发，worker 不能再派）。
 
 ## 已知限制
 
@@ -213,6 +213,19 @@ Web UI、后台常驻服务、OS 级沙箱、向量库 / RAG、外部事件触�
 - **中断重跑不幂等**：worker 在改动落盘前被中断，恢复后会重新执行同一批改动，可能重复修改文件。
 - **fanout 并发交付误判**：并行子任务的 `allowed` 写范围重叠时，交付判定依据的是全工作区前后指纹差，兄弟任务的写入可能把零改动任务误判成 done + verified；keeper 自己的批次记录与兄弟任务日志也可能被误报为越界改动（仅提示级，不会还原）。管理者验收时须自行核对产物归属；单发派发不受此影响。
 - **队列任务的越界提示误报**：`keeper task run` / `keeper task retry` 不限定可写范围，外部 worker 自己的合法交付会在完成摘要里被提示为「检测到 allowed 范围外改动」。仅提示文字，不影响成功 / 失败判定，也不会还原文件，可忽略；管理者派发（`dispatch_task` / fanout）指定了 `allowed`，不受此影响。
+
+## License
+
+keeper 以 GNU General Public License v3.0 或更高版本发布（`GPL-3.0-or-later`）。完整条款见 [LICENSE](LICENSE)，版权与第三方声明见 [NOTICE](NOTICE) 和 [ATTRIBUTION.md](ATTRIBUTION.md)。
+
+keeper 是独立项目，与 Orbital、pi-agent 没有隶属或背书关系。
+
+## 来源与致谢
+
+- **Orbital**（GPL-3.0-or-later，© 2026 Orbital Contributors）：Web 前端移植自 Orbital 的 Web UI；部分后端工具、provider adapter 和 transport 改编自 Orbital。逐文件版权头保留在源码中，完整清单见 [ATTRIBUTION.md](ATTRIBUTION.md)。
+- **pi-agent**（MIT，© 2025 Mario Zechner）：压缩、消息队列、循环与工具输出的部分实现移植自 pi-agent；MIT 许可全文见 [ATTRIBUTION.md](ATTRIBUTION.md)。
+- **DeepSeek Harness**（MIT）：四种协议与提供商设置的设计参考，未复制代码。
+- `web/src/vendor/project-page/` 是 Orbital plugin 仓库的字节级 vendored copy（commit `5017abe`，GPL-3.0-or-later），由 `MANIFEST.json` 校验，请勿手改。
 
 ## 开发
 

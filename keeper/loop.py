@@ -1,3 +1,9 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2025 Mario Zechner (pi-agent, MIT)
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: MIT AND GPL-3.0-or-later
+# Design reference: Orbital (GPL-3.0-or-later).
+
 """Agent 主循环：组装上下文 → 调模型 → 执行工具 → 回灌 → 停机判断。"""
 
 from __future__ import annotations

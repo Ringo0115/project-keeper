@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Status-bar fold tests: the nine boundary cases from the port brief.
 
 The fold is pure; these tests drive synthetic event sequences and assert the

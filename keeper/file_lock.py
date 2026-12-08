@@ -1,3 +1,8 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """跨进程文件锁：Windows 用 ``msvcrt.locking``，POSIX 用 ``fcntl.flock``。
 
 照 upstream 的 ``agent_os/utils/file_lock.py``：锁由操作系统持有，进程一死

@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """受限 shell 工具：argv 数组、命令白名单、固定 cwd、超时与输出截断。
 
 永远不使用 shell=True，所以参数里的 `;` `&&` `|` 都只是普通字符串。

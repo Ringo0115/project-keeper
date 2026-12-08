@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M6 R1：全局项目注册表与项目选择。
 
 注册表是 ``KEEPER_HOME/projects.json``（默认 ``~/.keeper``），只记录

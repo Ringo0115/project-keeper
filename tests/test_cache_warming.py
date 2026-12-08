@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Prompt-cache warming policy (keeper/cache_warming.py)."""
 
 from __future__ import annotations

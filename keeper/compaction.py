@@ -1,3 +1,8 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2025 Mario Zechner (pi-agent, MIT)
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: MIT AND GPL-3.0-or-later
+
 """M4 最小压缩：token 估算、切点选择、六段摘要。
 
 切点与 split-turn 组合移植自 pi-agent（MIT，Copyright (c) 2025 Mario

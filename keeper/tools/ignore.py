@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """项目遍历的忽略规则：常见产物目录 + 根 ``.gitignore`` 的简化解析。
 
 ``SearchTool`` / ``GlobTool`` / ``ListDirTool`` 共用同一套规则，避免三处

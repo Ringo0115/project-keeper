@@ -1,3 +1,8 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """测试隔离：每个用例使用独立的 KEEPER_HOME，绝不读写真实 ~/.keeper。"""
 
 from __future__ import annotations

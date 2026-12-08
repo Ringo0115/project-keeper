@@ -1,5 +1,6 @@
 # keeper — persistent project memory for AI agents
 # Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """Lenient text reading for anything that goes into the prompt (spec 141 §1 A).

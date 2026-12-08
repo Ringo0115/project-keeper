@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """全局设置 → 子 agent：真实检测、安装提示与 locate。
 
 这一批只覆盖「未安装」卡片：在 PATH（或用户指定的 locate 覆盖）里找到

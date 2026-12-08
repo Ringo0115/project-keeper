@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M3 持久任务队列：tasks.json 的模型、原子写、状态机与启动恢复。
 
 设计要点：

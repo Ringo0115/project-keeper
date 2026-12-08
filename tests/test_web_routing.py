@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """项目路由规则：Web 设置落盘，并以动态 section 进入管理者上下文。"""
 
 from __future__ import annotations

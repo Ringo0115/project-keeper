@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Live performance/usage detail preference. The durable value lives in
 // `PUT /api/v2/settings` (`performance_usage`), defaulting to `detailed` like
 // the reference; a module-level store lets the settings row and the composer

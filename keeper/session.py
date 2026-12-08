@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """会话持久化：JSONL 只追加，支持加载续跑。"""
 
 from __future__ import annotations

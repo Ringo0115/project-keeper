@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """U7：回复逐字流式——loop 边收边发增量，桥接不再重复整段。"""
 
 from __future__ import annotations

@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.1b：agent 主动请求记忆整理（checkpoint）。
 
 工具只写 ``.agent/memory/.tidy-request.json`` 请求标记；不整理、不写记忆、

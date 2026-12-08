@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """精确替换文件里的一段文本（只写目标段落，不重写整个文件）。"""
 
 from __future__ import annotations

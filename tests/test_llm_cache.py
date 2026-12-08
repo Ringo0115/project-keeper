@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Prompt-cache markers and session-affinity headers (pi/dsh parity)."""
 
 from __future__ import annotations

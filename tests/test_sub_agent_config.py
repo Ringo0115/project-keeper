@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """per-agent 配置存储与 ``keeper agent`` 命令行。
 
 契约测试照搬 E:\\study\\keeper\\tests\\unit\\test_cursor_sub_agent_config.py

@@ -1,5 +1,6 @@
 // keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // One-time generator: docs/i18n/ui-terms.zh-Hans.csv -> web/src/i18n/strings.ts

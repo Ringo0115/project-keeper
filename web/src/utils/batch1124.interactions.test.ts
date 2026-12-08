@@ -1,5 +1,6 @@
 // keeper — persistent project memory for AI agents
 // Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Batch 1124: specs 195 (dispatch cards) × 197 (usage-limit row) on reload.

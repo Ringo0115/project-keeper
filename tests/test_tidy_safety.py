@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.0 整理安全网：备份、守恒、恢复、INDEX、run record。"""
 
 from datetime import datetime, timedelta

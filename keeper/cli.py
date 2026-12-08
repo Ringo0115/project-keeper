@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """CLI 入口：解析参数、渲染事件、交互模式、M3 任务子命令。"""
 
 from __future__ import annotations

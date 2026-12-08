@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.0 切片 5：自动触发（启动提示、会话 / attempt 结束整理、开关）。"""
 
 import asyncio

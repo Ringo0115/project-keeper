@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """system prompt。静态说明在前，项目记忆拼在最后，任务块再拼在记忆之后。"""
 
 from __future__ import annotations

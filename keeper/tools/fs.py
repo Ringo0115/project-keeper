@@ -1,3 +1,8 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2025 Mario Zechner (pi-agent, MIT)
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: MIT AND GPL-3.0-or-later
+
 """文件系统工具：读、列目录、写、文本搜索。所有路径限制在项目根目录内。"""
 
 from __future__ import annotations

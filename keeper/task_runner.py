@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M3 编排：选 session → 修 dangling tool_call → 落盘 running → 跑一次 attempt。
 
 这里不写死 CLI 细节：prepare_task_run / run_task_once 都可以注入 FakeLLM、

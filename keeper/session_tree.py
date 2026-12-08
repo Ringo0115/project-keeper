@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """会话树：append-only JSONL 上的 id / parent_id 与 leaf 指针。
 
 keeper 原来的会话文件是纯线性的：一行一条消息，加载时按文件顺序回放。

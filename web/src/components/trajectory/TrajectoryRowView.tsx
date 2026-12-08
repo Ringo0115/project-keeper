@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // One ledger row of the trajectory: user / assistant / tool / compaction /
 // note / system / context. Clicking a row opens the inspector beside the
 // ledger; the row itself stays a compact 38px line (type, summary, time,

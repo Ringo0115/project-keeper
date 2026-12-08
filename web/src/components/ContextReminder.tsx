@@ -1,3 +1,8 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Context reminder: appears once the session reaches 70% of the model window.
 // The three outcomes mirror the composer commands /new, /compact and ignore.
 // It is a non-blocking card, not a modal, so typing never stops.

@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """complete_task / block_task：任务簿记工具。
 
 两个工具在构造时绑定本次 task_id，模型不能传任意 id；它们只在任务运行期间

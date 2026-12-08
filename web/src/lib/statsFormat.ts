@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Status-bar number formatting, ported from the reference's token-format.ts.
 // The cache-hit helper is deliberately integer-math: a partial hit must never
 // round up to 100%, or the reading lies about whether the cache worked.

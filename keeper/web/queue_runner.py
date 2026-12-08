@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Web 队列执行驱动：把 Start / Stop 接到 keeper 的真实执行路径。
 
 为什么需要这一层：

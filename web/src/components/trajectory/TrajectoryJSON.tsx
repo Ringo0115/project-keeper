@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // A compact JSON tree for the trajectory inspector: objects and arrays fold,
 // primitives stay on one line. Mirrors dsh's JsonTree without pulling in an
 // editor-grade viewer; long strings keep their newlines but wrap.

@@ -1,3 +1,8 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 /**
  * Batch 1110 item 2: the goals card's 需要改 / "Needs changes" option used to
  * be sent bare, so the worker spent a turn asking what was wrong and the

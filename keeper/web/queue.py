@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Web 队列面板与 keeper tasks.json 之间的映射。
 
 这里只做纯数据转换与快照读取，不做执行调度：Web 端看到的队列就是

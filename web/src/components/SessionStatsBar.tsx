@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Composer status bar. The host folds the session's append-only event log and
 // sends finished values; this file only formats them and renders. Nothing here
 // counts rendered messages, so paging/compaction cannot make the numbers drift.

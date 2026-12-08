@@ -1,5 +1,6 @@
 # keeper — 项目级持久化 Agent（桌面 / Web / CLI）
 # Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 """进程内的子 agent 订阅额度快照（spec 099 的 keeper 版）。

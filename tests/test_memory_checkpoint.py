@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.1b：agent 主动 checkpoint（只请求 / 标记，不直接整理）。"""
 
 import asyncio

@@ -1,3 +1,7 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Turn chrome for the trajectory ledger: a sticky "第 N 轮" bar with the
 // turn's steps/wall-clock/aggregate model and tool time, then its rows.
 // "loose" sections are rows the file recorded outside any turn (the system

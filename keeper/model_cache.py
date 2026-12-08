@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Minimal model cache profile (ported from pi's model catalog).
 
 pi keeps prompt-cache TTLs and prices in its model catalog; keeper has no

@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Session-scoped worker runtime: one external agent session over a transport.
 
 D-046: every chat session has its own runtime. A session whose metadata says

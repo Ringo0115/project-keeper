@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """审批策略：按权限模式决定「能不能做、要不要问」。
 
 ``review`` 是纯函数：输入工具、危险等级、参数、项目根和权限模式，输出

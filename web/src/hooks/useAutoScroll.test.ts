@@ -1,3 +1,8 @@
+// keeper — persistent project memory for AI agents
+// Copyright (C) 2026 Orbital Contributors
+// Copyright (C) 2026 keeper contributors
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
 // Unit tests for the auto-follow arbiter (backlog #44).
 //
 // jsdom cannot measure real layout, so every test stubs the scroll

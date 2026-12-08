@@ -1,3 +1,8 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 Orbital Contributors
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """工具协议。
 
 核心约定：execute 永不抛异常。失败也返回 ToolResult，错误文本以 ERROR: 开头，

@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """内核产出的事件。loop 只 yield 事件，渲染交给调用方。"""
 
 from __future__ import annotations

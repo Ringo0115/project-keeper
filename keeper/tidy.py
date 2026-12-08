@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.0 记忆整理的安全网：备份、id 守恒、丢失恢复、INDEX 与 run record。
 
 本模块不调用 LLM；整理员一轮在后续切片接进来。所有写盘都走

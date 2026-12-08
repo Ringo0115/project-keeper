@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Web queue API: Orbital-parity fields and the real agents/available list."""
 
 from __future__ import annotations

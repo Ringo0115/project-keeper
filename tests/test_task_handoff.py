@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M6 R7/R8：队列指派、attempt 记录、交接与换 worker 重试。"""
 
 from __future__ import annotations

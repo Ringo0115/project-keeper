@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Layer-1 memory: keeper/ location, format contracts, per-run refresh."""
 
 from __future__ import annotations

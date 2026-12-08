@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """M5.1b 边界：同步整理遇到另一个 CLI 时的现有闸门。
 
 跨进程只保证“整理与整理 / update_memory”互斥；它不阻止另一个仍有活动

@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """整理员一轮专用的记忆工具：只读写项目 ``keeper/`` 下的 Markdown。
 
 和用户会话的 update_memory 不同，这里的写入不弹终端审批；由

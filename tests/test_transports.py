@@ -1,3 +1,7 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 """Batch 0 transport 接口单测：只测协议形状，不接真实 CLI。"""
 
 from __future__ import annotations
