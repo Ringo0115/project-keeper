@@ -158,10 +158,11 @@ class HistoryStore:
         return digest
 
     def get_blob(self, sha: str) -> bytes | None:
-        try:
-            return self.blob_path(sha).read_bytes()
-        except OSError:
-            return None
+        with self.lock:
+            try:
+                return self.blob_path(sha).read_bytes()
+            except OSError:
+                return None
 
     # ---------- queries ----------
 

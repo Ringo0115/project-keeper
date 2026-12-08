@@ -95,6 +95,9 @@ def is_denied(rel: str) -> bool:
     parts = PurePosixPath(rel).parts
     if any(part in DENIED_DIRS for part in parts):
         return True
+    # Memory tidy backups are internal and potentially thousands of files.
+    if len(parts) >= 2 and parts[0] == "keeper" and parts[1] == "backups":
+        return True
     # Office/editor lock files: transient siblings of the real document.
     if parts and parts[-1].startswith("~$"):
         return True

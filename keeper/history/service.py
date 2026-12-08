@@ -796,8 +796,10 @@ class HistoryService:
                 "before_sha": target_sha,
                 "turn_sha": target_sha,
                 "current_sha": current_sha,
-                "before_size": target.get("size") if target else None,
-                "turn_size": len(current_data) if current_data is not None else None,
+                # "before" is what the file is now; "turn" is what the rewind
+                # writes, so the sheet's size label reads current → target.
+                "before_size": len(current_data) if current_data is not None else None,
+                "turn_size": target.get("size") if target else None,
                 "clean": True,
                 "later_editor": None,
                 "ambiguous": False,
