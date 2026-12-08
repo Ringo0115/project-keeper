@@ -28,6 +28,12 @@ dependencies = [
     "watchdog>=3.0",
 ]
 
+[project.optional-dependencies]
+test = [
+    "pytest",
+    "psutil",
+]
+
 [project.urls]
 Repository = "https://github.com/Ringo0115/project-keeper"
 Issues = "https://github.com/Ringo0115/project-keeper/issues"
