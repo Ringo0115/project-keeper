@@ -1,7 +1,7 @@
 .agent/
 .env
 README.local
-docs/
+docs/local/
 CLAUDE.md
 AGENTS.md
 HANDOFF*.local.md
