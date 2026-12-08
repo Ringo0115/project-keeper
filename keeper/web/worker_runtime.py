@@ -307,6 +307,9 @@ class WorkerSessionRuntime:
         if self._memory is not None:
             self._memory.note_dispatch(self.project_id, self.session.session_id)
         self._broadcast_status("running")
+        # 交接 recap 必须在写入本轮用户消息与派发标记之前构建：水位线停在
+        # 上一次派发，补的是这个 agent 期间错过的对话。
+        handoff = self._handoff_block(content)
         self._persist_user(content)
         self._persist_marker(f"[Sub-agent] {self.agent} started")
         self._broadcast_sub_agent("sub_agent.dispatched",
@@ -314,7 +317,8 @@ class WorkerSessionRuntime:
         try:
             await self._ensure_started()
             self._turn_started = True
-            await self.transport.send(content)
+            await self.transport.send(
+                f"{handoff}\n\n{content}" if handoff else content)
             async for event in self.transport.read_stream():
                 self._handle_event(event)
                 if event.event_type == "turn_complete":
@@ -349,6 +353,55 @@ class WorkerSessionRuntime:
                 self.status = "running"
             self._dispatch_id = None
             self._turn_started = False
+
+    def _handoff_block(self, content: str) -> str:
+        """给这个执行体补上继承提示、对话增量与完成记录。
+
+        对齐 Orbital 的两条通道：记忆只给路径（不内联正文），对话增量
+        按派发水位线裁剪，完成记录取项目里最近 done 的任务。整块只在
+        执行体第一次派发时带记忆与完成记录，之后每轮只补对话增量。
+        失败绝不影响本轮派发。
+        """
+        try:
+            from keeper.handoff import (
+                build_completed_block,
+                build_handoff_recap,
+                build_memory_block,
+                handoff_budget_bytes,
+                recent_completions,
+            )
+
+            first_dispatch = self.transport is None or self._needs_start
+            native_id, _ = self.session.native_session_for(self.agent)
+            # transport 还活着 = 上一次派发之后线程一直在续，按续跑处理；
+            # 否则看有没有可恢复的原生线程，没有就是全新线程。
+            live = self.transport is not None and not self._needs_start
+            fresh = False if live else native_id is None
+            budget = handoff_budget_bytes(
+                message_bytes=len(content.encode("utf-8")),
+                reported=getattr(self.transport, "reported_context", None),
+            )
+            parts: list[str] = []
+            if first_dispatch:
+                parts.append(build_memory_block(self.root, self.agent))
+            recap = build_handoff_recap(
+                self.session.messages,
+                self.agent,
+                fresh=fresh,
+                chat_log_path=str(self.session.path),
+                budget_bytes=budget,
+            )
+            if recap:
+                parts.append(recap)
+            if first_dispatch:
+                completed = build_completed_block(
+                    recent_completions(self.root))
+                if completed:
+                    parts.append(completed)
+            return "\n\n".join(part for part in parts if part)
+        except Exception:  # noqa: BLE001 — 交接块不能阻断派发
+            logger.warning("handoff block failed", exc_info=True)
+            return ""
 
     def _persist_marker(self, text: str) -> None:
         self.session.append({
@@ -431,7 +484,7 @@ class WorkerSessionRuntime:
         self._needs_start = False
         native = self.transport.session_id
         if native:
-            self.session.set_native_session(native)
+            self.session.set_native_session(native, agent=self.agent)
 
     def _handle_event(self, event: TransportEvent) -> None:
         kind = event.event_type
@@ -482,9 +535,11 @@ class WorkerSessionRuntime:
         if transport is None:
             return
         seen = getattr(transport, "seen_native_uuids", None)
+        native_id, stored_seen = self.session.native_session_for(self.agent)
         self.session.set_native_session(
-            transport.session_id or self.session.native_session_id,
-            seen if isinstance(seen, (set, frozenset)) else None,
+            transport.session_id or native_id,
+            seen if isinstance(seen, (set, frozenset)) else stored_seen,
+            agent=self.agent,
         )
 
     # ---------- broadcasts / transport factory ----------
@@ -512,7 +567,7 @@ class WorkerSessionRuntime:
         })
 
     def _on_thread_started(self, thread_id: str) -> None:
-        self.session.set_native_session(thread_id)
+        self.session.set_native_session(thread_id, agent=self.agent)
 
     def _on_permission_resolved(
         self, permission_id: str, approved: bool, reason: str
@@ -566,17 +621,20 @@ class WorkerSessionRuntime:
 
         model = pick("model")
         effort = pick("effort")
+        # 原生线程按 agent 分开取：管理者会话被 pin 时，同一个会话里
+        # Claude 和 Codex 各有自己的线程，不能互相 resume。
+        native_id, native_seen = self.session.native_session_for(slug)
         if slug == "claude-code":
             from keeper.transports.claude_sdk_transport import ClaudeSDKTransport
             transport = ClaudeSDKTransport(
                 model=model,
                 effort=effort,
-                resume_session_id=self.session.native_session_id,
+                resume_session_id=native_id,
                 approval_mode="interactive",
                 permission_sink=self._on_permission_resolved,
                 thread_sink=self._on_thread_started,
                 rate_limit_sink=self._record_rate_limit,
-                seen_native_uuids=self.session.seen_native_uuids,
+                seen_native_uuids=native_seen,
             )
             self._attach_mcp_sink(transport, slug)
             return transport, argv
@@ -585,7 +643,7 @@ class WorkerSessionRuntime:
             transport = CodexAppServerTransport(
                 model=model,
                 effort=effort,
-                resume_thread_id=self.session.native_session_id,
+                resume_thread_id=native_id,
                 approval_mode="interactive",
                 permission_sink=self._on_permission_resolved,
                 thread_sink=self._on_thread_started,

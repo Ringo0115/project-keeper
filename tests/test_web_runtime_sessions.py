@@ -121,28 +121,28 @@ def test_sessions_are_isolated_and_events_carry_their_session(
                 "status": "started", "nonce": None}
             await worker.task
 
-            assert worker.transport.sent == ["hello"]
+            # 首次派发带继承提示；fake transport 回显整段 prompt。
+            assert len(worker.transport.sent) == 1
+            assert worker.transport.sent[0].endswith("hello")
+            assert "## 项目记忆" in worker.transport.sent[0]
             assert worker.last_terminal_event == "success"
-            assert worker.session.messages == [
-                {"role": "user", "content": "hello", "target": "claude-code"},
-                {
-                    "role": "system",
-                    "source": "daemon",
-                    "content": "[Sub-agent] claude-code started",
-                },
-                {
-                    "role": "assistant",
-                    "content": "echo:hello",
-                    "source": "sub_agent",
-                    "sub_agent_handle": "claude-code",
-                },
-                {
-                    "role": "system",
-                    "source": "daemon",
-                    "content": ("[Sub-agent] claude-code completed. "
-                                "Summary: echo:hello"),
-                },
-            ]
+            messages = worker.session.messages
+            assert messages[0] == {
+                "role": "user", "content": "hello", "target": "claude-code"}
+            assert messages[1] == {
+                "role": "system",
+                "source": "daemon",
+                "content": "[Sub-agent] claude-code started",
+            }
+            assert messages[2]["role"] == "assistant"
+            assert messages[2]["source"] == "sub_agent"
+            assert messages[2]["sub_agent_handle"] == "claude-code"
+            assert messages[2]["content"].startswith("echo:")
+            assert messages[2]["content"].endswith("hello")
+            assert messages[3]["content"].startswith(
+                "[Sub-agent] claude-code completed. Summary: echo:")
+            assert messages[3]["content"].endswith("hello")
+            assert len(messages) == 4
             assert manager.session.messages == []
 
             session_ids = {payload.get("session_id") for _, payload in ws.events}

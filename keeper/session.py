@@ -95,6 +95,34 @@ def _clean_uuid_list(value: Any) -> frozenset[str]:
         item for item in value if isinstance(item, str) and item)
 
 
+def _clean_native_sessions(value: Any) -> dict[str, dict[str, Any]]:
+    """``{slug: {session_id, seen}}``：每个 agent 自己的原生线程。
+
+    管理者会话被 pin 时，同一个会话会先后交给多个 agent；原生线程 id 必须
+    按 agent 分开存，否则换执行体时会拿另一个 agent 的 id 去 resume。
+    """
+    if not isinstance(value, dict):
+        return {}
+    sessions: dict[str, dict[str, Any]] = {}
+    for slug, record in value.items():
+        if not isinstance(slug, str) or not slug or not isinstance(record, dict):
+            continue
+        session_id = _clean_native_id(record.get("session_id"))
+        seen = _clean_uuid_list(record.get("seen"))
+        if session_id is None and not seen:
+            continue
+        sessions[slug] = {"session_id": session_id, "seen": sorted(seen)}
+    return sessions
+
+
+def _read_meta_native_sessions(
+    record: dict[str, Any], current: dict[str, dict[str, Any]]
+) -> dict[str, dict[str, Any]]:
+    if "native_sessions" in record:
+        return _clean_native_sessions(record.get("native_sessions"))
+    return current
+
+
 def _clean_params(value: Any) -> dict[str, dict[str, str]]:
     """``{slug: {model, effort}}``；只保留非空字符串值。"""
     if not isinstance(value, dict):
@@ -210,8 +238,9 @@ def read_session_meta(path: Path) -> dict[str, Any]:
     """低成本读取一个会话的展示/路由元数据（不建 append 句柄）。
 
     返回 ``agent`` / ``pinned_target`` / ``name`` / ``pinned`` /
-    ``native_session_id``；旧文件缺字段时按 ``meta`` 行的 model 推断
-    ``agent``。会话列表与 PATCH 都用它，避免为了几个字段整份回放。
+    ``native_session_id`` / ``native_sessions``；旧文件缺字段时按 ``meta``
+    行的 model 推断 ``agent``。会话列表与 PATCH 都用它，避免为了几个字段
+    整份回放。
     """
     path = Path(path)
     meta: dict[str, Any] = {}
@@ -220,6 +249,7 @@ def read_session_meta(path: Path) -> dict[str, Any]:
     name: str | None = None
     pinned = False
     native_session_id: str | None = None
+    native_sessions: dict[str, dict[str, Any]] = {}
     sub_agent_params: dict[str, dict[str, str]] = {}
     try:
         with path.open("r", encoding="utf-8") as fh:
@@ -242,6 +272,8 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                     pinned = _read_meta_pinned_flag(record, pinned)
                     native_session_id = _read_meta_native(
                         record, native_session_id, frozenset())[0]
+                    native_sessions = _read_meta_native_sessions(
+                        record, native_sessions)
                     sub_agent_params = _read_meta_params(
                         record, sub_agent_params)
                 elif kind == "meta_update":
@@ -251,6 +283,8 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                     pinned = _read_meta_pinned_flag(record, pinned)
                     native_session_id = _read_meta_native(
                         record, native_session_id, frozenset())[0]
+                    native_sessions = _read_meta_native_sessions(
+                        record, native_sessions)
                     sub_agent_params = _read_meta_params(
                         record, sub_agent_params)
     except OSError:
@@ -261,6 +295,7 @@ def read_session_meta(path: Path) -> dict[str, Any]:
         "name": name,
         "pinned": pinned,
         "native_session_id": native_session_id,
+        "native_sessions": native_sessions,
         "sub_agent_params": sub_agent_params,
     }
 
@@ -284,6 +319,7 @@ class Session:
         pinned_target: str | None = None,
         native_session_id: str | None = None,
         seen_native_uuids: frozenset[str] | None = None,
+        native_sessions: dict[str, dict[str, Any]] | None = None,
         name: str | None = None,
         pinned: bool = False,
         sub_agent_params: dict[str, dict[str, str]] | None = None,
@@ -323,6 +359,10 @@ class Session:
             uuid for uuid in (seen_native_uuids or ())
             if isinstance(uuid, str) and uuid
         )
+        # 按 agent 分开的原生线程（管理者会话被 pin 时，同一会话会先后
+        # 交给多个执行体；D-052）。上面两个单值字段保留给 worker 自己的
+        # 会话与旧文件。
+        self.native_sessions = _clean_native_sessions(native_sessions)
         # 状态栏的折叠状态：纯 JSON、O(1) 大小，和消息日志写在同一个文件里。
         self.stats_state = stats_state if stats_state is not None else initial_state()
         self._stat_events_since_checkpoint = 0
@@ -414,6 +454,7 @@ class Session:
         pinned_target: str | None = None
         native_session_id: str | None = None
         seen_native_uuids: frozenset[str] = frozenset()
+        native_sessions: dict[str, dict[str, Any]] = {}
         name: str | None = None
         pinned = False
         sub_agent_params: dict[str, dict[str, str]] = {}
@@ -439,6 +480,8 @@ class Session:
                 pinned_target = _read_meta_pinned(record, pinned_target)
                 native_session_id, seen_native_uuids = _read_meta_native(
                     record, native_session_id, seen_native_uuids)
+                native_sessions = _read_meta_native_sessions(
+                    record, native_sessions)
                 name = _read_meta_name(record, name)
                 pinned = _read_meta_pinned_flag(record, pinned)
                 sub_agent_params = _read_meta_params(
@@ -451,6 +494,8 @@ class Session:
                 pinned_target = _read_meta_pinned(record, pinned_target)
                 native_session_id, seen_native_uuids = _read_meta_native(
                     record, native_session_id, seen_native_uuids)
+                native_sessions = _read_meta_native_sessions(
+                    record, native_sessions)
                 name = _read_meta_name(record, name)
                 pinned = _read_meta_pinned_flag(record, pinned)
                 sub_agent_params = _read_meta_params(
@@ -513,6 +558,7 @@ class Session:
             pinned_target=pinned_target,
             native_session_id=native_session_id,
             seen_native_uuids=seen_native_uuids,
+            native_sessions=native_sessions,
             name=name,
             pinned=pinned,
             sub_agent_params=sub_agent_params,
@@ -576,13 +622,46 @@ class Session:
         self,
         native_session_id: str | None,
         seen_native_uuids: frozenset[str] | None = None,
+        *,
+        agent: str | None = None,
     ) -> None:
         """记录 worker 的原生线程 id 与已消费行（append-only meta_update）。
 
+        ``agent`` 给定时写进该 agent 自己的槽位（``native_sessions``）；
+        单值字段只在会话归属就是该 agent 时同步，给旧代码与旧文件读取。
         ``seen_native_uuids=None`` 表示本次不改 uuid 集合；只有内容真的
         变化才落盘，避免每个回合追加一条大记录。
         """
         native_session_id = _clean_native_id(native_session_id)
+        if agent is not None:
+            slug = _clean_agent(agent)
+            current = self.native_sessions.get(slug) or {}
+            seen = (
+                _clean_uuid_list(current.get("seen"))
+                if seen_native_uuids is None
+                else frozenset(
+                    uuid for uuid in seen_native_uuids
+                    if isinstance(uuid, str) and uuid
+                )
+            )
+            if (
+                native_session_id == _clean_native_id(current.get("session_id"))
+                and sorted(seen) == list(current.get("seen") or [])
+            ):
+                return
+            self.native_sessions[slug] = {
+                "session_id": native_session_id,
+                "seen": sorted(seen),
+            }
+            if self.agent == slug:
+                self.native_session_id = native_session_id
+                self.seen_native_uuids = seen
+            self._write({
+                "type": "meta_update",
+                "ts": time.time(),
+                "native_sessions": self.native_sessions,
+            })
+            return
         seen = (
             self.seen_native_uuids
             if seen_native_uuids is None
@@ -600,6 +679,44 @@ class Session:
             "ts": time.time(),
             "native_session_id": native_session_id,
             "seen_native_uuids": sorted(seen),
+        })
+
+    def native_session_for(
+        self, agent: str
+    ) -> tuple[str | None, frozenset[str]]:
+        """``agent`` 自己的原生线程：``(id, 已消费 uuid)``。
+
+        管理员会话被 pin 时，每个执行体各有一条线程；旧文件只有单值
+        字段，那种情况下只有在会话归属就是该 agent 时才采用。
+        """
+        slug = _clean_agent(agent)
+        record = self.native_sessions.get(slug)
+        if record is not None:
+            return (
+                _clean_native_id(record.get("session_id")),
+                _clean_uuid_list(record.get("seen")),
+            )
+        if self.agent == slug:
+            return self.native_session_id, self.seen_native_uuids
+        return None, frozenset()
+
+    def clear_native_threads(self) -> None:
+        """丢弃所有 agent 的原生线程记录（换项目后不能续旧项目的线程）。"""
+        if (
+            self.native_session_id is None
+            and not self.seen_native_uuids
+            and not self.native_sessions
+        ):
+            return
+        self.native_session_id = None
+        self.seen_native_uuids = frozenset()
+        self.native_sessions = {}
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "native_session_id": None,
+            "seen_native_uuids": [],
+            "native_sessions": {},
         })
 
     def set_pinned_target(self, target: str | None) -> None:

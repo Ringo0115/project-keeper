@@ -339,11 +339,16 @@ def test_pinned_send_routes_through_the_shared_session(tmp_path: Path) -> None:
             assert rows[1] == {
                 "role": "system", "source": "daemon",
                 "content": "[Sub-agent] claude-code started"}
-            assert rows[2] == {
-                "role": "assistant", "content": "reply:hi",
-                "source": "sub_agent", "sub_agent_handle": "claude-code"}
+            # 首次派发会带上继承提示，fake transport 把整段 prompt 回显
+            # 进回复，所以这里只断言回复的前缀与结尾。
+            assert rows[2]["role"] == "assistant"
+            assert rows[2]["source"] == "sub_agent"
+            assert rows[2]["sub_agent_handle"] == "claude-code"
+            assert rows[2]["content"].startswith("reply:")
+            assert rows[2]["content"].endswith("hi")
             assert rows[3]["content"].startswith(
-                "[Sub-agent] claude-code completed. Summary: reply:hi")
+                "[Sub-agent] claude-code completed. Summary: reply:")
+            assert rows[3]["content"].endswith("hi")
 
             types = [payload["type"] for _, payload in ws.events]
             assert "sub_agent.dispatched" in types
@@ -351,7 +356,9 @@ def test_pinned_send_routes_through_the_shared_session(tmp_path: Path) -> None:
             assert "chat.sub_agent_message" in types
             assert "chat.stream_delta" in types  # thinking, worker: true
             assert "agent.activity" in types
-            assert transports[0].sent == ["hi"]
+            assert len(transports[0].sent) == 1
+            assert transports[0].sent[0].endswith("hi")
+            assert "## 项目记忆" in transports[0].sent[0]
             assert manager.sub_agent_entries()[0]["handle"] == "claude-code"
 
             # Unpin: the same runtime, manager again, history intact.

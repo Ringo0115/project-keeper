@@ -288,11 +288,11 @@ def move_session_file(
     except OSError as exc:
         raise MoveError("move_failed") from exc
     # Orbital spec 180 drops the parent's sub-agent thread rows. keeper keeps
-    # the native id in meta, so clear it: the moved session must not resume a
-    # worker thread that belonged to the old project.
+    # the native ids in meta, so clear them: the moved session must not resume
+    # a worker thread that belonged to the old project.
     session = Session.load(destination, destination_root)
     try:
-        session.set_native_session(None, frozenset())
+        session.clear_native_threads()
     finally:
         session.close()
     return source.stem

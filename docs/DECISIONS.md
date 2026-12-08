@@ -1169,9 +1169,10 @@
   2. 预算：整块 UTF-8 字节上限 60KB，按 transport 上报的 `(window, used)` 收缩（`reserve = max(16K, window/4)`）；装不下从旧到新淘汰、保留第一条用户消息，并注明漏掉条数与完整日志路径。
   3. `WorkerSessionRuntime._run_turn` 在写入本轮用户消息与派发标记**之前**构建 recap，拼接后交给 `transport.send`；构建失败只记日志，不阻断派发。
   4. `Session` 新增按 agent 的 `native_sessions`（`set_native_session(..., agent=)` / `native_session_for(agent)`，append-only `meta_update`）；worker runtime 的 transport 工厂按 agent 取 resume id 与已消费 uuid，避免 Claude / Codex 互相 resume。会话搬家改用 `clear_native_threads()` 清空。
-- 理由：工具调用与结果绑定执行环境，搬不过去；真正需要交接的是用户可见的对话增量。水位线用派发标记而不是完成记录，回合运行期间落进来的消息才不会漏。按 agent 存原生线程是切换能工作的前提。
+  5. 对齐 Orbital 的第二条通道：执行体**第一次派发**时另带「项目记忆」路径块（`keeper/` 下四个共享文件 + 自己的 `.agent/sub_agents/<slug>/MEMORY.md` + 已存在的 peer 记忆，只给路径不内联正文）和「最近完成记录」（项目里最近 done 的队列 attempt，最多 5 条）；之后每轮只补对话增量，不重复。Orbital 用 system prompt 传记忆，keeper 的 transport 没有统一 system prompt 通道（Codex app-server 不支持），因此把同样的路径块放进派发前置消息。
+- 理由：工具调用与结果绑定执行环境，搬不过去；真正需要交接的是用户可见的对话增量。水位线用派发标记而不是完成记录，回合运行期间落进来的消息才不会漏。按 agent 存原生线程是切换能工作的前提。记忆只给路径、完成记录只给摘要，避免把整个项目状态塞进每一轮。
 - 影响：`keeper/handoff.py`（新）、`keeper/web/worker_runtime.py`、`keeper/session.py`、`keeper/web/session_admin.py`、`tests/test_handoff.py`（新）。
-- 验证：`pytest -q` = 963 passed, 12 skipped（新增 8 个用例：水位线、原生行过滤、全量、空增量、预算裁剪、按 agent 存取、pin 切换端到端）。前端无改动。
-- 已知限制：不附原生日志路径（Orbital spec 128 的 source log 指针未做）；只覆盖 pin / worker 派发回合，steering 直接写入不补 recap；旧会话只有单值 `native_session_id` 时，非所属 agent 首次接手会新开线程并靠 recap 补齐。
+- 验证：`pytest -q` = 965 passed, 12 skipped（新增 10 个用例：水位线、原生行过滤、全量、空增量、预算裁剪、记忆路径块、完成记录块、按 agent 存取、pin 切换端到端）。前端无改动。
+- 已知限制：不附原生日志路径（Orbital spec 128 的 source log 指针未做）；记忆只给路径、完成记录只给任务摘要，不内联正文；只覆盖 pin / worker 派发回合，steering 直接写入不补 recap；旧会话只有单值 `native_session_id` 时，非所属 agent 首次接手会新开线程并靠 recap 补齐。
 - 取代：无。
 - 链接：[handoff.py](../keeper/handoff.py) · [worker_runtime.py](../keeper/web/worker_runtime.py) · Orbital `agent_os/daemon_v2/recap.py`（仅设计参考）
