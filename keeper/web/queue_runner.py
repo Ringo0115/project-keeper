@@ -428,7 +428,9 @@ class QueueRunner:
             events = run_task_once(
                 prepared,
                 llm=llm,
-                registry=_build_registry(self.root),
+                registry=_build_registry(
+                    self.root,
+                    current_session_id=prepared.session.session_id),
                 approver=self.approver,
                 max_steps=self.config.max_steps,
                 # Chat and the queue must honour the same project/global

@@ -1176,3 +1176,20 @@
 - 已知限制：不附原生日志路径（Orbital spec 128 的 source log 指针未做）；记忆只给路径、完成记录只给任务摘要，不内联正文；只覆盖 pin / worker 派发回合，steering 直接写入不补 recap；旧会话只有单值 `native_session_id` 时，非所属 agent 首次接手会新开线程并靠 recap 补齐。
 - 取代：无。
 - 链接：[handoff.py](../keeper/handoff.py) · [worker_runtime.py](../keeper/web/worker_runtime.py) · Orbital `agent_os/daemon_v2/recap.py`（仅设计参考）
+
+## D-060 跨会话检索：list_sessions / read_session
+
+- 日期：2026-12-09
+- 状态：accepted
+- 背景：多会话与 pin 切换 recap（D-059）之后，「上次怎么决定的」需要能查。此前 `keeper/session.py:list_sessions` 只是上下文装配用的函数，管理者没有检索历史会话的工具。参照 Orbital v0.27.0 `agent_os/agent/tools/sessions_tool.py` 的设计（GPL，仅借结构，未复制代码）。
+- 结论：
+  1. 新增 `keeper/tools/sessions.py`：`list_sessions` 列会话（session_id、name、agent、pinned_target、pinned、last_activity_at、first_message），`grep` 大小写不敏感、默认 limit 10（1..20），结果附 `match_count` 与最新两条片段，整包 5KB 预算；默认排除调用者，`include_self` 可开。`read_session` 按 `session_id` 打开当前分支，从最新消息往前分页（`offset` / `limit` / `next_offset`），支持 `grep` / `since`，单次结果 50KB 预算。
+  2. 只搜索 / 只读取**当前叶子路径**（`SessionTree.active_message_nodes`）：被 `/tree` 放弃的分支留在文件里，但不污染检索结果。列表的 `grep` 只收 user / assistant 说的话，不收工具输出（read_session 的 grep 才包含工具输出）。
+  3. 管理者 registry 由 `_build_registry(..., current_session_id=...)` 注册两个工具；Web runtime 传 callable（`lambda: self.session.session_id`），所以切换 / 新建会话后仍会排除当前这一条，不需要重建工具。CLI 与队列管理路径同样传入自己的会话 id。
+  4. 工具描述走 `snippet` / `guidelines` 进 system prompt：查旧事用 `list_sessions`，不要用 read_file 翻 `.agent/sessions` 日志；命中后用 `read_session` 看原文。
+- 理由：会话文件是 append-only 树，按 leaf 回放比线性扫原始行更符合当前上下文；工具按需注册（没有当前会话 id 时不出现）避免破坏 `_build_registry` 既有调用方的工具集与测试。检索结果按模型每次都要读的预算裁剪，防止一次 grep 撑爆上下文。
+- 影响：`keeper/tools/sessions.py`（新）、`keeper/cli.py`、`keeper/web/runtime.py`、`keeper/web/queue_runner.py`、`tests/test_session_tools.py`（新）、`ATTRIBUTION.md`。
+- 验证：`tests/test_session_tools.py` 13 passed；相关子集（session、session_tree、prompt_tools、web runtime、queue、cli）57 + 41 passed。
+- 已知限制：pinned worker（Claude / Codex 原生线程）还没有等价的 MCP 会话检索通道，只能在管理者侧使用；`since` 对没有时间戳的消息一律略过；会话文件不设大小上限，超长日志会整份解析。
+- 取代：无。
+- 链接：[sessions.py](../keeper/tools/sessions.py) · Orbital `agent_os/agent/tools/sessions_tool.py`（仅设计参考）

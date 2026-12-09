@@ -13,7 +13,7 @@ import sys
 import threading
 from itertools import chain
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable
 
 from keeper import __version__
 from keeper.approval import StdioApprover, SyncApproverAdapter
@@ -78,6 +78,7 @@ from keeper.tools.fs import ListDirTool, ReadFileTool, SearchTool, WriteFileTool
 from keeper.tools.glob import GlobTool
 from keeper.tools.memory import UpdateMemoryTool
 from keeper.tools.registry import Registry
+from keeper.tools.sessions import ListSessionsTool, ReadSessionTool
 from keeper.tools.shell import ShellTool
 
 
@@ -198,6 +199,8 @@ def _build_registry(
     root: Path,
     permission_mode: PermissionMode | None = None,
     read_roots: tuple[Path, ...] | list[Path] = (),
+    *,
+    current_session_id: str | Callable[[], str | None] | None = None,
 ) -> Registry:
     mode = permission_mode or DEFAULT_PERMISSION_MODE
     allow_outside = allows_outside_workspace(mode)
@@ -211,20 +214,27 @@ def _build_registry(
     # the call itself opens a session when the model invokes the tool.
     from keeper.mcp_connectors import tools_for_root
 
-    return Registry(
-        [
-            ReadFileTool(root, allow_outside=allow_outside, extra_roots=read_extra),
-            ListDirTool(root, allow_outside=allow_outside, extra_roots=read_extra),
-            WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
-            SearchTool(root, allow_outside=allow_outside, extra_roots=read_extra),
-            GlobTool(root, allow_outside=allow_outside, extra_roots=read_extra),
-            EditTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
-            UpdateMemoryTool(root),
-            RequestCheckpointTool(root),
-            ShellTool(root),
-            *tools_for_root(root),
-        ]
-    )
+    tools = [
+        ReadFileTool(root, allow_outside=allow_outside, extra_roots=read_extra),
+        ListDirTool(root, allow_outside=allow_outside, extra_roots=read_extra),
+        WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+        SearchTool(root, allow_outside=allow_outside, extra_roots=read_extra),
+        GlobTool(root, allow_outside=allow_outside, extra_roots=read_extra),
+        EditTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+        UpdateMemoryTool(root),
+        RequestCheckpointTool(root),
+        ShellTool(root),
+        *tools_for_root(root),
+    ]
+    # 跨会话检索：只有知道“当前会话是谁”时才注册，避免把调用者自己也搜进来
+    # 的默认语义落空。没有会话上下文的调用方（例如纯文件工具测试）不传，
+    # 工具集保持原样。
+    if current_session_id is not None:
+        tools.extend([
+            ListSessionsTool(root, current_session_id=current_session_id),
+            ReadSessionTool(root),
+        ])
+    return Registry(tools)
 
 
 def _manager_main(argv: list[str]) -> int:
@@ -574,7 +584,9 @@ def _execute_task(
             run_task_once(
                 prepared,
                 llm=llm,
-                registry=_build_registry(root, config.permission_mode),
+                registry=_build_registry(
+                    root, config.permission_mode,
+                    current_session_id=prepared.session.session_id),
                 approver=StdioApprover(timeout=config.approval_timeout),
                 max_steps=config.max_steps,
                 permission_mode=config.permission_mode,
@@ -1292,7 +1304,9 @@ def _chat_main(argv: list[str]) -> int:
         )
 
     llm = _make_llm(config)
-    registry = _build_registry(root, config.permission_mode)
+    registry = _build_registry(
+        root, config.permission_mode,
+        current_session_id=session.session_id)
     input_pause = threading.Event()
     keyboard_lock = threading.Lock()
     approver = StdioApprover(

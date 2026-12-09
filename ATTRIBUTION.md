@@ -80,7 +80,10 @@ Backend files derived from Orbital:
 The empty-shape web stubs, the session-tree/queue wiring and the file
 history service were written for keeper but follow Orbital's structures;
 those files carry keeper's copyright and are credited here as design
-references rather than code copies.
+references rather than code copies. `keeper/tools/sessions.py` (cross-session
+listing and search, 2026-12-09) likewise follows the design of Orbital
+v0.27.0's `agent_os/agent/tools/sessions_tool.py`, rewritten for keeper's
+JSONL record shape.
 
 ## pi-agent
 

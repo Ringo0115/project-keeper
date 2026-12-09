@@ -159,7 +159,8 @@ class SessionRuntime:
         self.permission_mode = self._resolve_permission_mode()
         self.registry = _build_registry(
             self.root, self.permission_mode,
-            read_roots=self._scope_read_roots())
+            read_roots=self._scope_read_roots(),
+            current_session_id=lambda: self.session.session_id)
         self.approver = WebApprover(self)
         self.loop = AgentLoop(
             llm=self.llm,
@@ -355,7 +356,8 @@ class SessionRuntime:
         self.permission_mode = resolved
         self.loop.permission_mode = resolved
         self.registry = _build_registry(
-            self.root, resolved, read_roots=self._scope_read_roots())
+            self.root, resolved, read_roots=self._scope_read_roots(),
+            current_session_id=lambda: self.session.session_id)
         self.loop.set_registry(self.registry)
 
     def rebuild_registry(self) -> None:
@@ -366,7 +368,8 @@ class SessionRuntime:
         """
         self.registry = _build_registry(
             self.root, self.permission_mode,
-            read_roots=self._scope_read_roots())
+            read_roots=self._scope_read_roots(),
+            current_session_id=lambda: self.session.session_id)
         self.loop.set_registry(self.registry)
         for worker in self._workers.values():
             worker.rebuild_registry()
