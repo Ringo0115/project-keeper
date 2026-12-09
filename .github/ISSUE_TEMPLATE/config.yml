@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 使用与开发文档
+    url: https://github.com/Ringo0115/project-keeper/tree/main/docs
+    about: 需求、决策、维护手册与参考资料
+  - name: 安全漏洞
+    url: https://github.com/Ringo0115/project-keeper/security/advisories/new
+    about: 请勿公开提交安全问题

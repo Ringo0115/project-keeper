@@ -1,0 +1,73 @@
+name: Bug 报告
+description: 报告可复现的缺陷
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前请先搜索已有 issue。**安全问题请不要在此提交**，见 [SECURITY.md](https://github.com/Ringo0115/project-keeper/blob/main/SECURITY.md)。
+  - type: input
+    id: version
+    attributes:
+      label: keeper 版本
+      description: 桌面版写安装包版本；源码运行可用 `python -c "import keeper; print(keeper.__version__)"`
+      placeholder: "0.3.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: 安装方式
+      options:
+        - Windows 桌面安装包
+        - 源码运行（uvicorn）
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: 操作系统
+      placeholder: "Windows 11 23H2 / macOS 15 / Ubuntu 24.04"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 越具体越好；涉及项目时说明项目类型与是否使用子 agent / MCP
+      placeholder: |
+        1. 打开 …
+        2. 点击 …
+        3. 看到 …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望行为
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际行为
+      description: 有报错时附完整堆栈或界面提示
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      description: 请先删除 API key、项目私有内容等敏感信息
+      render: shell
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 issue
+          required: true
+        - label: 我确认内容中不含真实 API key 或隐私数据
+          required: true

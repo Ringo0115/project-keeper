@@ -1,0 +1,53 @@
+name: 功能建议
+description: 提出新能力或改进
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提交前建议先看 [docs/REQUIREMENTS.md](https://github.com/Ringo0115/project-keeper/blob/main/docs/REQUIREMENTS.md) 的范围与非目标，以及 [docs/DECISIONS.md](https://github.com/Ringo0115/project-keeper/blob/main/docs/DECISIONS.md) 里是否已有相反结论。
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题
+      description: 描述场景与痛点，而不是先给实现方案
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的方案
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 考虑过的替代方案
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影响范围
+      multiple: true
+      options:
+        - 项目记忆
+        - 管理者 / 子 agent
+        - 任务队列
+        - 轨迹视图
+        - 文件历史 / 回滚
+        - 技能
+        - MCP 连接器
+        - 模型设置 / 协议
+        - 桌面壳 / 安装
+        - 文档 / 工程
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 确认
+      options:
+        - label: 我已搜索过现有 issue
+          required: true
+        - label: 这个建议没有与 docs/DECISIONS.md 中的既有决策冲突（或有冲突但说明了理由）
+          required: true
