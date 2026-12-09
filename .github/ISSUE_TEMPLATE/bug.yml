@@ -12,7 +12,7 @@ body:
     attributes:
       label: keeper 版本
       description: 桌面版写安装包版本；源码运行可用 `python -c "import keeper; print(keeper.__version__)"`
-      placeholder: "0.3.0"
+      placeholder: "0.4.0"
     validations:
       required: true
   - type: dropdown

@@ -8,12 +8,12 @@
 [Setup]
 AppId=keeper
 AppName=keeper
-AppVersion=0.3.0
+AppVersion=0.4.0
 AppPublisher=keeper
 DefaultDirName=C:\keeper
 DisableDirPage=no
 DefaultGroupName=keeper
-OutputBaseFilename=keeper-Setup-0.3.0
+OutputBaseFilename=keeper-Setup-0.4.0
 Compression=lzma2
 SolidCompression=yes
 SetupIconFile=..\assets\icon.ico

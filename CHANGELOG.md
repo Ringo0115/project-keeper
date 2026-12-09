@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-09
+
 ### Added
 
 - GitHub Actions CI：后端 `pytest -q`、前端 `npm ci && npm run build`；前端单元测试与 lint 暂为非阻塞作业。
@@ -18,4 +20,4 @@
 
 ### Notes
 
-- 首个公开 Release 计划为 `v0.4.0`。仓库内此前的 `0.3.0` 只是开发版本号，未单独发布。
+- 首个公开 Release 为 `v0.4.0`。仓库内此前的 `0.3.0` 只是开发版本号，未单独发布。
