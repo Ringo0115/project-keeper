@@ -11,9 +11,7 @@ keeper 是本地运行的 AI agent 工作台：Web 界面 + Windows 桌面壳，
 
 项目是主对象，会话不是。记忆存在项目里，所以一个 agent 做不下去时，换另一个 agent 读同一份记忆就能接着做。
 
-<!-- 建议在这里补一张 Web 界面截图：把截图存为 assets/screenshot-web.png，然后取消下面一行注释。
 <p align="center"><img src="assets/screenshot-web.png" alt="keeper Web 界面" width="900"></p>
--->
 
 ## 能力
 
