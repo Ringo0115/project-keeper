@@ -29,13 +29,19 @@ keeper 是本地运行的 AI agent 工作台：Web 界面 + Windows 桌面壳，
 
 ## 安装
 
-### 方式一：Windows 桌面版
+### 方式一：Windows 免安装版（推荐）
 
-1. 从 [Releases](https://github.com/Ringo0115/project-keeper/releases) 下载 `keeper-Setup-<version>.exe`。
-2. 双击安装（默认目录 `C:\keeper`，需要管理员权限；缺少 WebView2 时安装器会自动引导安装）。
-3. 从开始菜单或托盘启动。服务只监听 `127.0.0.1`，端口从 8000 起自动选择空闲端口。
+1. 从 [Releases](https://github.com/Ringo0115/project-keeper/releases) 下载 `keeper-v<version>-win64.zip`。
+2. 解压到任意目录，运行 `keeper.exe`。
+3. 服务只监听 `127.0.0.1`，端口从 8000 起自动选择空闲端口。Windows 11 自带 WebView2；Windows 10 若缺少运行时，请先安装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
 
-还没有预编译包时，可以自己构建：
+> 本版本未做代码签名，首次运行时 Windows SmartScreen 可能提示「未知发布者」。
+
+### 方式二：Windows 安装包（可选）
+
+Releases 中若提供 `keeper-Setup-<version>.exe`，双击安装即可（默认目录 `C:\keeper`，需要管理员权限；缺少 WebView2 时安装器会自动引导安装）。`v0.4.0` 暂未提供安装包。
+
+也可以自己构建：
 
 ```powershell
 powershell -File scripts/build-desktop.ps1
@@ -45,7 +51,7 @@ powershell -File scripts/build-desktop.ps1
 
 构建需要 Python 3.11+、Node 20+；安装包额外需要 [Inno Setup 6](https://jrsoftware.org/isinfo.php)。
 
-### 方式二：源码运行（Windows / macOS / Linux）
+### 方式三：源码运行（Windows / macOS / Linux）
 
 前置：Python 3.11+、Node 20+。
 
