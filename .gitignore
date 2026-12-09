@@ -17,3 +17,5 @@ build/
 node_modules/
 web/dist/
 web/coverage/
+installer/Output/
+installer/MicrosoftEdgeWebView2Setup.exe

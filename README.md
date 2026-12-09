@@ -39,7 +39,7 @@ keeper 是本地运行的 AI agent 工作台：Web 界面 + Windows 桌面壳，
 
 ### 方式二：Windows 安装包（可选）
 
-Releases 中若提供 `keeper-Setup-<version>.exe`，双击安装即可（默认目录 `C:\keeper`，需要管理员权限；缺少 WebView2 时安装器会自动引导安装）。`v0.4.0` 暂未提供安装包。
+Releases 中若提供 `keeper-Setup-<version>.exe`，双击安装即可（默认目录 `C:\keeper`，需要管理员权限；缺少 WebView2 时安装器会自动引导安装）。
 
 也可以自己构建：
 
