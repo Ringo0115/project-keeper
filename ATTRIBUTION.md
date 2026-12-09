@@ -21,6 +21,11 @@ summary; they are the notices that travel with the code.
 
 The web frontend under `web/` is a port of Orbital's web UI. The files
 derived from it retain Orbital's copyright line in their headers.
+
+Two frontend files were later ported from Orbital v0.27.0 (`1f828d83`),
+both with Orbital's copyright line in their headers:
+`web/src/utils/chatHistoryWindow.ts` and
+`web/src/hooks/useLoadOnTopReach.ts` (chat history pagination, 2026-12-09).
 515 files under `web/` are derived from Orbital's frontend
 (503 at >= 0.80 content similarity, 12 close
 adaptations); the remaining frontend files are keeper-specific additions.
