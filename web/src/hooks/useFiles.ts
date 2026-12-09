@@ -6,6 +6,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, apiBytes } from '../config';
 import type { DirectoryListing, FileContent, RecentFile } from '../types';
+import { useFilesSession } from './filesSession';
+
+/** Append the session id only for a worktree session (undefined otherwise). */
+function withSession(query: string, sessionId: string | undefined): string {
+  if (!sessionId) return query;
+  return `${query}${query.includes('?') ? '&' : '?'}session_id=${encodeURIComponent(sessionId)}`;
+}
 
 export type FileBytesState =
   | { status: 'idle'; bytes: null; error: null }
@@ -58,9 +65,15 @@ export function useFileBytes(url: string | null): FileBytesState {
  * still matches, without reading the file; an older daemon ignores it and
  * sends the full body, which the caller's revision compare already absorbs.
  */
-export function fileContentPath(projectId: string, path: string, ifRevision?: string): string {
-  const base = `/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`;
-  return ifRevision ? `${base}&if_revision=${encodeURIComponent(ifRevision)}` : base;
+export function fileContentPath(
+  projectId: string,
+  path: string,
+  ifRevision?: string,
+  sessionId?: string,
+): string {
+  let base = `/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`;
+  if (ifRevision) base += `&if_revision=${encodeURIComponent(ifRevision)}`;
+  return withSession(base, sessionId);
 }
 
 /**
@@ -69,9 +82,16 @@ export function fileContentPath(projectId: string, path: string, ifRevision?: st
  * when the daemon refuses (missing path, relayed request, unsupported OS)
  * rather than throwing, so a click handler can just report it.
  */
-export async function revealPath(projectId: string, path: string): Promise<boolean> {
+export async function revealPath(
+  projectId: string,
+  path: string,
+  sessionId?: string,
+): Promise<boolean> {
   try {
-    await api(`/api/v2/projects/${encodeURIComponent(projectId)}/files/reveal`, {
+    await api(withSession(
+      `/api/v2/projects/${encodeURIComponent(projectId)}/files/reveal`,
+      sessionId,
+    ), {
       method: 'POST',
       body: JSON.stringify({ path }),
     });
@@ -86,9 +106,16 @@ export async function revealPath(projectId: string, path: string): Promise<boole
  * the daemon. Same contract as `revealPath`: `false` when the daemon refuses
  * (not an HTML file, missing, relayed, unsupported OS) or could not open it.
  */
-export async function openInBrowser(projectId: string, path: string): Promise<boolean> {
+export async function openInBrowser(
+  projectId: string,
+  path: string,
+  sessionId?: string,
+): Promise<boolean> {
   try {
-    await api(`/api/v2/projects/${encodeURIComponent(projectId)}/files/open-in-browser`, {
+    await api(withSession(
+      `/api/v2/projects/${encodeURIComponent(projectId)}/files/open-in-browser`,
+      sessionId,
+    ), {
       method: 'POST',
       body: JSON.stringify({ path }),
     });
@@ -103,10 +130,16 @@ export async function openInBrowser(projectId: string, path: string): Promise<bo
  * `null` on any failure (404 from an older daemon, 503 when ripgrep is
  * missing, a network error): the caller has one failure path.
  */
-export async function listRecent(projectId: string): Promise<RecentFile[] | null> {
+export async function listRecent(
+  projectId: string,
+  sessionId?: string,
+): Promise<RecentFile[] | null> {
   try {
     const data = await api<{ files: RecentFile[] }>(
-      `/api/v2/projects/${encodeURIComponent(projectId)}/files/recent`,
+      withSession(
+        `/api/v2/projects/${encodeURIComponent(projectId)}/files/recent`,
+        sessionId,
+      ),
     );
     return Array.isArray(data?.files) ? data.files : null;
   } catch {
@@ -118,6 +151,7 @@ export async function listRecent(projectId: string): Promise<RecentFile[] | null
  *  into a single follow-up. `alive` dies with the effect that made it. */
 interface RecentGeneration {
   projectId: string;
+  sessionId: string | undefined;
   alive: boolean;
   inFlight: boolean;
   pending: boolean;
@@ -135,6 +169,7 @@ interface RecentGeneration {
  * its late response is dropped and its pending follow-up never fires.
  */
 export function useRecentFiles(projectId: string, tick: number, active: boolean): RecentFile[] {
+  const sessionId = useFilesSession();
   const [files, setFiles] = useState<RecentFile[]>([]);
   const genRef = useRef<RecentGeneration | null>(null);
   const activeRef = useRef(active);
@@ -149,7 +184,7 @@ export function useRecentFiles(projectId: string, tick: number, active: boolean)
     }
     gen.inFlight = true;
     const run = () => {
-      void listRecent(gen.projectId).then((result) => {
+      void listRecent(gen.projectId, gen.sessionId).then((result) => {
         gen.inFlight = false;
         if (!gen.alive) return;
         if (result !== null) setFiles(result);
@@ -163,10 +198,16 @@ export function useRecentFiles(projectId: string, tick: number, active: boolean)
       });
     };
     run();
-  }, []);
+  }, [sessionId]);
 
   useEffect(() => {
-    const gen: RecentGeneration = { projectId, alive: true, inFlight: false, pending: false };
+    const gen: RecentGeneration = {
+      projectId,
+      sessionId,
+      alive: true,
+      inFlight: false,
+      pending: false,
+    };
     genRef.current = gen;
     setFiles([]);
     if (activeRef.current) request(gen);
@@ -174,7 +215,7 @@ export function useRecentFiles(projectId: string, tick: number, active: boolean)
       gen.alive = false;
       if (genRef.current === gen) genRef.current = null;
     };
-  }, [projectId, request]);
+  }, [projectId, sessionId, request]);
 
   useEffect(() => {
     // Tick 0 is the mount, which the effect above already fetched for.
@@ -188,6 +229,7 @@ export function useRecentFiles(projectId: string, tick: number, active: boolean)
 }
 
 export function useFiles() {
+  const sessionId = useFilesSession();
   const [directory, setDirectory] = useState<DirectoryListing | null>(null);
   const [fileContent, setFileContent] = useState<FileContent | null>(null);
   const [loading, setLoading] = useState(false);
@@ -198,7 +240,10 @@ export function useFiles() {
       setLoading(true);
       setError(null);
       try {
-        const query = path ? `?path=${encodeURIComponent(path)}` : '';
+        const query = withSession(
+          path ? `?path=${encodeURIComponent(path)}` : '',
+          sessionId,
+        );
         const data = await api<DirectoryListing>(
           `/api/v2/projects/${encodeURIComponent(projectId)}/files${query}`,
         );
@@ -212,7 +257,7 @@ export function useFiles() {
         setLoading(false);
       }
     },
-    [],
+    [sessionId],
   );
 
   const getFileContent = useCallback(
@@ -220,7 +265,9 @@ export function useFiles() {
       setLoading(true);
       setError(null);
       try {
-        const data = await api<FileContent>(fileContentPath(projectId, path, ifRevision));
+        const data = await api<FileContent>(
+          fileContentPath(projectId, path, ifRevision, sessionId),
+        );
         setFileContent(data);
         return data;
       } catch (e) {
@@ -231,28 +278,34 @@ export function useFiles() {
         setLoading(false);
       }
     },
-    [],
+    [sessionId],
   );
 
   const resolvePath = useCallback(
     async (projectId: string, path: string): Promise<string[] | null> => {
       try {
         const data = await api<{ matches: string[] }>(
-          `/api/v2/projects/${encodeURIComponent(projectId)}/files/resolve?path=${encodeURIComponent(path)}`,
+          withSession(
+            `/api/v2/projects/${encodeURIComponent(projectId)}/files/resolve?path=${encodeURIComponent(path)}`,
+            sessionId,
+          ),
         );
         return data.matches;
       } catch {
         return null;
       }
     },
-    [],
+    [sessionId],
   );
 
   const saveFileContent = useCallback(
     async (projectId: string, path: string, content: string): Promise<boolean> => {
       try {
         await api(
-          `/api/v2/projects/${encodeURIComponent(projectId)}/files/content`,
+          withSession(
+            `/api/v2/projects/${encodeURIComponent(projectId)}/files/content`,
+            sessionId,
+          ),
           {
             method: 'PUT',
             body: JSON.stringify({ path, content }),
@@ -263,7 +316,18 @@ export function useFiles() {
         return false;
       }
     },
-    [],
+    [sessionId],
+  );
+
+  const revealFile = useCallback(
+    (projectId: string, path: string) =>
+      revealPath(projectId, path, sessionId),
+    [sessionId],
+  );
+  const openFileInBrowser = useCallback(
+    (projectId: string, path: string) =>
+      openInBrowser(projectId, path, sessionId),
+    [sessionId],
   );
 
   return {
@@ -275,7 +339,9 @@ export function useFiles() {
     getFileContent,
     resolvePath,
     saveFileContent,
-    revealPath,
-    openInBrowser,
+    // Outside a worktree session the panel gets the plain functions (their
+    // identity is part of the hook's public shape).
+    revealPath: sessionId ? revealFile : revealPath,
+    openInBrowser: sessionId ? openFileInBrowser : openInBrowser,
   };
 }

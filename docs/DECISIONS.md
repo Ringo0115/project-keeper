@@ -1193,3 +1193,21 @@
 - 已知限制：pinned worker（Claude / Codex 原生线程）还没有等价的 MCP 会话检索通道，只能在管理者侧使用；`since` 对没有时间戳的消息一律略过；会话文件不设大小上限，超长日志会整份解析。
 - 取代：无。
 - 链接：[sessions.py](../keeper/tools/sessions.py) · Orbital `agent_os/agent/tools/sessions_tool.py`（仅设计参考）
+
+## D-061 会话级 git worktree：每条会话独立工作目录
+
+- 日期：2026-12-09
+- 状态：accepted
+- 背景：同项目多会话并行（D-052）共写一个工作区，必然互相踩文件。参照 Orbital v0.27.0 `agent_os/daemon_v2/worktrees.py` 与前端 `WorkingFolderSelect` 的设计（GPL：后端独立重写，前端同许可移植并保留版权头）。
+- 结论：
+  1. 新会话在 composer 里可选「项目文件夹 / 仓库的其它 checkout / 新建 worktree」；选择随首条 `/inject` 的 `worktree` 字段提交（`{new:true}` 或 `{path}`）。worktree 固定在第一条消息，之后不可改（409）。
+  2. 新增 `keeper/worktrees.py`：唯一的 git 调用点；`keeper/<slug>` 分支，目录在 `~/.keeper/worktrees/<project_id>`（永不在仓库内）；`.worktreeinclude` 复制被忽略文件；无 git / 无 commit 时不提供选项。会话 `worktree` meta 追加进 JSONL（`path` / `branch` / `keeper` / `base` / `base_branch`）。
+  3. 运行时把「项目根」与「工作目录」拆开：`root` 仍是项目根（会话 JSONL、`keeper/` 记忆、上下文、会话工具）；文件工具、shell、审批边界与 Claude/Codex 子进程 cwd 用 `working_root`（worktree 存在时的路径，否则项目根）。Web 切会话 / 新建会话会重建 registry。system prompt 同时写出项目根与当前工作目录。
+  4. 文件面板、预览、reveal、上传按 `?session_id=` 路由到该会话的 worktree；会话列表带 `worktree`（分支取 checkout 的实时 HEAD）与 `has_messages`；侧栏显示分支标记。
+  5. 删除绝不丢工作：只有 keeper 建的 worktree、工作区干净、分支已合并或已推到远端才删除（`git worktree remove` + `branch -d`，从不 force）；同一目录还有别的会话在用则保留。删会话 / 删项目 / 移动会话都走这条规则；移动会话时无法安全清理的 worktree 直接 409。
+- 理由：会话文件与记忆留在项目根，才能继续共享上下文与记忆治理；只有文件/命令换目录，改动面最小。自动为每个新会话建 worktree 太激进，选择留给 composer。删除 verdict 复用 Orbital 的「干净 + 已合并/已推送」标准。
+- 影响：`keeper/worktrees.py`（新）、`keeper/session.py`、`keeper/cli.py`、`keeper/loop.py`、`keeper/prompts.py`、`keeper/web/app.py`、`keeper/web/files.py`、`keeper/web/runtime.py`、`keeper/web/worker_runtime.py`、`keeper/web/session_admin.py`、`web/src/types.ts`、`web/src/components/WorkingFolderSelect.tsx`（移植）、`ChatView.tsx`、`ChatTab.tsx`、`SessionListItem.tsx`、`FileExplorer.tsx`、`FilePreview.tsx`、`web/src/hooks/useAgent.ts`、`useFiles.ts`、`useWorktreeOptions.ts`（移植）、`filesSession.ts`（移植）、`tests/test_worktrees.py`（新）、`tests/test_web_worktrees.py`（新）。
+- 验证：`pytest -q` = 989 passed, 12 skipped；新增 11 个用例（创建/删除/脏工作区/未合并/复制 include/会话 meta/registry 双根/首条消息固定/已开始拒绝/文件路由）。`tsc -b`、`npm run build` 通过；前端相关 vitest 93 passed（ChatView 唯一失败为既有 message-actions 用例）。
+- 已知限制：文件历史 / rewind code 仍只索引项目目录，worktree 内的改动不会进入历史；fork 出的新会话从项目文件夹开始（不继承 worktree）；worktree 的清理只在会话/项目删除与移动时尝试，不提供单独的“清理”入口。
+- 取代：无。
+- 链接：[worktrees.py](../keeper/worktrees.py) · [runtime.py](../keeper/web/runtime.py) · [WorkingFolderSelect.tsx](../web/src/components/WorkingFolderSelect.tsx) · Orbital `agent_os/daemon_v2/worktrees.py`（仅设计参考）

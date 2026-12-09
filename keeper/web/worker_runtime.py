@@ -101,6 +101,21 @@ class WorkerSessionRuntime:
         self._turn_started = False
         # Registry hooks (set by RuntimeRegistry).
         self._on_session_changed = None
+        # Session worktree: the worker process starts in the session's working
+        # folder; project memory and lifecycle rows stay in ``self.root``.
+        self.working_root = self._resolve_working_root()
+
+    def _resolve_working_root(self) -> Path:
+        worktree = getattr(self.session, "worktree", None)
+        path = worktree.get("path") if isinstance(worktree, dict) else None
+        if isinstance(path, str) and path:
+            try:
+                candidate = Path(path).resolve()
+            except OSError:
+                candidate = None
+            if candidate is not None and candidate.is_dir():
+                return candidate
+        return self.root
 
     # ---------- session / lifecycle ----------
 
@@ -479,8 +494,11 @@ class WorkerSessionRuntime:
             env = _worker_env(self.agent)
         except Exception:
             env = None
+        # A worktree can be fixed after this actor was created (session not
+        # started), so resolve again at launch time.
+        self.working_root = self._resolve_working_root()
         await self.transport.start(
-            self._argv[0], list(self._argv[1:]), str(self.root), env)
+            self._argv[0], list(self._argv[1:]), str(self.working_root), env)
         self._needs_start = False
         native = self.transport.session_id
         if native:

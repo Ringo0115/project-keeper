@@ -10,6 +10,7 @@ channel, and the project list read from keeper's own registry.
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 from contextlib import asynccontextmanager
@@ -90,6 +91,9 @@ from keeper.web.sub_agent_setup import (
 from keeper.web import sub_agent_setup
 from keeper.web.worker_settings import register_worker_settings, sub_agents_payload
 from keeper.web.ws import WebSocketManager
+from keeper import worktrees
+
+logger = logging.getLogger(__name__)
 
 
 def _project(project_id: str):
@@ -235,6 +239,97 @@ def _stop_sub_agent_runtime(
             "(raw shell & / nohup) cannot be guaranteed stopped."
         ) if stopped else "",
     }
+
+
+def _absolutize_attachment_paths(
+    content: str, project_root: Path, attachments: list[dict],
+) -> str:
+    """Point an ``<attached_files>`` block at the project's absolute paths.
+
+    In a worktree session a chat upload still lands in the project folder, so
+    its workspace-relative name would miss from the worktree. The read tools
+    keep the project folder as a read root, so the absolute path works.
+    """
+    root = Path(project_root).resolve()
+    for attachment in attachments:
+        path = attachment.get("path") if isinstance(attachment, dict) else None
+        if not isinstance(path, str) or not path:
+            continue
+        try:
+            relative = Path(path).resolve().relative_to(root).as_posix()
+        except (OSError, ValueError):
+            continue
+        content = content.replace(
+            f"- {relative} (", f"- {Path(path).resolve().as_posix()} (")
+    return content
+
+
+def _session_worktree(project_root: Path, session_id: str) -> dict | None:
+    path = Path(project_root).resolve() / SESSIONS_DIR / f"{session_id}.jsonl"
+    worktree = read_session_meta(path).get("worktree")
+    return worktree if isinstance(worktree, dict) else None
+
+
+def _worktree_path_in_use(
+    project_root: Path, path: str, *, except_session: str | None = None
+) -> bool:
+    """Another session of this project already works in ``path``."""
+    sessions_dir = Path(project_root).resolve() / SESSIONS_DIR
+    try:
+        names = os.listdir(sessions_dir)
+    except OSError:
+        return False
+    want = os.path.normcase(os.path.realpath(path))
+    for name in names:
+        if not name.endswith(".jsonl") or name[:-6] == except_session:
+            continue
+        worktree = read_session_meta(sessions_dir / name).get("worktree")
+        other = worktree.get("path") if isinstance(worktree, dict) else None
+        if (
+            isinstance(other, str)
+            and os.path.normcase(os.path.realpath(other)) == want
+        ):
+            return True
+    return False
+
+
+def _remove_session_worktree(
+    project_root: Path, worktree: dict | None, *,
+    except_session: str | None = None,
+) -> str:
+    """Never lose work: remove a keeper-made worktree only when it is clean
+    and merged/pushed, and no other session works in it."""
+    if not isinstance(worktree, dict):
+        return "not_keeper"
+    path = worktree.get("path")
+    if (
+        isinstance(path, str)
+        and _worktree_path_in_use(project_root, path, except_session=except_session)
+    ):
+        return "in_use"
+    return worktrees.remove_worktree(worktree)
+
+
+def _remove_project_worktrees(project_root: Path) -> dict[str, str]:
+    """Project delete: the same rule for every keeper-made worktree."""
+    sessions_dir = Path(project_root).resolve() / SESSIONS_DIR
+    try:
+        names = os.listdir(sessions_dir)
+    except OSError:
+        return {}
+    result: dict[str, str] = {}
+    for name in names:
+        if not name.endswith(".jsonl"):
+            continue
+        worktree = read_session_meta(sessions_dir / name).get("worktree")
+        if (
+            isinstance(worktree, dict)
+            and worktree.get("keeper") is True
+            and isinstance(worktree.get("path"), str)
+            and worktree["path"] not in result
+        ):
+            result[worktree["path"]] = worktrees.remove_worktree(worktree)
+    return result
 
 
 def create_app() -> FastAPI:
@@ -993,6 +1088,12 @@ def create_app() -> FastAPI:
             except Exception:
                 pass  # deletion must not be held hostage by a stuck queue
             queue_runners.discard(project_id)
+        # Session worktrees: keep anything with unsaved or unmerged work.
+        try:
+            await asyncio.to_thread(_remove_project_worktrees, Path(project.root))
+        except Exception:  # noqa: BLE001 — deletion must not be held hostage
+            logger.warning("worktree cleanup failed for project %s", project_id,
+                           exc_info=True)
         try:
             removed = delete_registered_project(project_id)
         except RegistryError as exc:
@@ -1031,7 +1132,15 @@ def create_app() -> FastAPI:
                     session_runtime.last_terminal_event
                     if session_runtime is not None else None
                 )
-                entries.append({
+                worktree = meta.get("worktree")
+                if isinstance(worktree, dict):
+                    # The saved branch never changes; the mark shows what the
+                    # checkout has now (the agent may switch branches itself).
+                    worktree = {
+                        **worktree,
+                        "branch": worktrees.current_branch(worktree),
+                    }
+                entry = {
                     "session_id": session_id,
                     "session_uuid": session_id,
                     "status": status,
@@ -1046,8 +1155,22 @@ def create_app() -> FastAPI:
                     # D-046 / D-047：会话归属与当前 pin。
                     "agent": meta.get("agent"),
                     "pinned_target": meta.get("pinned_target"),
-                })
+                    "has_messages": bool(meta.get("has_messages")),
+                }
+                if isinstance(worktree, dict):
+                    entry["worktree"] = worktree
+                entries.append(entry)
         return {"project_id": project_id, "sessions": entries}
+
+    # Session worktree: the composer's working-folder choices for a session
+    # that has not started. {"available": false} hides the control.
+    @app.get("/api/v2/projects/{project_id}/worktrees")
+    async def project_worktrees(project_id: str):
+        project = _project(project_id)
+        if project.is_scratch:
+            return {"available": False}
+        return await asyncio.to_thread(
+            worktrees.worktree_options, project.root)
 
     # Composer context ring: the last management call's prompt tokens against
     # the configured window. keeper has no persisted ledger, so a session the
@@ -1224,12 +1347,22 @@ def create_app() -> FastAPI:
         runtime = runtimes.get_session(project_id, session_id)
         if _session_is_running(runtime):
             raise HTTPException(status_code=409, detail="session_running")
+        worktree = await asyncio.to_thread(
+            _session_worktree, Path(project.root), session_id)
         runtimes.close_session(project_id, session_id)
         try:
             deleted = await asyncio.to_thread(
                 session_admin.delete_session_file, Path(project.root), session_id)
         except session_admin.SessionAdminError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.code) from exc
+        if worktree is not None:
+            try:
+                await asyncio.to_thread(
+                    _remove_session_worktree, Path(project.root), worktree,
+                    except_session=session_id)
+            except Exception:  # noqa: BLE001 — deletion already succeeded
+                logger.warning("worktree cleanup failed for %s", session_id,
+                               exc_info=True)
         return {"status": "deleted", "session_id": deleted}
 
     @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/fork")
@@ -1333,6 +1466,17 @@ def create_app() -> FastAPI:
         runtime = runtimes.get_session(project_id, session_id)
         if _session_is_running(runtime):
             raise HTTPException(status_code=409, detail="session_running")
+        worktree = await asyncio.to_thread(
+            _session_worktree, Path(project.root), session_id)
+        if isinstance(worktree, dict) and worktree.get("keeper") is True:
+            # A session moving projects cannot keep working in the old
+            # repository's checkout: remove it only when nothing would be lost.
+            verdict = await asyncio.to_thread(
+                worktrees.removal_verdict, worktree)
+            if verdict != "remove":
+                raise HTTPException(
+                    status_code=409, detail=f"worktree_{verdict}")
+            await asyncio.to_thread(worktrees.remove_worktree, worktree)
         runtimes.close_session(project_id, session_id)
         try:
             moved = await asyncio.to_thread(
@@ -1536,6 +1680,22 @@ def create_app() -> FastAPI:
                     status_code=422,
                     detail=f"sub-agent {target!r} is not installed",
                 )
+        # Session worktree: the composer's working-folder choice for a session
+        # whose first message this is. {"new": true} creates one;
+        # {"path": "..."} attaches an existing checkout of the repository.
+        worktree_choice = body.get("worktree")
+        if worktree_choice is not None:
+            if not isinstance(worktree_choice, dict):
+                raise HTTPException(
+                    status_code=422, detail="worktree must be an object")
+            if worktree_choice.get("new") is not True and not (
+                isinstance(worktree_choice.get("path"), str)
+                and worktree_choice["path"].strip()
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="worktree must be {new: true} or {path: '...'}",
+                )
         session_id = body.get("session_id")
         if isinstance(session_id, str) and session_id:
             runtime = runtimes.get_or_create_session(
@@ -1558,13 +1718,91 @@ def create_app() -> FastAPI:
                 set_project(project_id, default_pinned_target=target)
             except RegistryError:
                 pass
-        result = await runtime.send(
-            content,
-            nonce=body.get("nonce"),
-            session_id=body.get("session_id"),
-            target=target if target_present else None,
-            attachments=attachments or None,
-        )
+        created_worktree: dict | None = None
+        if worktree_choice is not None:
+            if not hasattr(runtime, "set_worktree"):
+                raise HTTPException(
+                    status_code=409,
+                    detail="this session is owned by a sub-agent")
+            existing = getattr(runtime.session, "worktree", None)
+            if existing is not None:
+                requested = worktree_choice.get("path")
+                same = (
+                    isinstance(requested, str)
+                    and isinstance(existing.get("path"), str)
+                    and os.path.normcase(os.path.realpath(requested))
+                    == os.path.normcase(os.path.realpath(existing["path"]))
+                )
+                if runtime.session.messages and not same:
+                    raise HTTPException(
+                        status_code=409, detail="session already started")
+            elif runtime.session.messages:
+                raise HTTPException(
+                    status_code=409, detail="session already started")
+            else:
+                if worktree_choice.get("new") is True:
+                    try:
+                        meta = await asyncio.to_thread(
+                            worktrees.create_worktree,
+                            project.root,
+                            project_id=project_id,
+                            first_message=content,
+                            session_id=runtime.session.session_id,
+                        )
+                    except worktrees.WorktreeError as exc:
+                        raise HTTPException(
+                            status_code=409, detail=str(exc)) from exc
+                    created_worktree = meta
+                else:
+                    meta = await asyncio.to_thread(
+                        worktrees.existing_worktree_meta,
+                        project.root,
+                        worktree_choice["path"].strip(),
+                    )
+                    if meta is None:
+                        raise HTTPException(
+                            status_code=422,
+                            detail="not a worktree of this project's repository",
+                        )
+                try:
+                    await asyncio.to_thread(runtime.set_worktree, meta)
+                except SessionBusy as exc:
+                    if created_worktree is not None:
+                        await asyncio.to_thread(
+                            _remove_session_worktree, project.root,
+                            created_worktree,
+                            except_session=runtime.session.session_id)
+                    raise HTTPException(
+                        status_code=409, detail="session already started") from exc
+                except Exception:
+                    if created_worktree is not None:
+                        await asyncio.to_thread(
+                            _remove_session_worktree, project.root,
+                            created_worktree,
+                            except_session=runtime.session.session_id)
+                    raise
+        # A worktree session reads project-folder uploads by absolute path.
+        if attachments and hasattr(runtime, "working_root") and (
+            Path(runtime.working_root).resolve() != Path(project.root).resolve()
+        ):
+            content = _absolutize_attachment_paths(
+                content, project.root, attachments)
+        try:
+            result = await runtime.send(
+                content,
+                nonce=body.get("nonce"),
+                session_id=body.get("session_id"),
+                target=target if target_present else None,
+                attachments=attachments or None,
+            )
+        except Exception:
+            # A worktree made for a send that never started must not be left
+            # behind. The removal rule still refuses to delete unsaved work.
+            if created_worktree is not None:
+                await asyncio.to_thread(
+                    _remove_session_worktree, project.root, created_worktree,
+                    except_session=runtime.session.session_id)
+            raise
         if isinstance(result, dict):
             result.setdefault("session_id", runtime.session.session_id)
         return result

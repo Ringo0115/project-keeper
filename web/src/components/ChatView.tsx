@@ -87,6 +87,9 @@ import {
   type PermissionMode,
 } from '../hooks/usePermissionMode';
 import ComposerModelPicker from './ComposerModelPicker';
+import WorkingFolderSelect, { BranchMark, choiceToInject } from './WorkingFolderSelect';
+import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
+import type { SessionWorktree, WorkingFolderChoice } from '../types';
 import { COMPOSER_ICON_BTN } from './composerControls';
 import { useT, translate } from '../i18n/useT';
 import { formatCapsuleDuration, formatToolBreakdown } from '../utils/toolBreakdown';
@@ -1131,6 +1134,11 @@ interface ChatViewProps {
    * `session_id` is this one.
    */
   sessionId?: string;
+  /** Session worktree: this chat's fixed working folder, once it has one. */
+  worktree?: SessionWorktree;
+  /** True once the session log holds a message; the working folder is fixed
+   *  from the first send on, so the composer's folder picker hides. */
+  sessionHasMessages?: boolean;
   /**
    * One-shot composer prefill (Workbench card-tap doorway, spec 2026-07-24
    * §5.3 — route.draft, threaded down by ChatTab). Applied at most once:
@@ -1310,6 +1318,9 @@ interface InjectSend {
   chips?: QueuedChip[];
   /** The picked skill, restored by edit if the message queues. */
   skillEntry?: SkillCatalogEntry | null;
+  /** Session worktree: the composer's working-folder choice for the first
+   *  message of an unstarted session. */
+  worktree?: { new: true } | { path: string };
   /** Shown on the error line while sending (else the line is cleared). */
   notice?: string | null;
   /** The send failed (the editor puts its text back in the composer). */
@@ -1358,7 +1369,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, initialAskReply, initialDraft, onDraftConsumed, historyVersion = 0, composerPrefill = null, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, worktree, sessionHasMessages = false, initialAskReply, initialDraft, onDraftConsumed, historyVersion = 0, composerPrefill = null, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -1682,7 +1693,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     handleDrop: dropAttachments,
     openPicker,
     restoreAttachments,
-  } = useAttachments(projectId, { onError: setInjectError, localPaths: true });
+  } = useAttachments(projectId, {
+    onError: setInjectError,
+    localPaths: true,
+    sessionId: worktree ? sessionId : undefined,
+  });
   // Spec 078 §5.4 — annotation drafts the panel staged for THIS session. The
   // store is module-level so the panel (which lives in ChatTab) and the
   // composer share one list without prop drilling through the shell.
@@ -1784,6 +1799,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   const wasRunningRef = useRef(false);
   const { on, off, connectionState } = useWebSocket();
   const { injectMessage, cancelMessage, newSession, cancelPendingInput, getPending, sendPendingNow } = useAgent();
+
+  // Session worktree: the working-folder picker is only for a session that
+  // has not sent anything yet; after the first send (or once the session has
+  // a worktree) it becomes a fixed branch mark.
+  const [worktreeChoice, setWorktreeChoice] =
+    useState<WorkingFolderChoice>({ kind: 'project' });
+  const [worktreeFixed, setWorktreeFixed] = useState(false);
+  useEffect(() => {
+    setWorktreeChoice({ kind: 'project' });
+    setWorktreeFixed(false);
+  }, [sessionId]);
+  const canPickFolder = !sessionHasMessages && !worktree && !worktreeFixed;
+  const worktreeOptions = useWorktreeOptions(projectId, canPickFolder);
 
   // Queue-active gating: when the queue is running (actively dispatching a
   // task), the chat composer is replaced by ComposerDisabledPrompt — the user
@@ -4720,6 +4748,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       rawText: pendingAnnotations.length > 0 ? content : text,
       chips: queuedChips,
       skillEntry: skill,
+      worktree: canPickFolder ? choiceToInject(worktreeChoice) : undefined,
       // An annotated PNG that failed to render/upload still gets sent — the
       // coordinates + note in the quotes block carry the meaning — but the
       // user is told the image did not make it.
@@ -4824,7 +4853,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         send.pinned,
         send.skill,
         send.answering,
+        undefined,
+        send.worktree,
       );
+      if (send.worktree) setWorktreeFixed(true);
       onUserSend?.(result);
       // Spec 180: the session had moved (another device, or a moment ago) and
       // the daemon delivered this into its new project: follow it there.
@@ -6034,6 +6066,14 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} />}
             {/* The permission selector speaks for the built-in agent only; a
                 pinned worker keeps its own permission system, so it steps aside. */}
+            {!bareAsk && !pinnedTarget && canPickFolder && (
+              <WorkingFolderSelect
+                options={worktreeOptions}
+                value={worktreeChoice}
+                onChange={setWorktreeChoice}
+              />
+            )}
+            {!bareAsk && worktree && <BranchMark worktree={worktree} />}
             {!bareAsk && !pinnedTarget && (
               <AccessLevelSelect value={permissionMode} onChange={handlePermissionChange} />
             )}

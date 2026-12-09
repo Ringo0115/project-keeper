@@ -201,7 +201,12 @@ def _build_registry(
     read_roots: tuple[Path, ...] | list[Path] = (),
     *,
     current_session_id: str | Callable[[], str | None] | None = None,
+    working_root: Path | None = None,
 ) -> Registry:
+    root = Path(root).resolve()
+    # 会话级 worktree：文件 / shell 工具以 working_root 为工作目录；项目记忆、
+    # 任务与会话工具仍然以项目根（root）为准。
+    work = Path(working_root).resolve() if working_root is not None else root
     mode = permission_mode or DEFAULT_PERMISSION_MODE
     allow_outside = allows_outside_workspace(mode)
     extra_roots = extra_writable_roots(mode)
@@ -210,20 +215,26 @@ def _build_registry(
     # never widen writes. (Shell still runs inside its whitelist and cwd; the
     # file tools are the enforced read boundary.)
     read_extra = (*extra_roots, *read_roots)
+    # A worktree session still reads the project folder (chat uploads land
+    # there, and the project's memory files live there); writes stay in the
+    # worktree.
+    if work != root:
+        read_extra = (*read_extra, root)
     # Per-project MCP connectors: cached tool metadata only (no network here);
     # the call itself opens a session when the model invokes the tool.
     from keeper.mcp_connectors import tools_for_root
 
     tools = [
-        ReadFileTool(root, allow_outside=allow_outside, extra_roots=read_extra),
-        ListDirTool(root, allow_outside=allow_outside, extra_roots=read_extra),
-        WriteFileTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
-        SearchTool(root, allow_outside=allow_outside, extra_roots=read_extra),
-        GlobTool(root, allow_outside=allow_outside, extra_roots=read_extra),
-        EditTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
+        ReadFileTool(work, allow_outside=allow_outside, extra_roots=read_extra),
+        ListDirTool(work, allow_outside=allow_outside, extra_roots=read_extra),
+        WriteFileTool(work, allow_outside=allow_outside, extra_roots=extra_roots),
+        SearchTool(work, allow_outside=allow_outside, extra_roots=read_extra),
+        GlobTool(work, allow_outside=allow_outside, extra_roots=read_extra),
+        EditTool(work, allow_outside=allow_outside, extra_roots=extra_roots),
+        # 项目记忆 / 任务 / 会话列表都在项目根，不在 worktree 里。
         UpdateMemoryTool(root),
         RequestCheckpointTool(root),
-        ShellTool(root),
+        ShellTool(work),
         *tools_for_root(root),
     ]
     # 跨会话检索：只有知道“当前会话是谁”时才注册，避免把调用者自己也搜进来

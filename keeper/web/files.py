@@ -92,19 +92,37 @@ def _is_network_or_device_path(path: str) -> bool:
     return path.replace("/", "\\").startswith("\\\\")
 
 
-def _workspace(project_id: str):
+def _workspace(project_id: str, session_id: str | None = None):
+    """The folder a session's files live in: its worktree when it has one
+    that still exists, else the project folder."""
     project = load_registry().projects.get(project_id)
     if project is None:
         raise HTTPException(status_code=404, detail="Project not found")
+    if session_id:
+        from keeper.session import (
+            SESSIONS_DIR,
+            _normalise_session_id,
+            read_session_meta,
+        )
+
+        normalised = _normalise_session_id(session_id)
+        if normalised:
+            path = Path(project.root).resolve() / SESSIONS_DIR / f"{normalised}.jsonl"
+            worktree = read_session_meta(path).get("worktree")
+            candidate = (
+                worktree.get("path") if isinstance(worktree, dict) else None
+            )
+            if isinstance(candidate, str) and os.path.isdir(candidate):
+                return Path(candidate)
     return project.root
 
 
-def _resolve_path(project_id: str, path: str):
-    """Resolve a relative path within the project workspace.
+def _resolve_path(project_id: str, path: str, session_id: str | None = None):
+    """Resolve a relative path within the session's workspace.
 
     Returns (workspace, target) or raises HTTPException on error.
     """
-    workspace = _workspace(project_id)
+    workspace = _workspace(project_id, session_id)
 
     # A UNC or device path is refused on its spelling, before any filesystem
     # call. On Windows ``realpath`` below opens the path, and for
@@ -130,8 +148,10 @@ def _resolve_path(project_id: str, path: str):
     return workspace, target
 
 
-def _list_files_sync(project_id: str, path: str):
-    _workspace_root, target = _resolve_path(project_id, path)
+def _list_files_sync(
+    project_id: str, path: str, session_id: str | None = None
+):
+    _workspace_root, target = _resolve_path(project_id, path, session_id)
 
     if not os.path.isdir(target):
         raise HTTPException(status_code=404, detail="Directory not found")
@@ -155,7 +175,7 @@ def _list_files_sync(project_id: str, path: str):
     return {"path": path, "entries": entries}
 
 
-def _recent_files_sync(project_id: str):
+def _recent_files_sync(project_id: str, session_id: str | None = None):
     """The workspace's most recently modified files, newest first.
 
     keeper uses ripgrep with gitignore semantics; keeper has no rg, so this
@@ -163,7 +183,7 @@ def _recent_files_sync(project_id: str):
     the memory tidy backups. Membership differs from a gitignore-aware scan,
     but the response shape and the "newest first" contract are the same.
     """
-    workspace, _root = _resolve_path(project_id, "")
+    workspace, _root = _resolve_path(project_id, "", session_id)
 
     found: list[tuple[float, str]] = []
     scanned = 0
@@ -199,8 +219,10 @@ def _recent_files_sync(project_id: str):
     return {"files": [{"path": rel, "modified_at": mtime} for mtime, rel in newest]}
 
 
-def _resolve_file_sync(project_id: str, path: str):
-    workspace, target = _resolve_path(project_id, path)
+def _resolve_file_sync(
+    project_id: str, path: str, session_id: str | None = None
+):
+    workspace, target = _resolve_path(project_id, path, session_id)
 
     rel = path.replace("\\", "/")
     while rel.startswith("./"):
@@ -269,9 +291,13 @@ def _read_text_capped(target: str) -> str:
 
 
 def _get_file_content_sync(
-    project_id: str, path: str, document_preview: bool, if_revision: str | None
+    project_id: str,
+    path: str,
+    document_preview: bool,
+    if_revision: str | None,
+    session_id: str | None = None,
 ):
-    _workspace_root, target = _resolve_path(project_id, path)
+    _workspace_root, target = _resolve_path(project_id, path, session_id)
 
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
@@ -360,9 +386,15 @@ def _get_file_content_sync(
 # ---- Upload (the phone's way in; also chat-composer attachments) ----
 
 
-def _upload_destination(project_id: str, path: str, filename: str | None):
+def _upload_destination(
+    project_id: str,
+    path: str,
+    filename: str | None,
+    session_id: str | None = None,
+):
     """Resolve the upload directory and a safe destination filename."""
-    workspace, target_dir = _resolve_path(project_id, path.strip("/"))
+    workspace, target_dir = _resolve_path(
+        project_id, path.strip("/"), session_id)
     safe_name = os.path.basename(filename or "upload") or "upload"
     dest = os.path.join(target_dir, safe_name)
     # A pre-planted symlink at the destination must not redirect the write
@@ -376,7 +408,10 @@ def _upload_destination(project_id: str, path: str, filename: str | None):
 
 @router.post("/api/v2/projects/{project_id}/files/upload")
 async def upload_file(
-    project_id: str, file: UploadFile, path: str = "/uploads/"
+    project_id: str,
+    file: UploadFile,
+    path: str = "/uploads/",
+    session_id: str | None = None,
 ):
     """Write one uploaded file into the workspace (10 MB cap).
 
@@ -385,7 +420,7 @@ async def upload_file(
     message delivers it inline anyway.
     """
     target_dir, dest, safe_name = await asyncio.to_thread(
-        _upload_destination, project_id, path, file.filename,
+        _upload_destination, project_id, path, file.filename, session_id,
     )
     data = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(data) > MAX_UPLOAD_BYTES:
@@ -403,7 +438,7 @@ async def upload_file(
 
     rel_dir = path.strip("/")
     rel_path = f"{rel_dir}/{safe_name}" if rel_dir else safe_name
-    _note_user_write(_workspace(project_id), rel_path)
+    _note_user_write(_workspace(project_id, session_id), rel_path)
     return {"path": rel_path, "size": len(data)}
 
 
@@ -505,14 +540,19 @@ def _origin_is_local(request: Request) -> bool:
 
 
 @router.post("/api/v2/projects/{project_id}/files/reveal")
-async def reveal_path(project_id: str, req: RevealRequest, request: Request):
+async def reveal_path(
+    project_id: str,
+    req: RevealRequest,
+    request: Request,
+    session_id: str | None = None,
+):
     """Show a workspace file or folder in Finder / File Explorer."""
     if _via_relay(request):
         raise HTTPException(
             status_code=403,
             detail="Reveal is only available on the computer running keeper",
         )
-    workspace, target = _resolve_path(project_id, req.path)
+    workspace, target = _resolve_path(project_id, req.path, session_id)
     if not os.path.exists(target):
         raise HTTPException(status_code=404, detail="Path not found")
     platform = sys.platform
@@ -565,9 +605,11 @@ def _spawn_open_in_browser(target: str, platform: str) -> None:
         )
 
 
-def _html_target_or_refuse(project_id: str, path: str) -> str:
+def _html_target_or_refuse(
+    project_id: str, path: str, session_id: str | None = None
+) -> str:
     """The absolute path of the workspace HTML file to open, or a 4xx."""
-    _workspace, target = _resolve_path(project_id, path)
+    _workspace, target = _resolve_path(project_id, path, session_id)
     # An NTFS alternate data stream (``run.bat:.html``) is a regular file
     # whose name ends in ``.html`` as far as the checks below can tell.
     if sys.platform == "win32" and ":" in ntpath.splitdrive(path)[1]:
@@ -584,7 +626,12 @@ def _html_target_or_refuse(project_id: str, path: str) -> str:
 
 
 @router.post("/api/v2/projects/{project_id}/files/open-in-browser")
-async def open_in_browser(project_id: str, req: RevealRequest, request: Request):
+async def open_in_browser(
+    project_id: str,
+    req: RevealRequest,
+    request: Request,
+    session_id: str | None = None,
+):
     """Open a workspace ``.html`` / ``.htm`` file in the browser."""
     if _via_relay(request):
         raise HTTPException(
@@ -597,7 +644,8 @@ async def open_in_browser(project_id: str, req: RevealRequest, request: Request)
             detail="Open in browser is only available from the keeper window",
         )
     try:
-        target = await asyncio.to_thread(_html_target_or_refuse, project_id, req.path)
+        target = await asyncio.to_thread(
+            _html_target_or_refuse, project_id, req.path, session_id)
     except (OSError, ValueError):
         raise HTTPException(status_code=400, detail="Path cannot be opened")
     platform = sys.platform
@@ -613,26 +661,32 @@ async def open_in_browser(project_id: str, req: RevealRequest, request: Request)
 
 
 @router.get("/api/v2/projects/{project_id}/files")
-async def list_files(project_id: str, path: str = ""):
+async def list_files(
+    project_id: str, path: str = "", session_id: str | None = None
+):
     # listdir + a stat per entry off the event loop, which is also streaming
     # the running agent's output.
-    return await asyncio.to_thread(_list_files_sync, project_id, path)
+    return await asyncio.to_thread(
+        _list_files_sync, project_id, path, session_id)
 
 
 @router.get("/api/v2/projects/{project_id}/files/recent")
-async def recent_files(project_id: str):
-    return await asyncio.to_thread(_recent_files_sync, project_id)
+async def recent_files(project_id: str, session_id: str | None = None):
+    return await asyncio.to_thread(_recent_files_sync, project_id, session_id)
 
 
 @router.get("/api/v2/projects/{project_id}/files/resolve")
-async def resolve_file(project_id: str, path: str):
+async def resolve_file(
+    project_id: str, path: str, session_id: str | None = None
+):
     """Resolve an abbreviated workspace path to full workspace-relative paths.
 
     Agents abbreviate paths in chat replies, so a click on such a chip 404s.
     This endpoint returns every workspace file whose relative path ends with
     the requested path on a whole-segment boundary.
     """
-    return await asyncio.to_thread(_resolve_file_sync, project_id, path)
+    return await asyncio.to_thread(
+        _resolve_file_sync, project_id, path, session_id)
 
 
 @router.get("/api/v2/projects/{project_id}/files/content")
@@ -641,14 +695,21 @@ async def get_file_content(
     path: str,
     document_preview: bool = False,
     if_revision: str | None = None,
+    session_id: str | None = None,
 ):
     return await asyncio.to_thread(
-        _get_file_content_sync, project_id, path, document_preview, if_revision
+        _get_file_content_sync,
+        project_id, path, document_preview, if_revision, session_id,
     )
 
 
 @router.put("/api/v2/projects/{project_id}/files/content")
-async def write_file_content(project_id: str, req: WriteFileRequest, request: Request):
+async def write_file_content(
+    project_id: str,
+    req: WriteFileRequest,
+    request: Request,
+    session_id: str | None = None,
+):
     """Overwrite an EXISTING text file with new UTF-8 content (last-write-wins).
 
     Edit-only — a missing target is a 404, never a create. Image extensions are
@@ -657,7 +718,7 @@ async def write_file_content(project_id: str, req: WriteFileRequest, request: Re
     ``_resolve_path`` via realpath.
     """
     require_local(request)
-    _workspace_root, target = _resolve_path(project_id, req.path)
+    _workspace_root, target = _resolve_path(project_id, req.path, session_id)
     if not os.path.isfile(target):
         raise HTTPException(status_code=404, detail="File not found")
     ext = os.path.splitext(target)[1].lower()

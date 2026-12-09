@@ -60,6 +60,8 @@ export interface UseAttachmentsOptions {
    * in any other client, and paste always uploads.
    */
   localPaths?: boolean;
+  /** Session worktree: uploads land in that session's working folder. */
+  sessionId?: string;
 }
 
 export interface UploadedAttachment {
@@ -102,6 +104,8 @@ export function useAttachments(
   const onErrorRef = useRef(options?.onError);
   onErrorRef.current = options?.onError;
   const defer = options?.deferUpload === true;
+  const sessionIdRef = useRef(options?.sessionId);
+  sessionIdRef.current = options?.sessionId;
   // The committed list, for `uploadAll` (called from an event handler, after
   // the chips it sends have rendered).
   const attachmentsRef = useRef(attachments);
@@ -124,6 +128,7 @@ export function useAttachments(
           file: att.file,
           baseUrl,
           isRelayMode,
+          sessionId: sessionIdRef.current,
         });
         setAttachments((prev) =>
           prev.map((a) =>

@@ -78,6 +78,8 @@ export interface UploadParams {
   file: File;
   baseUrl: string;
   isRelayMode: boolean;
+  /** Session worktree: upload into that session's working folder. */
+  sessionId?: string;
   onProgress?: (pct: number) => void;
 }
 
@@ -95,7 +97,7 @@ export interface UploadResult {
  * file.filename is the sanitised, timestamped form.
  */
 export function uploadFile(params: UploadParams): Promise<UploadResult> {
-  const { projectId, file, baseUrl, isRelayMode, onProgress } = params;
+  const { projectId, file, baseUrl, isRelayMode, sessionId, onProgress } = params;
   return new Promise<UploadResult>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     // notify=false: this is a chat-composer attachment. The file is delivered
@@ -103,7 +105,9 @@ export function uploadFile(params: UploadParams): Promise<UploadResult> {
     // "read this file" queue item (that would double-process the file, and
     // orphans a task if the attachment is never sent). The file explorer uses
     // its own request without this flag and keeps the default notify=true.
-    const url = `${baseUrl}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload?path=/uploads/&notify=false`;
+    const url = `${baseUrl}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload?path=/uploads/&notify=false${
+      sessionId ? `&session_id=${encodeURIComponent(sessionId)}` : ''
+    }`;
     xhr.open('POST', url);
 
     if (isRelayMode) {

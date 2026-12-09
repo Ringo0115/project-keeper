@@ -31,7 +31,10 @@ export interface WorkspaceUpload {
   clearError: () => void;
 }
 
-export function useWorkspaceUpload(projectId: string): WorkspaceUpload {
+export function useWorkspaceUpload(
+  projectId: string,
+  sessionId?: string,
+): WorkspaceUpload {
   const t = useT();
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,7 +51,9 @@ export function useWorkspaceUpload(projectId: string): WorkspaceUpload {
         const formData = new FormData();
         formData.append('file', file);
         const baseUrl = isRelayMode ? window.location.origin : BASE_URL;
-        const url = `${baseUrl}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload`;
+        const url = `${baseUrl}/api/v2/projects/${encodeURIComponent(projectId)}/files/upload${
+          sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : ''
+        }`;
         const headers: Record<string, string> = {};
         if (isRelayMode) {
           try {
@@ -80,7 +85,7 @@ export function useWorkspaceUpload(projectId: string): WorkspaceUpload {
     },
     // `t` is a fresh closure per render; the locale it reads is what matters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [projectId],
+    [projectId, sessionId],
   );
 
   const clearError = useCallback(() => setError(null), []);

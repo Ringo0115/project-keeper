@@ -46,6 +46,7 @@ import { addOptimisticSession, useSessions } from '../hooks/useSessions';
 import { useSession } from '../hooks/useSession';
 import { useSessionNav } from '../hooks/useSessionNav';
 import { useFiles } from '../hooks/useFiles';
+import { FilesSessionContext, worktreeSessionId } from '../hooks/filesSession';
 import { useChatHistory } from '../hooks/useChatHistory';
 import { useSessionMessages } from '../utils/sessionMessagesStore';
 import { useWebSocket } from '../hooks/useWebSocket';
@@ -166,6 +167,12 @@ export default function ChatTab({
   const { selectSession, sessionMoved } = useSessionNav(projectId, setRoute);
 
   const routeSessionId = route.sessionId;
+  const activeSessionRow = sessions.find(
+    (session) => session.session_id === routeSessionId,
+  );
+  // The files panel/preview show the active session's worktree when it has
+  // one; every other session keeps reading the project folder.
+  const filesSessionId = worktreeSessionId(sessions, routeSessionId);
   // The chat's two surfaces: the conversation or its trajectory ledger. The
   // chat stays mounted while the ledger shows, so a live stream and the
   // composer draft survive a look at the trajectory.
@@ -507,7 +514,7 @@ export default function ChatTab({
   // composer takes attachments.
   const canUpload = isRelayMode;
   const { upload, uploading, error: uploadError, clearError: clearUploadError } =
-    useWorkspaceUpload(projectId);
+    useWorkspaceUpload(projectId, filesSessionId);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const [filesRefresh, setFilesRefresh] = useState(0);
   const handleUploadClick = useCallback(() => {
@@ -728,6 +735,7 @@ export default function ChatTab({
   );
 
   return (
+    <FilesSessionContext.Provider value={filesSessionId}>
     <div className="relative flex h-full min-h-0" data-testid="chat-tab">
       {/* A file opened from the context page, over the whole main area. */}
       {contextFile && (
@@ -820,6 +828,8 @@ export default function ChatTab({
             statusTick={statusTick}
             agents={agents}
             sessionId={routeSessionId}
+            worktree={activeSessionRow?.worktree}
+            sessionHasMessages={activeSessionRow?.has_messages ?? false}
             initialDraft={route.draft}
             initialAskReply={route.askReply}
             historyVersion={historyVersion}
@@ -972,5 +982,6 @@ export default function ChatTab({
         </div>
       )}
     </div>
+    </FilesSessionContext.Provider>
   );
 }

@@ -52,6 +52,7 @@ import type { StringKey } from '../i18n/strings';
 import { useT } from '../i18n/useT';
 import { formatRelativeTime } from '../utils/relativeTime';
 import MessageAvatar from './MessageAvatar';
+import { BranchMark } from './WorkingFolderSelect';
 
 export interface SessionListItemProps {
   session: SessionListEntry;
@@ -359,6 +360,9 @@ function SessionListItemBase({
             >
               {label}
             </span>
+            {session.worktree?.path && (
+              <BranchMark worktree={session.worktree} compact />
+            )}
             {/* Unread dot (spec 108) — the "something for you" accent blue the
                 waiting/queued glyphs use. Not in the glyph slot (status and
                 pin own it) and not where ⚠ sits. */}

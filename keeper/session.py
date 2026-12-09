@@ -176,6 +176,38 @@ def _read_meta_scope(
     return current
 
 
+def _clean_worktree(value: Any) -> dict[str, Any] | None:
+    """归一化会话的 worktree meta；没有可用的 ``path`` 时视为未设置。
+
+    字段只保留已知键，``path`` 原样保存（worktree 目录被删后记录仍然
+    存在，方便界面显示“已丢失”而不是假装从未有过）。
+    """
+    if not isinstance(value, dict):
+        return None
+    path = value.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return None
+    branch = value.get("branch")
+    result: dict[str, Any] = {
+        "path": path.strip(),
+        "branch": branch.strip() if isinstance(branch, str) and branch.strip() else None,
+        "keeper": value.get("keeper") is True,
+    }
+    for key in ("base", "base_branch"):
+        item = value.get(key)
+        if isinstance(item, str) and item.strip():
+            result[key] = item.strip()
+    return result
+
+
+def _read_meta_worktree(
+    record: dict[str, Any], current: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    if "worktree" in record:
+        return _clean_worktree(record.get("worktree"))
+    return current
+
+
 def new_session_id() -> str:
     """生成与 ``Session.create`` 相同格式的会话 id。"""
     now = datetime.now()
@@ -251,6 +283,8 @@ def read_session_meta(path: Path) -> dict[str, Any]:
     native_session_id: str | None = None
     native_sessions: dict[str, dict[str, Any]] = {}
     sub_agent_params: dict[str, dict[str, str]] = {}
+    worktree: dict[str, Any] | None = None
+    has_messages = False
     try:
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
@@ -264,6 +298,8 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                 if not isinstance(record, dict):
                     continue
                 kind = record.get("type")
+                if kind == "message":
+                    has_messages = True
                 if kind == "meta":
                     meta = record
                     agent = _read_meta_agent(record, agent)
@@ -276,6 +312,7 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                         record, native_sessions)
                     sub_agent_params = _read_meta_params(
                         record, sub_agent_params)
+                    worktree = _read_meta_worktree(record, worktree)
                 elif kind == "meta_update":
                     agent = _read_meta_agent(record, agent)
                     pinned_target = _read_meta_pinned(record, pinned_target)
@@ -287,6 +324,7 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                         record, native_sessions)
                     sub_agent_params = _read_meta_params(
                         record, sub_agent_params)
+                    worktree = _read_meta_worktree(record, worktree)
     except OSError:
         pass
     return {
@@ -297,6 +335,8 @@ def read_session_meta(path: Path) -> dict[str, Any]:
         "native_session_id": native_session_id,
         "native_sessions": native_sessions,
         "sub_agent_params": sub_agent_params,
+        "worktree": worktree,
+        "has_messages": has_messages,
     }
 
 
@@ -324,6 +364,7 @@ class Session:
         pinned: bool = False,
         sub_agent_params: dict[str, dict[str, str]] | None = None,
         scope: dict[str, Any] | None = None,
+        worktree: dict[str, Any] | None = None,
         tree: SessionTree | None = None,
         message_ids: list[str | None] | None = None,
     ):
@@ -350,6 +391,9 @@ class Session:
         self.pinned = bool(pinned)
         # Quick Tasks 的跨项目只读范围；普通项目恒为 None（不生效）。
         self.scope = _clean_scope(scope)
+        # 会话级 git worktree（固定于会话创建时）；path 是工作目录，
+        # 会话 JSONL 与项目记忆仍在项目目录。
+        self.worktree = _clean_worktree(worktree)
         # 本会话对某个 worker 的模型 / thinking 覆盖（spec 149）。
         self.sub_agent_params = _clean_params(sub_agent_params)
         # worker 的原生线程 id 与已消费的原生行 uuid（Batch 1 的 resume /
@@ -389,6 +433,7 @@ class Session:
         pinned: bool = False,
         sub_agent_params: dict[str, dict[str, str]] | None = None,
         scope: dict[str, Any] | None = None,
+        worktree: dict[str, Any] | None = None,
     ) -> "Session":
         root = root.resolve()
         sessions_dir = root / SESSIONS_DIR
@@ -402,6 +447,7 @@ class Session:
         name = _clean_name(name)
         sub_agent_params = _clean_params(sub_agent_params)
         scope = _clean_scope(scope)
+        worktree = _clean_worktree(worktree)
         session = cls(
             path,
             root,
@@ -415,6 +461,7 @@ class Session:
             pinned=bool(pinned),
             sub_agent_params=sub_agent_params,
             scope=scope,
+            worktree=worktree,
         )
         session._write(
             {
@@ -433,6 +480,7 @@ class Session:
                 "pinned": bool(pinned),
                 "sub_agent_params": sub_agent_params,
                 "scope": scope,
+                "worktree": worktree,
             }
         )
         return session
@@ -459,6 +507,7 @@ class Session:
         pinned = False
         sub_agent_params: dict[str, dict[str, str]] = {}
         scope: dict[str, Any] | None = None
+        worktree: dict[str, Any] | None = None
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
@@ -487,6 +536,7 @@ class Session:
                 sub_agent_params = _read_meta_params(
                     record, sub_agent_params)
                 scope = _read_meta_scope(record, scope)
+                worktree = _read_meta_worktree(record, worktree)
             elif kind == "meta_update":
                 # 追加式元数据更新（set_pinned_target 等）。只带被改的
                 # 字段；显式 null 表示清空 pin，所以按「键是否存在」判断。
@@ -501,6 +551,7 @@ class Session:
                 sub_agent_params = _read_meta_params(
                     record, sub_agent_params)
                 scope = _read_meta_scope(record, scope)
+                worktree = _read_meta_worktree(record, worktree)
             elif kind == "system_prompt":
                 text = record.get("text")
                 if isinstance(text, str) and text:
@@ -563,6 +614,7 @@ class Session:
             pinned=pinned,
             sub_agent_params=sub_agent_params,
             scope=scope,
+            worktree=worktree,
             tree=tree,
             message_ids=message_ids,
         )
@@ -761,6 +813,22 @@ class Session:
             "scope": cleaned,
         })
         return cleaned
+
+    def set_worktree(self, worktree: dict[str, Any] | None) -> None:
+        """固定会话的工作目录（追加式 meta_update）。
+
+        只应在会话还没有消息时调用：worktree 一旦开始写就跟着会话走，
+        中途换目录会让磁盘上的改动失去归属。
+        """
+        cleaned = _clean_worktree(worktree)
+        if cleaned == self.worktree:
+            return
+        self.worktree = cleaned
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "worktree": cleaned,
+        })
 
     def set_pinned(self, pinned: bool) -> None:
         """侧栏置顶；只影响列表排序，不参与路由。"""

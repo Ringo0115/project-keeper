@@ -19,6 +19,7 @@ import { api, isRelayMode } from '../config';
 import type { FileEntry, DirectoryListing, FileContent } from '../types';
 import FilePreview from './FilePreview';
 import { openInBrowser, revealPath } from '../hooks/useFiles';
+import { useFilesSession } from '../hooks/filesSession';
 import { canRevealInFileManager, revealLabelKey } from '../utils/clientPlatform';
 import { useT } from '../i18n/useT';
 import type { StringKey } from '../i18n/strings';
@@ -63,12 +64,18 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
   const [fileContent, setFileContent] = useState<FileContent | null>(null);
   const [contentLoading, setContentLoading] = useState(false);
   const [mobileShowPreview, setMobileShowPreview] = useState(false);
+  // Session worktree: this panel reads the active session's checkout.
+  const sessionId = useFilesSession();
+  const withSession = (url: string): string =>
+    sessionId
+      ? `${url}${url.includes('?') ? '&' : '?'}session_id=${encodeURIComponent(sessionId)}`
+      : url;
 
   // Upload is the phone's way in: through the relay the computer's disk is
   // out of reach. On the desktop the folder is one click away (footer), so
   // the explorer offers no upload there.
   const canUpload = isRelayMode;
-  const { upload, uploading, error: uploadError, clearError: clearUploadError } = useWorkspaceUpload(projectId);
+  const { upload, uploading, error: uploadError, clearError: clearUploadError } = useWorkspaceUpload(projectId, sessionId);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Spec 093: Reveal in Finder / Show in File Explorer — tree rows, the
@@ -79,16 +86,16 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
   const handleReveal = useCallback(
     async (path: string) => {
       setActionFailed(null);
-      if (!(await revealPath(projectId, path))) setActionFailed('fileExplorer.revealFailed');
+      if (!(await revealPath(projectId, path, sessionId))) setActionFailed('fileExplorer.revealFailed');
     },
-    [projectId],
+    [projectId, sessionId],
   );
   const handleOpenInBrowser = useCallback(
     async (path: string) => {
       setActionFailed(null);
-      if (!(await openInBrowser(projectId, path))) setActionFailed('fileExplorer.openInBrowserFailed');
+      if (!(await openInBrowser(projectId, path, sessionId))) setActionFailed('fileExplorer.openInBrowserFailed');
     },
-    [projectId],
+    [projectId, sessionId],
   );
   useEffect(() => {
     if (!actionFailed) return;
@@ -100,11 +107,11 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
     async (path: string): Promise<FileEntry[]> => {
       const query = path ? `?path=${encodeURIComponent(path)}` : '';
       const data = await api<DirectoryListing>(
-        `/api/v2/projects/${encodeURIComponent(projectId)}/files${query}`,
+        withSession(`/api/v2/projects/${encodeURIComponent(projectId)}/files${query}`),
       );
       return sortEntries(data.entries);
     },
-    [projectId],
+    [projectId, sessionId],
   );
 
   const fetchFileContent = useCallback(
@@ -114,7 +121,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
         // `document_preview=1`: this tab renders documents (spec 090), so it
         // opts in to the `document` envelope (see useFiles' fileContentPath).
         const data = await api<FileContent>(
-          `/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`,
+          withSession(`/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`),
         );
         setFileContent(data);
       } catch {
@@ -123,7 +130,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
         setContentLoading(false);
       }
     },
-    [projectId],
+    [projectId, sessionId],
   );
 
   // Persist an edited `.md` file (last-write-wins). Mirrors `useFiles`'
@@ -134,7 +141,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
     async (path: string, content: string): Promise<boolean> => {
       try {
         await api(
-          `/api/v2/projects/${encodeURIComponent(projectId)}/files/content`,
+          withSession(`/api/v2/projects/${encodeURIComponent(projectId)}/files/content`),
           { method: 'PUT', body: JSON.stringify({ path, content }) },
         );
         return true;
@@ -142,7 +149,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
         return false;
       }
     },
-    [projectId],
+    [projectId, sessionId],
   );
 
   // Spec 065: a restore from the history column rewrote the open file —
@@ -155,14 +162,14 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
     const path = selectedPathRef.current;
     if (!path) return;
     void api<FileContent>(
-      `/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`,
+      withSession(`/api/v2/projects/${encodeURIComponent(projectId)}/files/content?path=${encodeURIComponent(path)}&document_preview=1`),
     ).then(
       (data) => {
         if (selectedPathRef.current === path) setFileContent(data);
       },
       () => {},
     );
-  }, [projectId]);
+  }, [projectId, sessionId]);
   const historyOpts = useMemo(
     () => ({ projectId, onChanged: handleHistoryChanged }),
     [projectId, handleHistoryChanged],

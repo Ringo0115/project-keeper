@@ -293,6 +293,10 @@ def move_session_file(
     session = Session.load(destination, destination_root)
     try:
         session.clear_native_threads()
+        # The worktree belonged to the old project's repository. The caller
+        # removed it first when safe; either way the session starts over in
+        # the destination project folder.
+        session.set_worktree(None)
     finally:
         session.close()
     return source.stem

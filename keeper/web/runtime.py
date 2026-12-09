@@ -160,7 +160,8 @@ class SessionRuntime:
         self.registry = _build_registry(
             self.root, self.permission_mode,
             read_roots=self._scope_read_roots(),
-            current_session_id=lambda: self.session.session_id)
+            current_session_id=lambda: self.session.session_id,
+            working_root=self.working_root)
         self.approver = WebApprover(self)
         self.loop = AgentLoop(
             llm=self.llm,
@@ -174,11 +175,48 @@ class SessionRuntime:
             reserve_tokens=self.config.reserve_tokens,
             keep_tokens=self.config.keep_tokens,
             include_project_memory=not self.is_scratch,
+            working_root=self.working_root,
         )
         self.bridge = EventBridge(self.project_id, self.session.session_id)
         # Set when the default credential card changed while a run was busy;
         # the next idle moment rebuilds the client (D-030).
         self._reload_pending = False
+
+    # ---------- working folder (session worktree) ----------
+
+    @property
+    def working_root(self) -> Path:
+        """The session's working folder: its git worktree when it exists,
+        else the project folder. Sessions JSONL and project memory stay in
+        ``self.root`` either way."""
+        worktree = getattr(self.session, "worktree", None)
+        path = worktree.get("path") if isinstance(worktree, dict) else None
+        if isinstance(path, str) and path:
+            try:
+                candidate = Path(path).resolve()
+            except OSError:
+                candidate = None
+            if candidate is not None and candidate.is_dir():
+                return candidate
+        return self.root
+
+    def _rebuild_registry(self) -> None:
+        """Rebuild tools and the loop's working folder after a session or
+        worktree change (file tools are rooted at the worktree)."""
+        self.registry = _build_registry(
+            self.root, self.permission_mode,
+            read_roots=self._scope_read_roots(),
+            current_session_id=lambda: self.session.session_id,
+            working_root=self.working_root)
+        self.loop.working_root = self.working_root
+        self.loop.set_registry(self.registry)
+
+    def set_worktree(self, worktree: dict | None) -> None:
+        """Fix a not-yet-started session's worktree; no-op after messages."""
+        if self.session.messages:
+            raise SessionBusy()
+        self.session.set_worktree(worktree)
+        self._rebuild_registry()
 
     # ---------- shared-session worker actors (D-052) ----------
 
@@ -355,10 +393,7 @@ class SessionRuntime:
         resolved = parse_permission_mode(mode, default=self.permission_mode)
         self.permission_mode = resolved
         self.loop.permission_mode = resolved
-        self.registry = _build_registry(
-            self.root, resolved, read_roots=self._scope_read_roots(),
-            current_session_id=lambda: self.session.session_id)
-        self.loop.set_registry(self.registry)
+        self._rebuild_registry()
 
     def rebuild_registry(self) -> None:
         """Rebuild tools after a connector change (connect / remove / enable).
@@ -366,11 +401,7 @@ class SessionRuntime:
         Same seam as ``apply_permission_mode``: the registry is read at the
         next tool call, so an in-flight call keeps its old tool object.
         """
-        self.registry = _build_registry(
-            self.root, self.permission_mode,
-            read_roots=self._scope_read_roots(),
-            current_session_id=lambda: self.session.session_id)
-        self.loop.set_registry(self.registry)
+        self._rebuild_registry()
         for worker in self._workers.values():
             worker.rebuild_registry()
 
@@ -454,6 +485,7 @@ class SessionRuntime:
         old_id = self.session.session_id
         self.session = Session.load(path, self.root)
         self.loop.set_session(self.session)
+        self._rebuild_registry()
         self.bridge = EventBridge(self.project_id, self.session.session_id)
         self._notify_session_changed(old_id)
         self._broadcast_stats()
@@ -466,6 +498,7 @@ class SessionRuntime:
         old_id = self.session.session_id
         self.session = Session.create(self.root, self.config.model)
         self.loop.set_session(self.session)
+        self._rebuild_registry()
         self.bridge = EventBridge(self.project_id, self.session.session_id)
         self._notify_session_changed(old_id)
         self._broadcast_stats()
@@ -867,6 +900,7 @@ class RuntimeRegistry:
         *,
         agent: str = "manager",
         pinned_target: str | None = None,
+        worktree: dict | None = None,
     ):
         """Create a session JSONL plus its runtime (manager or worker)."""
         root = Path(root).resolve()
@@ -875,6 +909,7 @@ class RuntimeRegistry:
             load_config(card_id=card_id).model,
             agent=agent,
             pinned_target=pinned_target,
+            worktree=worktree,
         )
         return self._runtime_for(project_id, root, session, card_id)
 
@@ -970,13 +1005,13 @@ class RuntimeRegistry:
 
     def create_chat_session(
         self, project_id: str, root: Path, card_id: str | None = None,
-        *, pinned_target: str | None = None,
+        *, pinned_target: str | None = None, worktree: dict | None = None,
     ):
         """Create a chat session (``agent="manager"``); its pin only routes."""
         root = Path(root).resolve()
         session = Session.create(
             root, load_config(card_id=card_id).model,
-            agent="manager", pinned_target=pinned_target,
+            agent="manager", pinned_target=pinned_target, worktree=worktree,
         )
         runtime = self._runtime_for(project_id, root, session, card_id)
         self._legacy_manager[project_id] = runtime

@@ -157,6 +157,9 @@ export function useAgent() {
       // 'fallback'); the daemon stamps it only when this send creates the
       // session, and an older daemon ignores it.
       routedBy?: 'model' | 'agent' | 'fallback',
+      // Session worktree: the composer's working-folder choice for this
+      // session's first message. {new: true} or {path: <existing checkout>}.
+      worktree?: { new: true } | { path: string },
     ) => {
       return api<InjectResult>(
         `/api/v2/agents/${encodeURIComponent(projectId)}/inject`,
@@ -172,6 +175,7 @@ export function useAgent() {
             ...(skill && { skill }),
             ...(answering && { ask_id: answering.id, ask_answer: answering.words }),
             ...(routedBy && { routed_by: routedBy }),
+            ...(worktree && { worktree }),
           }),
         },
       );

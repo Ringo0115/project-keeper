@@ -38,6 +38,7 @@ import { revealLabelKey } from '../utils/clientPlatform';
 import { useT } from '../i18n/useT';
 import { api } from '../config';
 import { fileContentPath } from '../hooks/useFiles';
+import { useFilesSession } from '../hooks/filesSession';
 import { useHistoryPanel } from './history/useHistoryPanel';
 import { useParentScrollHairline } from '../hooks/useScrollHairline';
 import { bumpFileHistory, SETTLE_MS } from '../hooks/useFileHistory';
@@ -546,6 +547,7 @@ export default function FilePreview({
   useEffect(() => {
     fileContentRef.current = fileContent;
   });
+  const filesSessionId = useFilesSession();
   const historyProjectId = history?.projectId;
   const historyOnChanged = history?.onChanged;
   const historyOpts = useMemo(
@@ -560,7 +562,9 @@ export default function FilePreview({
               }
               const held = fileContentRef.current;
               if (!held) return;
-              void api<FileContent>(fileContentPath(historyProjectId, held.path)).then(
+              void api<FileContent>(
+                fileContentPath(historyProjectId, held.path, undefined, filesSessionId),
+              ).then(
                 (next) => {
                   if (next && typeof next.content === 'string' && fileContentRef.current === held) {
                     setSavedOverride({ over: held.content, text: next.content });
@@ -571,7 +575,7 @@ export default function FilePreview({
             },
           }
         : undefined,
-    [historyProjectId, historyOnChanged],
+    [historyProjectId, historyOnChanged, filesSessionId],
   );
   const hist = useHistoryPanel(historyOpts, selectedPath);
 

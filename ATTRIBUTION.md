@@ -22,10 +22,13 @@ summary; they are the notices that travel with the code.
 The web frontend under `web/` is a port of Orbital's web UI. The files
 derived from it retain Orbital's copyright line in their headers.
 
-Two frontend files were later ported from Orbital v0.27.0 (`1f828d83`),
-both with Orbital's copyright line in their headers:
+Frontend files were later ported from Orbital v0.27.0 (`1f828d83`), all
+with Orbital's copyright line in their headers:
 `web/src/utils/chatHistoryWindow.ts` and
-`web/src/hooks/useLoadOnTopReach.ts` (chat history pagination, 2026-12-09).
+`web/src/hooks/useLoadOnTopReach.ts` (chat history pagination, 2026-12-09),
+and `web/src/components/WorkingFolderSelect.tsx`,
+`web/src/hooks/useWorktreeOptions.ts` and
+`web/src/hooks/filesSession.ts` (session worktrees, 2026-12-09).
 515 files under `web/` are derived from Orbital's frontend
 (503 at >= 0.80 content similarity, 12 close
 adaptations); the remaining frontend files are keeper-specific additions.
@@ -83,7 +86,10 @@ those files carry keeper's copyright and are credited here as design
 references rather than code copies. `keeper/tools/sessions.py` (cross-session
 listing and search, 2026-12-09) likewise follows the design of Orbital
 v0.27.0's `agent_os/agent/tools/sessions_tool.py`, rewritten for keeper's
-JSONL record shape.
+JSONL record shape. `keeper/worktrees.py` (session-level git worktrees,
+2026-12-09) follows the design of Orbital's
+`agent_os/daemon_v2/worktrees.py`, rewritten for keeper's project registry,
+`keeper/` memory layout and `keeper/` branch prefix.
 
 ## pi-agent
 

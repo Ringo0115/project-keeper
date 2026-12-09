@@ -170,6 +170,7 @@ class AgentLoop:
         steering_queue: PendingMessageQueue | None = None,
         follow_up_queue: PendingMessageQueue | None = None,
         include_project_memory: bool = True,
+        working_root: Path | None = None,
     ) -> None:
         self.llm = llm
         # Quick Tasks sessions: keep global preferences, skip project memory.
@@ -177,7 +178,13 @@ class AgentLoop:
         self.registry = registry
         self.session = session
         self.max_steps = max_steps
+        # root 是项目根（记忆 / 上下文）；working_root 是文件与命令的实际
+        # 工作目录（会话级 git worktree 时与 root 不同）。
         self.root = Path(root).resolve()
+        self.working_root = (
+            Path(working_root).resolve()
+            if working_root is not None else self.root
+        )
         self.approver = approver
         self.permission_mode = permission_mode
         self.context_window = context_window
@@ -200,6 +207,7 @@ class AgentLoop:
                 context_window=context_window,
                 include_project_memory=include_project_memory,
                 registry=registry,
+                working_root=self.working_root,
             )
             self.system = self._prompt_plan.static
             self._context_sections = dict(self._prompt_plan.sections)
@@ -257,6 +265,7 @@ class AgentLoop:
                 context_window=self.context_window,
                 include_project_memory=self.include_project_memory,
                 registry=registry,
+                working_root=self.working_root,
             )
             self.system = self._prompt_plan.static
             self._record_prompt_snapshot()
@@ -1092,7 +1101,7 @@ class AgentLoop:
                 tool_name=name,
                 danger=tool.danger,
                 args=args,
-                root=self.root,
+                root=self.working_root,
                 mode=self.permission_mode,
                 extra_roots=extra_writable_roots(self.permission_mode),
             )

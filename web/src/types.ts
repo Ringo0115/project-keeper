@@ -751,7 +751,43 @@ export interface SessionListEntry {
    * from older backends — the sidebar then falls back to the name prefix.
    */
   trigger_type?: 'schedule' | 'file_watch' | null;
+  /** Session worktree: this chat works in its own git checkout. */
+  worktree?: SessionWorktree;
+  /** True once the session log holds at least one message (the working
+   *  folder is fixed from the first send on). */
+  has_messages?: boolean;
 }
+
+export interface SessionWorktree {
+  /** The session's working folder (worktree root + the project's place in
+   *  the repository). */
+  path: string;
+  /** The branch saved when the worktree was made; null for an attached
+   *  existing checkout with a detached HEAD. */
+  branch: string | null;
+  /** keeper made this worktree (only those are removed on delete). */
+  keeper?: boolean;
+  base?: string;
+  base_branch?: string | null;
+}
+
+export interface WorktreeOption {
+  path: string;
+  branch: string | null;
+  main: boolean;
+}
+
+/** Composer working-folder choices (GET /projects/{id}/worktrees). */
+export interface WorktreeOptions {
+  available: boolean;
+  can_create: boolean;
+  worktrees: WorktreeOption[];
+}
+
+export type WorkingFolderChoice =
+  | { kind: 'project' }
+  | { kind: 'new' }
+  | { kind: 'existing'; path: string; branch: string | null };
 
 export interface SessionImportInfo {
   /** Sub-agent slug the conversation came from ('claude-code' | 'codex'). */

@@ -73,11 +73,18 @@ CONTEXT_MARKER = "[keeper-context]"
 CONTEXT_UPDATE_MARKER = "[keeper-context-update]"
 
 
-def _static_base(root: Path) -> str:
+def _static_base(root: Path, working_root: Path | None = None) -> str:
     """会话期间不会变的 system 头部；工具清单和规则由 registry 生成。"""
+    folder_lines = f"项目根目录：{root}"
+    if working_root is not None and Path(working_root).resolve() != Path(root).resolve():
+        folder_lines += (
+            f"\n当前工作目录：{working_root}"
+            "\n本会话在独立的 git worktree 里工作：文件工具和 shell 的相对路径"
+            "都相对于当前工作目录；项目记忆（keeper/）仍在项目根目录。"
+        )
     return f"""你是 keeper，一个跑在本地项目里的 agent。
 
-项目根目录：{root}
+{folder_lines}
 
 运行形态：
 - keeper 是本地 agent 应用：桌面壳、浏览器里的 Web 界面、命令行都是入口，命令行不是唯一形态，也不是「keeper 本身」。
@@ -254,9 +261,10 @@ def system_prompt_plan(
     *,
     include_project_memory: bool = True,
     registry: "Registry | None" = None,
+    working_root: Path | None = None,
 ) -> PromptPlan:
     """静态头 + 工具清单/规则（由 registry 生成）+ 动态 context sections。"""
-    static_parts = [_static_base(root)]
+    static_parts = [_static_base(root, working_root)]
     tools = _tools_section(registry)
     if tools:
         static_parts.append(tools)
@@ -303,9 +311,12 @@ def system_prompt(
     context_window: int | None = None,
     *,
     registry: "Registry | None" = None,
+    working_root: Path | None = None,
 ) -> str:
     """兼容旧调用：静态头 + 全部动态段拼成一个字符串。"""
-    plan = system_prompt_plan(root, task, context_window, registry=registry)
+    plan = system_prompt_plan(
+        root, task, context_window, registry=registry,
+        working_root=working_root)
     parts = [plan.static, *plan.sections.values()]
     return "\n\n".join(part for part in parts if part).rstrip()
 
