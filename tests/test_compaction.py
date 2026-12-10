@@ -414,6 +414,83 @@ def test_summarize_uses_no_tools_and_low_temperature() -> None:
     assert "hello" in llm.calls[0]["messages"][0]["content"]
 
 
+def test_summarize_records_usage_and_cost_meta() -> None:
+    llm = _FakeSummaryLLM(_valid_summary())
+    llm.cost_meta = {"provider_id": "anthropic", "model": "test-model"}
+
+    result = asyncio.run(summarize(llm, [_user("hello")]))
+
+    assert result.usage == {
+        "uncachedInputTokens": 123,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "outputTokens": 0,
+    }
+    assert result.provider == "anthropic"
+    assert result.model == "test-model"
+
+
+def test_summarize_accumulates_usage_across_retries() -> None:
+    llm = _FakeSummaryLLM("not a summary", _valid_summary())
+
+    result = asyncio.run(summarize(llm, [_user("hello")]))
+
+    assert result.degraded is False
+    assert result.usage["uncachedInputTokens"] == 246
+    assert result.usage["outputTokens"] == 0
+
+
+def test_summarize_keeps_usage_when_degraded() -> None:
+    llm = _FakeSummaryLLM("## Goal\n只有目标")
+
+    result = asyncio.run(summarize(llm, [_user("hello")]))
+
+    assert result.degraded is True
+    assert result.usage["uncachedInputTokens"] == 246
+
+
+def test_loop_records_compaction_usage() -> None:
+    from keeper.compaction import SummaryResult
+    from keeper.loop import AgentLoop
+
+    class _Session:
+        def __init__(self) -> None:
+            self.events: list[dict] = []
+
+        def record_stat(self, event: dict) -> bool:
+            self.events.append(event)
+            return True
+
+    loop = AgentLoop.__new__(AgentLoop)
+    loop.session = _Session()
+    result = SummaryResult(
+        "summary",
+        usage={
+            "uncachedInputTokens": 10,
+            "cacheReadTokens": 2,
+            "cacheWriteTokens": 0,
+            "outputTokens": 3,
+        },
+        provider="anthropic",
+        model="m",
+    )
+
+    loop._record_compaction_usage(result, "history")
+
+    assert loop.session.events == [{
+        "type": "compaction_usage",
+        "kind": "history",
+        "provider": "anthropic",
+        "model": "m",
+        "degraded": False,
+        "source": "llm",
+        "uncachedInputTokens": 10,
+        "cacheReadTokens": 2,
+        "cacheWriteTokens": 0,
+        "outputTokens": 3,
+    }]
+
+
 def test_summarize_salvages_missing_critical_facts() -> None:
     messages = [_tool("c1", "ERROR: boom at /proj/app/main.py")]
     llm = _FakeSummaryLLM(_valid_summary())  # 只有 /proj/keeper/loop.py

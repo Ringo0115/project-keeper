@@ -3,12 +3,15 @@
 // Copyright (C) 2026 keeper contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { CheckCheck, Paperclip, User, X, Zap } from 'lucide-react';
-import type { QueueAttempt, QueueItem } from '../types';
+import { CheckCheck, ExternalLink, Paperclip, User, X, Zap } from 'lucide-react';
+import type { QueueAttempt, QueueAttemptUsage, QueueItem } from '../types';
 import { useT } from '../i18n/useT';
+import { useLocale } from '../i18n/LocaleContext';
 import MessageAvatar from './MessageAvatar';
 import type { StringKey } from '../i18n/strings';
 import { providerErrorKey } from '../utils/providerError';
+import { formatDuration, formatTokens } from '../lib/statsFormat';
+import { formatMoney } from '../budget/format';
 
 // Localizable block-reason codes (queue/dispatcher.py). `agent_declared` is
 // deliberately absent — that prose is agent content and renders verbatim. So is
@@ -47,6 +50,93 @@ interface QueueItemCardProps {
   /** 1-based position within its section. Used by queued rows for the index column. */
   index?: number;
   onRemove?: (itemId: string) => void;
+  /** P1: open the session this item's latest attempt ran in. */
+  onOpenSession?: (sessionId: string) => void;
+}
+
+function latestAttempt(item: QueueItem): QueueAttempt | null {
+  return item.attempts.length ? item.attempts[item.attempts.length - 1] : null;
+}
+
+/** 2m13s for a finished attempt; live for one still running. */
+function attemptDuration(attempt: QueueAttempt | null): string | null {
+  if (!attempt?.started_at) return null;
+  const start = Date.parse(attempt.started_at);
+  const end = attempt.ended_at ? Date.parse(attempt.ended_at) : Date.now();
+  if (Number.isNaN(start) || Number.isNaN(end) || end < start) return null;
+  return formatDuration(end - start);
+}
+
+function OpenRunButton({
+  item,
+  onOpenSession,
+}: {
+  item: QueueItem;
+  onOpenSession?: (sessionId: string) => void;
+}) {
+  const t = useT();
+  const latest = latestAttempt(item);
+  const sessionId = latest?.session_id;
+  if (!onOpenSession || !sessionId) return null;
+  if (latest?.session_exists === false) return null;
+  return (
+    <button
+      type="button"
+      onClick={() => onOpenSession(sessionId)}
+      data-testid={`queue-item-open-${item.id}`}
+      className="inline-flex shrink-0 items-center gap-1 text-micro text-accent hover:underline"
+    >
+      <ExternalLink className="w-3 h-3" aria-hidden />
+      {t('queue.item.openRun')}
+    </button>
+  );
+}
+
+function UsageLine({ usage }: { usage?: QueueAttemptUsage | null }) {
+  const t = useT();
+  const { locale } = useLocale();
+  if (!usage || usage.total <= 0) return null;
+  return (
+    <div
+      className={`flex flex-wrap items-center gap-x-2 ${META}`}
+      data-testid="queue-item-usage"
+    >
+      <span>{t('queue.item.usage.tokens', { tokens: formatTokens(usage.total, locale) })}</span>
+      {usage.costs.map((cost) => (
+        <span key={cost.currency}>
+          {cost.estimated ? '≈' : ''}
+          {formatMoney(cost.amount, cost.currency, locale)}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function ProgressLine({ item }: { item: QueueItem }) {
+  const t = useT();
+  const { locale } = useLocale();
+  const progress = item.progress;
+  if (!progress) return null;
+  const bits: string[] = [];
+  if (progress.worker) bits.push(t('queue.item.progress.worker', { name: progress.worker }));
+  if (progress.step != null && progress.step > 0) {
+    bits.push(t('queue.item.progress.step', { n: progress.step }));
+  }
+  if (progress.tool) bits.push(t('queue.item.progress.tool', { name: progress.tool }));
+  if (progress.tokens != null && progress.tokens > 0) {
+    bits.push(t('queue.item.progress.tokens', {
+      tokens: formatTokens(progress.tokens, locale),
+    }));
+  }
+  if (bits.length === 0) bits.push(t('queue.item.progress.starting'));
+  return (
+    <p
+      className={`truncate ${META}`}
+      data-testid={`queue-item-progress-${item.id}`}
+    >
+      {bits.join(' · ')}
+    </p>
+  );
 }
 
 /** 24-hour HH:MM from an ISO timestamp; empty string if unparseable. */
@@ -261,9 +351,11 @@ function Shell({
 function RunningCard({
   item,
   onRemove,
+  onOpenSession,
 }: {
   item: QueueItem;
   onRemove?: (itemId: string) => void;
+  onOpenSession?: (sessionId: string) => void;
 }) {
   const t = useT();
   const startedAt = item.attempts.length ? item.attempts[item.attempts.length - 1].started_at : null;
@@ -281,10 +373,12 @@ function RunningCard({
         <div className="flex-1" />
         <AgentChip item={item} />
         <SourceChip source={item.source} />
+        <OpenRunButton item={item} onOpenSession={onOpenSession} />
         {/* Disabled until the item idles — see RemoveButton's LOCKED BEHAVIOR note. */}
         <RemoveButton item={item} onRemove={onRemove} />
       </div>
       <p className="text-body text-primary whitespace-pre-wrap break-words">{item.content}</p>
+      <ProgressLine item={item} />
       <AttachedFiles item={item} />
       <TriggerOrigin item={item} />
       <InterruptedNote item={item} />
@@ -297,10 +391,12 @@ function QueuedRow({
   item,
   index,
   onRemove,
+  onOpenSession,
 }: {
   item: QueueItem;
   index?: number;
   onRemove?: (itemId: string) => void;
+  onOpenSession?: (sessionId: string) => void;
 }) {
   const t = useT();
   const pri = priorityMeta(item.priority);
@@ -316,6 +412,7 @@ function QueuedRow({
         <AgentChip item={item} />
         <span className={`shrink-0 text-micro ${pri.cls}`}>{t(pri.labelKey)}</span>
         {added && <span className={`shrink-0 font-mono tabular-nums ${META}`}>{added}</span>}
+        <OpenRunButton item={item} onOpenSession={onOpenSession} />
         <RemoveButton item={item} onRemove={onRemove} />
       </div>
       <AttachedFiles item={item} />
@@ -329,9 +426,11 @@ function QueuedRow({
 function BlockedRow({
   item,
   onRemove,
+  onOpenSession,
 }: {
   item: QueueItem;
   onRemove?: (itemId: string) => void;
+  onOpenSession?: (sessionId: string) => void;
 }) {
   const t = useT();
   const latest = item.attempts.length ? item.attempts[item.attempts.length - 1] : null;
@@ -344,6 +443,7 @@ function BlockedRow({
         <span className="shrink-0 text-micro font-medium text-warning">
           {t('queue.item.needsYou')}
         </span>
+        <OpenRunButton item={item} onOpenSession={onOpenSession} />
         <RemoveButton item={item} onRemove={onRemove} />
       </div>
       {latest && (latest.block_reason || latest.block_reason_code) && (
@@ -360,12 +460,17 @@ function BlockedRow({
 function DoneRow({
   item,
   onRemove,
+  onOpenSession,
 }: {
   item: QueueItem;
   onRemove?: (itemId: string) => void;
+  onOpenSession?: (sessionId: string) => void;
 }) {
+  const t = useT();
   const latest = item.attempts.length ? item.attempts[item.attempts.length - 1] : null;
   const when = formatTime(latest?.ended_at ?? item.created_at);
+  const duration = attemptDuration(latest);
+  const attempts = item.attempts.length;
   return (
     // Same surface, dialled down: a completed item is history, so the border
     // lightens and the content drops to secondary. A long done-list therefore
@@ -383,25 +488,38 @@ function DoneRow({
           )}
         </div>
         <AgentChip item={item} />
+        <OpenRunButton item={item} onOpenSession={onOpenSession} />
         {when && <span className={`shrink-0 font-mono tabular-nums ${META}`}>{when}</span>}
         <RemoveButton item={item} onRemove={onRemove} />
       </div>
+      {(duration || attempts > 1) && (
+        <div className={`flex flex-wrap items-center gap-x-2 ${META}`}>
+          {duration && <span>{t('queue.item.duration', { duration })}</span>}
+          {attempts > 1 && <span>{t('queue.item.attempts', { n: attempts })}</span>}
+        </div>
+      )}
+      <UsageLine usage={latest?.usage} />
       <AttachedFiles item={item} />
       <TriggerOrigin item={item} />
     </Shell>
   );
 }
 
-export default function QueueItemCard({ item, index, onRemove }: QueueItemCardProps) {
+export default function QueueItemCard({
+  item,
+  index,
+  onRemove,
+  onOpenSession,
+}: QueueItemCardProps) {
   switch (item.state) {
     case 'running':
-      return <RunningCard item={item} onRemove={onRemove} />;
+      return <RunningCard item={item} onRemove={onRemove} onOpenSession={onOpenSession} />;
     case 'done':
-      return <DoneRow item={item} onRemove={onRemove} />;
+      return <DoneRow item={item} onRemove={onRemove} onOpenSession={onOpenSession} />;
     case 'blocked':
-      return <BlockedRow item={item} onRemove={onRemove} />;
+      return <BlockedRow item={item} onRemove={onRemove} onOpenSession={onOpenSession} />;
     case 'queued':
     default:
-      return <QueuedRow item={item} index={index} onRemove={onRemove} />;
+      return <QueuedRow item={item} index={index} onRemove={onRemove} onOpenSession={onOpenSession} />;
   }
 }

@@ -22,10 +22,11 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from keeper.session import SUMMARY_PREFIX
+from keeper.session_stats import normalize_usage
 
 SUMMARY_SECTIONS = (
     "Goal",
@@ -141,11 +142,18 @@ _PATH_TOKEN_RE = re.compile(r"[^\s\"'`<>]+")
 
 @dataclass(frozen=True)
 class SummaryResult:
-    """一次摘要的结果；``degraded`` 表示用了确定性兜底而不是 LLM 摘要。"""
+    """一次摘要的结果；``degraded`` 表示用了确定性兜底而不是 LLM 摘要。
+
+    ``usage`` 是本次摘要所有 LLM 尝试的四桶 token 合计；``provider`` /
+    ``model`` 来自客户端的 cost_meta，供成本探针归因。
+    """
 
     text: str
     degraded: bool = False
     source: str = "llm"
+    usage: dict[str, int] = field(default_factory=dict)
+    provider: str = ""
+    model: str = ""
 
 
 @dataclass(frozen=True)
@@ -741,6 +749,29 @@ async def summarize(
     is_history = kind == "history"
     sections = SUMMARY_SECTIONS if is_history else TURN_PREFIX_SECTIONS
 
+    cost_meta = getattr(llm, "cost_meta", None)
+    if not isinstance(cost_meta, dict):
+        cost_meta = {}
+    provider = str(cost_meta.get("provider_id") or cost_meta.get("provider") or "")
+    model = str(cost_meta.get("model") or getattr(llm, "model", "") or "")
+    usage_total = {
+        "uncachedInputTokens": 0,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "outputTokens": 0,
+    }
+    saw_usage = False
+
+    def _result(text: str, degraded: bool, source: str) -> SummaryResult:
+        return SummaryResult(
+            text=text,
+            degraded=degraded,
+            source=source,
+            usage=dict(usage_total) if saw_usage else {},
+            provider=provider,
+            model=model,
+        )
+
     # 新设计：keeper 要求六段，keeper 的 plain-prose 重试会违反这个契约，
     # 所以第二次尝试是「指出失败原因 + 重申六段」，而不是换一种摘要格式。
     failure: str | None = None
@@ -760,15 +791,20 @@ async def summarize(
                 temperature=0.0,
                 cache=False,
             )
+            buckets = normalize_usage(getattr(response, "usage", None))
+            if buckets is not None:
+                for key in usage_total:
+                    usage_total[key] += int(buckets.get(key, 0))
+                saw_usage = True
         except Exception:
             # 传输层已经由 LLMClient 重试过；重复调用只会让失败更慢。
-            return SummaryResult(_digest(prepared), True, "digest")
+            return _result(_digest(prepared), True, "digest")
 
         message = getattr(response, "message", None)
         content = message.get("content") if isinstance(message, dict) else None
         failure = _summary_failure(response, content, sections)
         if failure is None:
             summary = salvage_critical_facts(str(content).strip(), prepared)
-            return SummaryResult(summary, False, "llm")
+            return _result(summary, False, "llm")
 
-    return SummaryResult(_digest(prepared), True, "digest")
+    return _result(_digest(prepared), True, "digest")

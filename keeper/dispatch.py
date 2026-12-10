@@ -32,7 +32,7 @@ from keeper.memory import (
     FILE_NAMES,
     INJECTION_ORDER,
     INTERNAL_DIR,
-    MEMORY_DIR,
+    layer1_dir,
     memory_path,
 )
 from keeper.projects import Project, keeper_home
@@ -276,10 +276,9 @@ def _safe_target(root: Path, raw: str) -> Path:
 
 
 def _inside_memory(target: Path, root: Path) -> bool:
-    # Both the current keeper/ memory directory and the pre-move location are
-    # off-limits to workers.
-    for base in (MEMORY_DIR, INTERNAL_DIR):
-        memory_root = (root / base).resolve()
+    # Both the project's Layer-1 memory directory (possibly a configured
+    # ``memory_root``) and the pre-move location are off-limits to workers.
+    for memory_root in (layer1_dir(root), (Path(root).resolve() / INTERNAL_DIR)):
         try:
             if os.path.normcase(str(target)).startswith(
                 os.path.normcase(str(memory_root)) + os.sep

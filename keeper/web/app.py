@@ -60,6 +60,7 @@ from keeper.web.live_models import augment_sub_agents
 from keeper.web.platform import register_platform_routes
 from keeper.web.pinned_memory import PinnedMemoryCoordinator
 from keeper.web.queue import queue_item, queue_snapshot
+from keeper.web.usage import project_usage_payload
 from keeper.web.project_skills_routes import register_project_skills_routes
 from keeper.web.provider_routes import register_provider_routes
 from keeper.web.queue_runner import QueueRunnerRegistry
@@ -169,6 +170,8 @@ def _project_payload(project) -> dict:
         "default_pinned_target": default_pin,
         "effective_pinned_target": effective_pin,
         "available_workers": workers,
+        # None = the conventional <workspace>/keeper/ Layer-1 directory.
+        "memory_root": project.memory_root,
     }
 
 
@@ -441,12 +444,24 @@ def create_app() -> FastAPI:
         name = body.get("name")
         workspace = body.get("workspace")
         agent_name = body.get("agent_name")
+        memory_root = body.get("memory_root")
         if not isinstance(name, str) or not name.strip():
             raise HTTPException(status_code=400, detail="name is required")
         if agent_name is not None and not isinstance(agent_name, str):
             raise HTTPException(
                 status_code=400, detail="agent_name must be a string or null"
             )
+        if memory_root is not None:
+            if not isinstance(memory_root, str):
+                raise HTTPException(
+                    status_code=400,
+                    detail="memory_root must be an absolute path or null",
+                )
+            memory_root = memory_root.strip() or None
+            if memory_root is not None and not os.path.isabs(memory_root):
+                raise HTTPException(
+                    status_code=400, detail="memory_root must be an absolute path"
+                )
         if (
             not isinstance(workspace, str)
             or not os.path.isabs(workspace)
@@ -458,6 +473,7 @@ def create_app() -> FastAPI:
                 Path(workspace),
                 name=name.strip(),
                 agent_name=agent_name,
+                memory_root=memory_root,
             )
         except RegistryError as exc:
             message = str(exc)
@@ -491,10 +507,23 @@ def create_app() -> FastAPI:
         default_pin = body.get("default_pinned_target")
         agent_present = "agent_name" in body
         agent_name = body.get("agent_name")
+        memory_present = "memory_root" in body
+        memory_root = body.get("memory_root")
         if agent_present and agent_name is not None and not isinstance(agent_name, str):
             raise HTTPException(
                 status_code=400, detail="agent_name must be a string or null"
             )
+        if memory_present:
+            if memory_root is not None and not isinstance(memory_root, str):
+                raise HTTPException(
+                    status_code=400, detail="memory_root must be an absolute path or null"
+                )
+            if isinstance(memory_root, str):
+                memory_root = memory_root.strip() or None
+                if memory_root is not None and not os.path.isabs(memory_root):
+                    raise HTTPException(
+                        status_code=400, detail="memory_root must be an absolute path"
+                    )
         if pin_present and default_pin is not None:
             if not isinstance(default_pin, str) or not default_pin.strip():
                 raise HTTPException(
@@ -543,6 +572,7 @@ def create_app() -> FastAPI:
             or connectors_present
             or pin_present
             or agent_present
+            or memory_present
         ):
             try:
                 updated = set_project(
@@ -569,6 +599,7 @@ def create_app() -> FastAPI:
                         if agent_present and isinstance(agent_name, str)
                         else (None if agent_present else UNSET)
                     ),
+                    memory_root=memory_root if memory_present else UNSET,
                 )
             except RegistryError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -888,6 +919,7 @@ def create_app() -> FastAPI:
                 project.root,
                 runner_state=runner.state() if runner is not None else None,
                 paused_until=runner.paused_until() if runner is not None else None,
+                progress=runner.progress_snapshot() if runner is not None else None,
             )
         except TaskStoreError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
@@ -1035,6 +1067,14 @@ def create_app() -> FastAPI:
         project = _project(project_id)
         return await asyncio.to_thread(project_context_payload, project)
 
+    # Project usage / cost page. Kept separate from /context: the vendored
+    # project page's shape is shared with the Orbital plugin and checked by
+    # tests, so this endpoint owns its own payload.
+    @app.get("/api/v2/projects/{project_id}/usage")
+    async def project_usage(project_id: str):
+        project = _project(project_id)
+        return await asyncio.to_thread(project_usage_payload, project)
+
     # ---- chat (3b-1: history, inject, streaming text, cancel, sessions) ----
 
     # D-048：user_pinned 回合结束后的记忆记录（静默期 + 改 pin 触发）。
@@ -1151,7 +1191,7 @@ def create_app() -> FastAPI:
                     ).isoformat(timespec="seconds"),
                     "name": meta.get("name") or session_title(path),
                     "pinned": bool(meta.get("pinned")),
-                    "origin": "chat",
+                    "origin": meta.get("origin") or "chat",
                     # D-046 / D-047：会话归属与当前 pin。
                     "agent": meta.get("agent"),
                     "pinned_target": meta.get("pinned_target"),

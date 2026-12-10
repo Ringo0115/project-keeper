@@ -25,7 +25,7 @@ import zipfile
 import yaml
 
 from keeper.atomic_write import atomic_write_text
-from keeper.memory import LAYER1_DIR
+from keeper.memory import layer1_dir
 from keeper.projects import keeper_home
 
 # Frontmatter lines read before giving up on a closing ``---``, and the H1
@@ -113,14 +113,15 @@ def global_skills_dir() -> str:
 
 
 def project_skills_dir(root) -> str:
-    """``<project root>/keeper/skills``: the project's own skills.
+    """The project's own skills folder, beside its Layer-1 memory.
 
-    Same Layer-1 directory the four memory files use (``keeper/``), so a
-    project's skills travel with the project and never mix with another's.
+    Defaults to ``<project root>/keeper/skills``; a project whose registry
+    entry sets ``memory_root`` keeps skills under that directory instead, so
+    they never land in a source tree that happens to be named ``keeper/``.
     The Settings → Skills section lists only this folder; the composer's
     catalog also folds in workspace-native and shared skills.
     """
-    return os.path.join(str(root), str(LAYER1_DIR), "skills")
+    return os.path.join(str(layer1_dir(root)), "skills")
 
 
 def skills_home() -> str:

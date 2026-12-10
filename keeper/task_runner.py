@@ -29,7 +29,7 @@ from keeper.loop import AgentLoop, ChatLLM
 from keeper.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from keeper.prompts import TaskContext
 from keeper.projects import Project, is_scratch_root
-from keeper.session import SESSIONS_DIR, Session
+from keeper.session import SESSIONS_DIR, SESSION_TITLE_MAX_CHARS, Session
 from keeper.tasks import Task, TaskStore, TaskStoreError
 from keeper.tools.fs import ListDirTool, ReadFileTool, SearchTool
 from keeper.tools.glob import GlobTool
@@ -90,6 +90,22 @@ def _attached_files_block(file_refs: list[str], root: Path) -> str:
     return "\n".join(lines) + "\n\n"
 
 
+def _task_session_name(title: str) -> str:
+    """队列会话的侧栏名：任务标题，按会话自动标题的同一上限截断。
+
+    侧栏会先显示一个「队列任务」chip，再显示这个名字；不把它拼进
+    ``[task …]`` 前缀，任务卡本身已经是入口。
+    """
+    text = " ".join(title.split())
+    if len(text) <= SESSION_TITLE_MAX_CHARS:
+        return text
+    head = text[:SESSION_TITLE_MAX_CHARS]
+    cut = head.rfind(" ")
+    if cut > 0:
+        head = head[:cut]
+    return head.rstrip() + "…"
+
+
 def prepare_task_run(
     store: TaskStore,
     task_id: str,
@@ -119,7 +135,12 @@ def prepare_task_run(
     session_id = task.last_session_id
     resumed = session_id is not None
     if session_id is None:
-        session = Session.create(root, model)
+        session = Session.create(
+            root,
+            model,
+            origin="queue",
+            name=_task_session_name(task.title),
+        )
     else:
         path = root / SESSIONS_DIR / f"{session_id}.jsonl"
         if not path.exists():
@@ -127,6 +148,10 @@ def prepare_task_run(
             store.block_before_start(task.id, reason)
             raise TaskRunError(reason)
         session = Session.load(path, root)
+        # 旧任务会话没有来源/名字：续跑时补上，侧栏才能认出它是队列任务。
+        session.set_origin("queue")
+        if session.name is None:
+            session.set_name(_task_session_name(task.title))
 
     try:
         repaired = session.repair_dangling_tool_calls()

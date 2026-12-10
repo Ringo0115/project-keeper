@@ -92,6 +92,22 @@ def test_stop_pauses_after_the_current_item_and_resume_continues(tmp_path: Path)
     assert runner.state() == "idle"
 
 
+def test_progress_is_broadcast_and_snapshotted(tmp_path: Path) -> None:
+    runner = _runner(tmp_path)
+
+    runner._set_progress("t-1", status="running", step=1, tokens=10)
+    runner._set_progress("t-1", step=1, tokens=10)  # no change: no event
+
+    events = [e for e in runner.ws.events if e["type"] == "queue.item_progress"]
+    assert len(events) == 1
+    assert events[0]["item_id"] == "t-1"
+    assert events[0]["step"] == 1
+    assert runner.progress_snapshot()["t-1"]["tokens"] == 10
+
+    runner._clear_progress("t-1")
+    assert runner.progress_snapshot() == {}
+
+
 def test_timed_pause_records_a_deadline(tmp_path: Path) -> None:
     store = TaskStore.load(tmp_path)
     store.add("第一")

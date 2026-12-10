@@ -272,16 +272,84 @@ class ApplyResult:
 
 _LAYER1_NAMES = frozenset({*FILE_NAMES.values(), *ARCHIVE_NAMES.values()})
 
+# Per-project Layer-1 override (projects.json → memory_root), keyed by the
+# resolved project root. The value is (registry file stamp, memory root).
+_MEMORY_ROOT_CACHE: dict[str, tuple[tuple[int, int], Path | None]] = {}
+
+
+def clear_memory_root_cache() -> None:
+    """Drop cached ``memory_root`` lookups (tests, registry reloads)."""
+    _MEMORY_ROOT_CACHE.clear()
+
+
+def _registry_stamp(path: Path) -> tuple[int, int]:
+    try:
+        stat = path.stat()
+    except OSError:
+        return (0, 0)
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def configured_memory_root(root: Path) -> Path | None:
+    """The project's configured Layer-1 directory, or ``None`` for the default.
+
+    ``projects.json`` may pin a project's memory (and project skills) to an
+    absolute folder outside the workspace, so a repository that is itself
+    named ``keeper/`` does not end up writing memory into its source tree.
+    """
+    from keeper.projects import load_registry, registry_path
+
+    try:
+        root_key = os.path.normcase(str(Path(root).resolve()))
+        reg_path = registry_path()
+        stamp = _registry_stamp(reg_path)
+    except OSError:
+        return None
+    cached = _MEMORY_ROOT_CACHE.get(root_key)
+    if cached is not None and cached[0] == stamp:
+        return cached[1]
+    try:
+        registry = load_registry(reg_path)
+    except Exception:
+        # A corrupt registry must not take every path lookup down; keep the
+        # last good answer, otherwise fall back to the default location.
+        return cached[1] if cached is not None else None
+    found: Path | None = None
+    for project in registry.projects.values():
+        try:
+            if os.path.normcase(str(Path(project.root).resolve())) == root_key:
+                if project.memory_root:
+                    found = Path(project.memory_root).expanduser().resolve()
+                break
+        except OSError:
+            continue
+    _MEMORY_ROOT_CACHE[root_key] = (stamp, found)
+    return found
+
+
+def layer1_dir(root: Path) -> Path:
+    """Where Layer-1 memory files live for ``root``.
+
+    Defaults to ``<root>/keeper/``; a project may override it with
+    ``memory_root`` in the registry. Project skills follow the same directory.
+    """
+    override = configured_memory_root(root)
+    if override is not None:
+        return override
+    return Path(root).resolve() / LAYER1_DIR
+
 
 def memory_path(root: Path, name: str) -> Path:
     """The path a memory file is written to.
 
-    The four Layer-1 files (and their archives) live in ``keeper/``; tidy
-    backups sit in ``keeper/backups/``; keeper's own locks / run records /
+    The four Layer-1 files (and their archives) live in the project's Layer-1
+    directory (``<root>/keeper/`` unless ``memory_root`` overrides it); tidy
+    backups sit in its ``backups/``; keeper's own locks / run records /
     checkpoint markers stay in ``.agent/memory/``.
     """
-    base = LAYER1_DIR if name in _LAYER1_NAMES else INTERNAL_DIR
-    return Path(root).resolve() / base / name
+    if name in _LAYER1_NAMES:
+        return layer1_dir(root) / name
+    return Path(root).resolve() / INTERNAL_DIR / name
 
 
 def legacy_memory_path(root: Path, name: str) -> Path:

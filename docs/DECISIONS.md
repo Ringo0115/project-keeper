@@ -1211,3 +1211,41 @@
 - 已知限制：文件历史 / rewind code 仍只索引项目目录，worktree 内的改动不会进入历史；fork 出的新会话从项目文件夹开始（不继承 worktree）；worktree 的清理只在会话/项目删除与移动时尝试，不提供单独的“清理”入口。
 - 取代：无。
 - 链接：[worktrees.py](../keeper/worktrees.py) · [runtime.py](../keeper/web/runtime.py) · [WorkingFolderSelect.tsx](../web/src/components/WorkingFolderSelect.tsx) · Orbital `agent_os/daemon_v2/worktrees.py`（仅设计参考）
+
+## D-062 项目级记忆目录（memory_root）：记忆与项目技能可落仓库外
+
+- 日期：2026-12-10
+- 状态：accepted
+- 背景：把 keeper 仓库本身注册成 keeper 项目时，Layer-1 记忆固定写在 `<项目根>/keeper/`，而这个仓库的名字就是 `keeper`：根取仓库则记忆落进 Python 包目录，根取工作区（`E:\study\prac`）则记忆落进仓库根。用户要求「记忆不和源码弄混」。
+- 结论：
+  1. `projects.json` 的 Project 增加可选 `memory_root`（绝对路径，null = 默认）。设置后 Layer-1 四文件、三个 archive、tidy 备份与项目技能都落在该目录；`.agent/memory/` 的内部状态（锁、run record、checkpoint 标记）仍在项目根。
+  2. 解析集中在 `keeper.memory.layer1_dir(root)`：按注册表查找 root 对应的项目并缓存（以 projects.json 的 mtime/size 失效，`save_registry` 主动清缓存）。读路径、tidy、record 工具、memory 读写工具、worker 记忆防写、Web 记忆面板路径全部走它。
+  3. `POST /projects` 与 `PUT /projects/{id}` 接受 `memory_root`（必须绝对路径或 null）；项目 payload 回传该字段。设置页暂不暴露编辑入口。
+  4. 本机落地：`prac` 项目（根 `E:\study\prac`，显示名改为 `keeper`，id 保持 `prac`）设 `memory_root=E:\study\prac\.keeper`，把 Orbital 的四个记忆文件、三个 archive 与 `orbital/skills/` 的 5 个项目技能复制过去（记忆格式同源，keeper 下次写入时自愈 format 头）；会话按用户决定不迁移，仍留在 `orbital/sessions/`。
+  5. 项目技能目录随 `memory_root` 移动（`<memory_root>/skills`），设置页与技能目录按项目列出这 5 个技能。
+- 理由：默认路径与既有项目完全不变；需要把记忆和源码分开的项目（尤其是 keeper 自己的仓库）用一个显式路径解决，不引入新的目录约定。
+- 影响：`keeper/projects.py`、`keeper/memory.py`、`keeper/tidy.py`、`keeper/tools/tidy_memory.py`、`keeper/skills.py`、`keeper/dispatch.py`、`keeper/web/app.py`、`keeper/web/context.py`、`keeper/prompts.py`（worktree 提示文案）、`tests/test_memory_root.py`（新）。
+- 验证：`pytest -q` = 1010 passed, 12 skipped；桌面版按新源码重打包（`dist/keeper`，旧包 `dist/keeper.bak-20261210-1528`），`GET /projects/prac/context` 已从 `.keeper/` 读到 state 6 / decisions 23 / lessons 57 条。
+- 已知限制：项目技能目录随记忆目录移动，但工作区 `.claude` / `.agents` 等共享技能不受影响；Web 文件历史仍只索引项目根。
+- 取代：无。
+- 链接：[memory.py](../keeper/memory.py) · [projects.py](../keeper/projects.py) · [test_memory_root.py](../tests/test_memory_root.py)
+
+## D-063 概览改为项目用量页；任务卡打开执行会话 + 实时进度
+
+- 日期：2026-12-10
+- 状态：accepted
+- 背景：侧栏「概览」打开的是移植来的 Orbital project page，但 keeper 的 `/context` 里 `tokens=None`、`sessions[].tokens=None`、`artifacts=[]`、`by_agent={}`，页面上只剩记忆树/星系，没有任何用量数字。另一方面，任务队列执行时 `queue_runner` 不向前端翻译事件（只借事件边界检查停止），任务卡不链接 attempt 的会话，done 只留一行 summary——用户称「完全黑盒」。
+- 结论：
+  1. **概览 = 项目用量页。** 新增 `GET /api/v2/projects/{id}/usage`（`keeper/web/usage.py`），只读聚合会话 JSONL 的 `stat_event`：`usage` 与 `compaction_usage`，按 `ts` 落到本地日期，输出今日 / 近 7 / 近 30 / 累计、四桶 token（uncached input / cache read / cache write / output）、按天序列、按模型 / agent / 会话、缓存命中率、记忆加载量。前端新页面 `web/src/components/usage/ProjectUsagePage.tsx` 替换 ChatTab 的 landing；vendor `web/src/vendor/project-page` 不动（MANIFEST 契约）。
+  2. **不建第二本账。** 会话 JSONL 里一行一次模型调用的 usage 就是账本；成本用 `keeper/pricing.py` 的费率表现算，没有价格就显示「—」并把 token 计入 `uncosted_tokens`，绝不当 $0。`normalize_usage` 的四桶直接读 camelCase 字段，不再二次拆桶。
+  3. **成本归因。** `loop._record_stats_usage` 把 `llm.cost_meta` 的 provider/model 随 usage 事件落盘；旧记录没有这两字段，聚合回落到会话 meta 的 model，并按项目当前卡片的 provider 提示解析费率。
+  4. **队列会话可识别。** `Session` 增加 `origin`（chat / queue / …），`prepare_task_run` 新建任务会话时写 `origin="queue"` 与任务标题（按会话标题上限截断）；续跑旧会话补写。Web 会话列表返回真实 origin，侧栏显示「队列任务」chip。
+  5. **任务 = 可打开的 run（P1）。** `QueueItemCard` 增加「查看执行」，打开该 item 最近一次 attempt 的 `session_id`；`QueueTab` 通过 `onOpenSession` 由 App 路由到会话。attempt payload 增加该 attempt 时间窗内的 `usage`（tokens + 估算成本）；done 卡补耗时、尝试次数、用量行。
+  6. **实时进度（P2）。** 队列内置管理者执行时复用 `EventBridge.translate` 广播 chat 事件，并额外广播 `queue.item_progress`（step / 最后工具 / 累计 tokens / 状态）；burst 合并，只有字段真的变化才发。快照的 `items[].progress` 也带同一份数据，刷新页面仍能看到。外部 worker 没有 keeper 事件流，只显示 worker slug + 运行状态。
+- 理由：不扩 `/context`，避免破坏与 Orbital 插件共用的 shape 测试；不引入新 ledger，避免和现有 stats 折叠重复；任务页保持「队列控制台」，详情交给会话视图，照 Claude Code web / GitHub Actions / Temporal 的 list→run detail 模式，不再造第二套日志。
+- 影响：`keeper/web/usage.py`（新）、`keeper/web/app.py`、`keeper/web/queue.py`、`keeper/web/queue_runner.py`、`keeper/session.py`、`keeper/loop.py`、`keeper/task_runner.py`、`web/src/components/usage/ProjectUsagePage.tsx`（新）、`ChatTab.tsx`、`QueueTab.tsx`、`QueueItemCard.tsx`、`App.tsx`、`useQueue.ts`、`types.ts`、`i18n/strings.ts`、`tests/test_web_usage.py`（新）、`tests/test_web_queue_runner.py`、`web/src/components/usage/ProjectUsagePage.test.tsx`（新）、`QueueItemCard.test.tsx`。
+- 验证：`pytest -q` = 1016 passed, 12 skipped；`tsc -b`、`npm run build` 通过；前端相关 vitest（新页面 5 + QueueItemCard 5 + ChatTab 62 + QueueTab/SessionList/Sidebar/ProjectDetail 225）通过；本机 dev daemon 对 `prac` 实测：127,082 tok、缓存命中 89.3%、按模型 deepseek-v4.1-flash，任务页排队卡正常。
+- 验证（打包）：`scripts/build-desktop.ps1 -Python <系统 Python311>` 成功，`dist/keeper/keeper.exe` 40.47 MB（2026-12-10 17:51），旧包 `dist/keeper.bak-20261210-1720`；SPA `index.html` 与 `web/dist` SHA-256 一致、无嵌套 `web/dist`；新进程 PID 95276，8123 的 `/api/v2/projects/prac/usage` 返回 127,082 tok。
+- 已知限制：成本只在存在 `~/.keeper/pricing.json` 时显示（价格编辑器的后端仍是空桩）；只覆盖 keeper 自己记录的调用，Claude Code / Codex 原生会话仍只有额度快照；队列外部 worker 没有逐 token 实时进度；用量页只在没有选中会话的 landing 出现。
+- 取代：无。
+- 链接：[usage.py](../keeper/web/usage.py) · [ProjectUsagePage.tsx](../web/src/components/usage/ProjectUsagePage.tsx) · [queue_runner.py](../keeper/web/queue_runner.py) · [test_web_usage.py](../tests/test_web_usage.py)

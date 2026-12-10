@@ -497,18 +497,45 @@ class AgentLoop:
         self.session.record_stat(event)
 
     def _record_stats_usage(self, turn: int, step: int, response: Any) -> None:
-        """在 assistant 消息入账前记 usage，让 surface 样本锚在请求那一刻。"""
+        """在 assistant 消息入账前记 usage，让 surface 样本锚在请求那一刻。
+
+        provider/model 跟着 usage 一起落盘，供项目用量页按模型归因和估价；
+        旧记录没有这两个字段，聚合侧回落到会话 meta 的 model。
+        """
         buckets = normalize_usage(getattr(response, "usage", None))
         if buckets is None:
             return
+        cost_meta = getattr(self.llm, "cost_meta", None)
+        if not isinstance(cost_meta, dict):
+            cost_meta = {}
         self.session.record_stat({
             "type": "usage",
             "turn": turn,
             "step": step,
             **buckets,
+            **{
+                key: str(cost_meta.get(key) or "")
+                for key in ("provider_id", "provider", "model")
+                if cost_meta.get(key)
+            },
             "sampledSurfaceTokens": int(
                 self.session.stats_state.get("surfaceTokens", 0)
             ),
+        })
+
+    def _record_compaction_usage(self, result: Any, kind: str) -> None:
+        """记录一次压缩 LLM 调用的 usage，供成本探针按 provider/model 归因。"""
+        usage = getattr(result, "usage", None)
+        if not isinstance(usage, dict) or not usage:
+            return
+        self.session.record_stat({
+            "type": "compaction_usage",
+            "kind": kind,
+            "provider": getattr(result, "provider", ""),
+            "model": getattr(result, "model", ""),
+            "degraded": bool(getattr(result, "degraded", False)),
+            "source": getattr(result, "source", ""),
+            **usage,
         })
 
     def _record_surface_delta(self, delta: int) -> None:
@@ -599,6 +626,7 @@ class AgentLoop:
                         max_input_tokens=max(1, threshold),
                         previous_summary=previous_summary,
                     )
+                    self._record_compaction_usage(history_result, "history")
                     history_text = history_result.text
                     history_degraded = history_result.degraded
                 turn_result = await summarize(
@@ -607,6 +635,7 @@ class AgentLoop:
                     max_input_tokens=max(1, threshold),
                     kind="turn_prefix",
                 )
+                self._record_compaction_usage(turn_result, "turn_prefix")
                 summary = merge_split_summary(history_text, turn_result.text)
                 degraded = history_degraded or turn_result.degraded
             else:
@@ -622,6 +651,7 @@ class AgentLoop:
                         max_input_tokens=max(1, threshold),
                         previous_summary=previous_summary,
                     )
+                    self._record_compaction_usage(result, "history")
                     summary = result.text
                     degraded = result.degraded
 

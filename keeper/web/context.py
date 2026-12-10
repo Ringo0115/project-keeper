@@ -52,8 +52,16 @@ def _read_memory(root: Path, name: str) -> str | None:
 
 
 def _relative_memory_path(root: Path, name: str) -> str:
-    """记忆文件相对项目根的 POSIX 路径（页面这样打印）。"""
-    return memory_path(root, name).relative_to(Path(root).resolve()).as_posix()
+    """记忆文件相对项目根的 POSIX 路径（页面这样打印）。
+
+    A project may pin its Layer-1 directory outside the workspace
+    (``memory_root``); then the absolute path is the only honest answer.
+    """
+    target = memory_path(root, name)
+    try:
+        return target.relative_to(Path(root).resolve()).as_posix()
+    except ValueError:
+        return target.as_posix()
 
 
 def _memory_entry(entry) -> dict[str, Any]:
@@ -143,14 +151,27 @@ def _sessions(root: Path) -> list[dict[str, Any]]:
     ]
 
 
-def project_context_payload(project: Project) -> dict[str, Any]:
-    """组装项目页的上下文数据；阻塞 IO，调用方放到线程里跑。"""
+def memory_payload(project: Project) -> dict[str, Any]:
+    """Only the memory block: the usage page needs this without re-reading
+    every session title the full context payload also builds."""
     root = Path(project.root)
     context_window = load_config().context_window
     files = [
         _memory_file(root, key, file_name, internal_key, context_window)
         for key, file_name, internal_key in _MEMORY_FILES
     ]
+    return {
+        "exists": any(item["exists"] for item in files),
+        "loads": sum(item["loads"] for item in files),
+        "files": files,
+    }
+
+
+def project_context_payload(project: Project) -> dict[str, Any]:
+    """组装项目页的上下文数据；阻塞 IO，调用方放到线程里跑。"""
+    root = Path(project.root)
+    memory = memory_payload(project)
+    files = memory["files"]
     counts = {item["key"]: (item["count"] or 0) for item in files}
     return {
         "project": {
@@ -165,11 +186,7 @@ def project_context_payload(project: Project) -> dict[str, Any]:
         "artifacts": [],
         "by_agent": {},
         "tokens": None,
-        "memory": {
-            "exists": any(item["exists"] for item in files),
-            "loads": sum(item["loads"] for item in files),
-            "files": files,
-        },
+        "memory": memory,
         "learnings": counts["decisions"] + counts["lessons"],
         "stale": False,
     }

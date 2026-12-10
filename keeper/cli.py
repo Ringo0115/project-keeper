@@ -518,7 +518,7 @@ def _make_llm(config: Config) -> ChatClient:
     # the SDKs still want a non-empty string, so send a conventional dummy.
     # The provider answers 401 if it really wanted a key, which is a clearer
     # failure than the client refusing to construct.
-    return create_client(
+    client = create_client(
         provider=config.provider,
         base_url=config.base_url,
         api_key=config.api_key or "not-needed",
@@ -535,6 +535,19 @@ def _make_llm(config: Config) -> ChatClient:
         ),
         session_affinity_format=config.session_affinity_format,
     )
+    # Cost probe attribution: compaction usage events need the provider/model
+    # that actually served the call. Dynamic attribute; fake/test clients and
+    # any client with __slots__ simply stay unattributed.
+    try:
+        client.cost_meta = {
+            "provider_id": config.provider_id or config.provider,
+            "provider": config.provider,
+            "model": config.model,
+            "card_id": config.card_id,
+        }
+    except AttributeError:
+        pass
+    return client
 
 
 def _api_key_error() -> str:

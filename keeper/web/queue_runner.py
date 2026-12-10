@@ -33,6 +33,7 @@ from pathlib import Path
 from keeper.approval import ApprovalDecision, SyncApproverAdapter
 from keeper.cli import _build_registry, _close_llm, _make_llm, _registered_project
 from keeper.config import load_config
+from keeper.web.bridge import EventBridge
 from keeper.dispatch import kill_live_workers
 from keeper.projects import load_registry
 from keeper.task_runner import (
@@ -161,6 +162,10 @@ class QueueRunner:
         self._paused_until: datetime | None = None
         self._timer: threading.Timer | None = None
         self._lock = threading.Lock()
+        # Live progress for the running item (task_id -> fields). Read by the
+        # snapshot route and pushed as ``queue.item_progress``; never persisted.
+        self._progress: dict[str, dict] = {}
+        self._progress_lock = threading.Lock()
 
     def is_running(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
@@ -186,6 +191,73 @@ class QueueRunner:
             return TaskStore.load(self.root).next_queued() is not None
         except TaskStoreError:
             return False
+
+    # ---------- live progress ----------
+
+    def progress_snapshot(self) -> dict[str, dict]:
+        with self._progress_lock:
+            return {task_id: dict(fields) for task_id, fields in self._progress.items()}
+
+    def _set_progress(self, task_id: str, **fields) -> None:
+        """Merge progress and broadcast only when a field actually changed."""
+        with self._progress_lock:
+            current = self._progress.setdefault(task_id, {})
+            changed = any(current.get(key) != value for key, value in fields.items())
+            current.update(fields)
+            snapshot = dict(current)
+        if not changed:
+            return
+        self.ws.broadcast(self.project_id, {
+            "type": "queue.item_progress",
+            "project_id": self.project_id,
+            "item_id": task_id,
+            **snapshot,
+        })
+
+    def _clear_progress(self, task_id: str) -> None:
+        with self._progress_lock:
+            self._progress.pop(task_id, None)
+
+    def _progress_fields(self, session, event) -> dict:
+        """Step / token / last-tool fields for one loop event.
+
+        ``Session.stats_view`` is the same projection the chat status bar
+        reads, so the task card and the session show one number.
+        """
+        stats = session.stats_view()
+        usage = stats.get("usage") or {}
+        tokens = sum(
+            int(usage.get(key) or 0)
+            for key in (
+                "uncachedInputTokens",
+                "cacheReadTokens",
+                "cacheWriteTokens",
+                "outputTokens",
+            )
+        )
+        fields: dict = {
+            "step": int(stats.get("steps") or 0),
+            "tokens": tokens,
+        }
+        data = event.to_dict() if hasattr(event, "to_dict") else {}
+        kind = data.get("type")
+        if kind == "tool_call" and data.get("name"):
+            fields["tool"] = data.get("name")
+        elif kind == "final_answer":
+            fields["status"] = "finishing"
+        elif kind == "error":
+            fields["status"] = "error"
+        return fields
+
+    def _broadcast_session_status(self, session_id: str, status: str) -> None:
+        """Same wire shape as SessionRuntime, so the sidebar row goes live."""
+        self.ws.broadcast(self.project_id, {
+            "type": "agent.status",
+            "project_id": self.project_id,
+            "session_id": session_id,
+            "status": status,
+            "reason": None,
+        })
 
     def reload_config(self, card_id: str | None = None) -> None:
         """Pick up a changed project card before the next queue start."""
@@ -334,6 +406,9 @@ class QueueRunner:
         except Exception:
             logger.exception("queue task %s crashed", task_id)
         finally:
+            # Clear before the advance broadcast: the refresh it triggers must
+            # see the item as finished, not as still running.
+            self._clear_progress(task_id)
             self._broadcast_finish(task_id)
 
     def _run_worker(self, store: TaskStore, task_id: str, worker_slug: str) -> None:
@@ -346,6 +421,11 @@ class QueueRunner:
         )
         if spec is None:
             raise TaskRunError(f"worker {worker_slug!r} 不在项目启用的名册里")
+
+        # External workers do not expose a keeper event stream; show that the
+        # run is alive and which agent owns it. The attempt row (session id,
+        # duration, result) lands in the snapshot when it finishes.
+        self._set_progress(task_id, status="running", worker=worker_slug)
 
         llm = None
         verdict_llm = None
@@ -441,9 +521,26 @@ class QueueRunner:
                 reserve_tokens=self.config.reserve_tokens,
                 keep_tokens=self.config.keep_tokens,
             )
-            # 队列执行不向前端翻译事件：只借事件边界检查停止信号。
-            for _event in events:
+            # Translate the same loop events chat uses, so an open session
+            # (or the task card) is no longer a black box. The bridge stamps
+            # every payload with the queue session's id.
+            bridge = EventBridge(self.project_id, prepared.session.session_id)
+            self._set_progress(
+                task_id,
+                status="running",
+                session_id=prepared.session.session_id,
+                step=0,
+                tokens=0,
+            )
+            self._broadcast_session_status(prepared.session.session_id, "running")
+            for event in events:
+                for payload in bridge.translate(event):
+                    self.ws.broadcast(self.project_id, payload)
+                self._set_progress(
+                    task_id, **self._progress_fields(prepared.session, event)
+                )
                 if self._stop.is_set():
+                    self._set_progress(task_id, status="paused")
                     break
         finally:
             if events is not None:
@@ -452,6 +549,7 @@ class QueueRunner:
                 except Exception:
                     logger.exception("queue task %s event close failed", task_id)
             if prepared is not None:
+                self._broadcast_session_status(prepared.session.session_id, "idle")
                 try:
                     prepared.session.close()
                 except Exception:

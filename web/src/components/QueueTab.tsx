@@ -32,6 +32,8 @@ interface QueueTabProps {
    * picker simply hides itself on an empty list).
    */
   agents?: Array<{ slug: string; name: string }>;
+  /** P1: open the session a task's latest attempt ran in. */
+  onOpenSession?: (sessionId: string) => void;
 }
 
 const WINDOW_WORD: Record<'daily' | 'weekly' | 'monthly' | 'total', StringKey> = {
@@ -46,12 +48,14 @@ function Section({
   testId,
   items,
   onRemove,
+  onOpenSession,
   emptyHint,
 }: {
   title: string;
   testId: string;
   items: QueueItem[];
   onRemove?: (itemId: string) => void;
+  onOpenSession?: (sessionId: string) => void;
   emptyHint?: string;
 }) {
   if (items.length === 0 && !emptyHint) return null;
@@ -66,7 +70,13 @@ function Section({
       ) : (
         <div className="flex flex-col gap-2">
           {items.map((item, i) => (
-            <QueueItemCard key={item.id} item={item} index={i + 1} onRemove={onRemove} />
+            <QueueItemCard
+              key={item.id}
+              item={item}
+              index={i + 1}
+              onRemove={onRemove}
+              onOpenSession={onOpenSession}
+            />
           ))}
         </div>
       )}
@@ -74,7 +84,12 @@ function Section({
   );
 }
 
-export default function QueueTab({ projectId, project, agents = [] }: QueueTabProps) {
+export default function QueueTab({
+  projectId,
+  project,
+  agents = [],
+  onOpenSession,
+}: QueueTabProps) {
   const t = useT();
   const { locale } = useLocale();
   const { snapshot, loading, error, addItem, removeItem, stopQueue, resumeQueue } =
@@ -142,6 +157,7 @@ export default function QueueTab({ projectId, project, agents = [] }: QueueTabPr
           testId="now-running"
           items={grouped.running}
           onRemove={removeItem}
+          onOpenSession={onOpenSession}
           emptyHint={
             isPaused
               ? t('queue.empty.paused')
@@ -150,9 +166,27 @@ export default function QueueTab({ projectId, project, agents = [] }: QueueTabPr
                 : undefined
           }
         />
-        <Section title={t('queue.section.needsAttention')} testId="needs-attention" items={grouped.blocked} onRemove={removeItem} />
-        <Section title={t('queue.section.queued')} testId="queued" items={grouped.queued} onRemove={removeItem} />
-        <Section title={t('queue.section.completed')} testId="completed" items={grouped.done} onRemove={removeItem} />
+        <Section
+          title={t('queue.section.needsAttention')}
+          testId="needs-attention"
+          items={grouped.blocked}
+          onRemove={removeItem}
+          onOpenSession={onOpenSession}
+        />
+        <Section
+          title={t('queue.section.queued')}
+          testId="queued"
+          items={grouped.queued}
+          onRemove={removeItem}
+          onOpenSession={onOpenSession}
+        />
+        <Section
+          title={t('queue.section.completed')}
+          testId="completed"
+          items={grouped.done}
+          onRemove={removeItem}
+          onOpenSession={onOpenSession}
+        />
         {/* Automations used to sit here as the Nth peer of the queue's own
             groups, read-only. They now have their own pane behind the
             Queue│Automations switch (ProjectDetail) — a create/edit form does

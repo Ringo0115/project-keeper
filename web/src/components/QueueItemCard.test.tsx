@@ -218,3 +218,94 @@ describe('QueueItemCard — existing item rendering unchanged', () => {
     expect(onRemove).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// P1 — the task is a window into its run
+// ---------------------------------------------------------------------------
+
+describe('QueueItemCard — open the attempt session', () => {
+  const completed = (overrides: Partial<QueueItem> = {}) =>
+    makeItem({
+      id: 'run-1',
+      state: 'done',
+      attempts: [
+        {
+          session_id: 'session-1',
+          started_at: '2026-01-01T00:00:00Z',
+          ended_at: '2026-01-01T00:01:00Z',
+          outcome: 'completed',
+          summary: 'wrote the report',
+          block_reason: null,
+        },
+      ],
+      ...overrides,
+    });
+
+  it('done card shows View run and calls onOpenSession with the attempt session', async () => {
+    const onOpenSession = vi.fn();
+    render(<QueueItemCard item={completed()} onOpenSession={onOpenSession} />);
+
+    await userEvent.click(screen.getByTestId('queue-item-open-run-1'));
+    expect(onOpenSession).toHaveBeenCalledWith('session-1');
+  });
+
+  it('done card shows duration and token usage', () => {
+    const item = completed({
+      attempts: [
+        {
+          session_id: 'session-2',
+          started_at: '2026-01-01T00:00:00Z',
+          ended_at: '2026-01-01T00:01:00Z',
+          outcome: 'completed',
+          summary: null,
+          block_reason: null,
+          usage: {
+            buckets: {
+              uncached_input: 1000,
+              cache_read: 200,
+              cache_write: 0,
+              output: 34,
+            },
+            total: 1234,
+            costs: [{ currency: 'USD', amount: 1.23, estimated: false }],
+            uncosted_tokens: 0,
+          },
+        },
+      ],
+    });
+    render(<QueueItemCard item={item} onOpenSession={vi.fn()} />);
+
+    expect(screen.getByText(/1m0s/)).toBeInTheDocument();
+    expect(screen.getByTestId('queue-item-usage')).toHaveTextContent('1.2K tok');
+    expect(screen.getByTestId('queue-item-usage')).toHaveTextContent('$1.23');
+  });
+
+  it('no View run without an attempt session', () => {
+    render(<QueueItemCard item={makeItem({ id: 'queued-1' })} onOpenSession={vi.fn()} />);
+    expect(screen.queryByTestId('queue-item-open-queued-1')).toBeNull();
+  });
+
+  it('running card shows live step, tool, and tokens', () => {
+    const item = makeItem({
+      id: 'live-1',
+      state: 'running',
+      attempts: [
+        {
+          session_id: 'session-live',
+          started_at: '2026-01-01T00:00:00Z',
+          ended_at: null,
+          outcome: null,
+          summary: null,
+          block_reason: null,
+        },
+      ],
+      progress: { status: 'running', step: 3, tool: 'edit', tokens: 1234 },
+    });
+    render(<QueueItemCard item={item} onOpenSession={vi.fn()} />);
+
+    const line = screen.getByTestId('queue-item-progress-live-1');
+    expect(line.textContent).toContain('step 3');
+    expect(line.textContent).toContain('edit');
+    expect(line.textContent).toContain('1.2K tok');
+  });
+});

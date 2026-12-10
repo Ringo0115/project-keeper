@@ -260,6 +260,21 @@ def _read_meta_name(record: dict[str, Any], current: str | None) -> str | None:
     return current
 
 
+# 会话来源：只有队列会话需要「不是普通聊天」这个标记（侧栏 chip、列表
+# 语义）。未知值按普通聊天处理，旧会话没有该字段时同样是 chat。
+ORIGINS = ("chat", "queue", "cold_start", "imported", "memory")
+
+
+def _clean_origin(value: Any) -> str:
+    return value if isinstance(value, str) and value in ORIGINS else "chat"
+
+
+def _read_meta_origin(record: dict[str, Any], current: str) -> str:
+    if "origin" in record:
+        return _clean_origin(record.get("origin"))
+    return current
+
+
 def _read_meta_pinned_flag(record: dict[str, Any], current: bool) -> bool:
     if "pinned" in record:
         return bool(record.get("pinned"))
@@ -284,6 +299,7 @@ def read_session_meta(path: Path) -> dict[str, Any]:
     native_sessions: dict[str, dict[str, Any]] = {}
     sub_agent_params: dict[str, dict[str, str]] = {}
     worktree: dict[str, Any] | None = None
+    origin = "chat"
     has_messages = False
     try:
         with path.open("r", encoding="utf-8") as fh:
@@ -313,6 +329,7 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                     sub_agent_params = _read_meta_params(
                         record, sub_agent_params)
                     worktree = _read_meta_worktree(record, worktree)
+                    origin = _read_meta_origin(record, origin)
                 elif kind == "meta_update":
                     agent = _read_meta_agent(record, agent)
                     pinned_target = _read_meta_pinned(record, pinned_target)
@@ -325,6 +342,7 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                     sub_agent_params = _read_meta_params(
                         record, sub_agent_params)
                     worktree = _read_meta_worktree(record, worktree)
+                    origin = _read_meta_origin(record, origin)
     except OSError:
         pass
     return {
@@ -336,6 +354,7 @@ def read_session_meta(path: Path) -> dict[str, Any]:
         "native_sessions": native_sessions,
         "sub_agent_params": sub_agent_params,
         "worktree": worktree,
+        "origin": origin,
         "has_messages": has_messages,
     }
 
@@ -365,6 +384,7 @@ class Session:
         sub_agent_params: dict[str, dict[str, str]] | None = None,
         scope: dict[str, Any] | None = None,
         worktree: dict[str, Any] | None = None,
+        origin: str = "chat",
         tree: SessionTree | None = None,
         message_ids: list[str | None] | None = None,
     ):
@@ -389,6 +409,8 @@ class Session:
         # 侧栏的显示名与置顶（spec 067）；都只影响展示，不参与路由。
         self.name = _clean_name(name)
         self.pinned = bool(pinned)
+        # 会话来源：队列执行的会话标 queue，侧栏据此显示 chip；普通聊天 chat。
+        self.origin = _clean_origin(origin)
         # Quick Tasks 的跨项目只读范围；普通项目恒为 None（不生效）。
         self.scope = _clean_scope(scope)
         # 会话级 git worktree（固定于会话创建时）；path 是工作目录，
@@ -434,6 +456,7 @@ class Session:
         sub_agent_params: dict[str, dict[str, str]] | None = None,
         scope: dict[str, Any] | None = None,
         worktree: dict[str, Any] | None = None,
+        origin: str = "chat",
     ) -> "Session":
         root = root.resolve()
         sessions_dir = root / SESSIONS_DIR
@@ -448,6 +471,7 @@ class Session:
         sub_agent_params = _clean_params(sub_agent_params)
         scope = _clean_scope(scope)
         worktree = _clean_worktree(worktree)
+        origin = _clean_origin(origin)
         session = cls(
             path,
             root,
@@ -462,6 +486,7 @@ class Session:
             sub_agent_params=sub_agent_params,
             scope=scope,
             worktree=worktree,
+            origin=origin,
         )
         session._write(
             {
@@ -481,6 +506,7 @@ class Session:
                 "sub_agent_params": sub_agent_params,
                 "scope": scope,
                 "worktree": worktree,
+                "origin": origin,
             }
         )
         return session
@@ -508,6 +534,7 @@ class Session:
         sub_agent_params: dict[str, dict[str, str]] = {}
         scope: dict[str, Any] | None = None
         worktree: dict[str, Any] | None = None
+        origin = "chat"
         with path.open("r", encoding="utf-8") as fh:
             for line in fh:
                 line = line.strip()
@@ -537,6 +564,7 @@ class Session:
                     record, sub_agent_params)
                 scope = _read_meta_scope(record, scope)
                 worktree = _read_meta_worktree(record, worktree)
+                origin = _read_meta_origin(record, origin)
             elif kind == "meta_update":
                 # 追加式元数据更新（set_pinned_target 等）。只带被改的
                 # 字段；显式 null 表示清空 pin，所以按「键是否存在」判断。
@@ -552,6 +580,7 @@ class Session:
                     record, sub_agent_params)
                 scope = _read_meta_scope(record, scope)
                 worktree = _read_meta_worktree(record, worktree)
+                origin = _read_meta_origin(record, origin)
             elif kind == "system_prompt":
                 text = record.get("text")
                 if isinstance(text, str) and text:
@@ -615,6 +644,7 @@ class Session:
             sub_agent_params=sub_agent_params,
             scope=scope,
             worktree=worktree,
+            origin=origin,
             tree=tree,
             message_ids=message_ids,
         )
@@ -799,6 +829,18 @@ class Session:
             "type": "meta_update",
             "ts": time.time(),
             "name": name,
+        })
+
+    def set_origin(self, origin: str) -> None:
+        """会话来源（chat / queue / …），侧栏据此显示来源 chip。"""
+        origin = _clean_origin(origin)
+        if origin == self.origin:
+            return
+        self.origin = origin
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "origin": origin,
         })
 
     def set_scope(self, scope: dict[str, Any] | None) -> dict[str, Any] | None:

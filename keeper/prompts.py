@@ -80,7 +80,8 @@ def _static_base(root: Path, working_root: Path | None = None) -> str:
         folder_lines += (
             f"\n当前工作目录：{working_root}"
             "\n本会话在独立的 git worktree 里工作：文件工具和 shell 的相对路径"
-            "都相对于当前工作目录；项目记忆（keeper/）仍在项目根目录。"
+            "都相对于当前工作目录；项目记忆不在当前工作目录里。"
+            "路径以会话上下文给出的记忆清单为准。"
         )
     return f"""你是 keeper，一个跑在本地项目里的 agent。
 

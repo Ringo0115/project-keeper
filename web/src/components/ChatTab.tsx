@@ -79,7 +79,7 @@ import { bumpFileHistory, requestHistoryFocus, SETTLE_MS } from '../hooks/useFil
 import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { useAgent } from '../hooks/useAgent';
-import ProjectContextPage from './context/ProjectContextPage';
+import ProjectUsagePage from './usage/ProjectUsagePage';
 import ContextFileView from './context/ContextFileView';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
 import { provisionalSessionName } from '../lib/sessionLabel';
@@ -842,14 +842,17 @@ export default function ChatTab({
             onOpenWorker={openWorker}
             openWorker={workerTarget}
             {...(landing ? {
+              // The project landing is the usage/cost panel now. The vendored
+              // Orbital project page stays in the repo (MANIFEST-checked) but
+              // is no longer what 概览 renders: its keeper backend fields were
+              // placeholders, so it showed a picture with no numbers.
               landing: (
-                <ProjectContextPage
+                <ProjectUsagePage
                   projectId={projectId}
                   projectName={projectDisplayName(project, t)}
-                  workspace={project.workspace}
                   refreshKey={statusTick ?? 0}
-                  onOpenFile={openLandingFile}
                   onOpenSession={selectSession}
+                  onOpenFile={openLandingFile}
                 />
               ),
               onStartSession: startLandingSession,

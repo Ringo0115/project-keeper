@@ -64,6 +64,32 @@ export function useQueue(projectId: string | null) {
     };
   }, [projectId, refresh, ws]);
 
+  // Live progress: patch the running item in place. This is deliberately NOT
+  // a snapshot refresh — the runner emits one per step, and re-reading
+  // tasks.json plus every attempt's usage on each step would be wasteful.
+  useEffect(() => {
+    if (!projectId) return;
+    const handler = (event: WebSocketEvent) => {
+      if (event.type !== 'queue.item_progress') return;
+      if (event.project_id !== projectId) return;
+      const { type: _type, project_id: _projectId, item_id, ...progress } = event;
+      setSnapshot((prev) =>
+        prev
+          ? {
+              ...prev,
+              items: prev.items.map((item) =>
+                item.id === item_id ? { ...item, progress } : item,
+              ),
+            }
+          : prev,
+      );
+    };
+    ws.on('queue.item_progress', handler);
+    return () => {
+      ws.off('queue.item_progress', handler);
+    };
+  }, [projectId, ws]);
+
   const addItem = useCallback(
     async (
       content: string,

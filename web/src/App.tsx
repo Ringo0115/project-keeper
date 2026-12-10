@@ -916,6 +916,13 @@ export default function App() {
                     projectId={selectedProject.project_id}
                     project={selectedProject}
                     agents={projectAgents(agentsAvailable ?? [], selectedProject)}
+                    onOpenSession={(sessionId) =>
+                      setRoute({
+                        name: 'project',
+                        projectId: selectedProject.project_id,
+                        sessionId,
+                      })
+                    }
                   />
                 ),
                 settings: (

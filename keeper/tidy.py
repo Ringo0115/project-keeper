@@ -34,8 +34,8 @@ from keeper.file_lock import FileLock
 from keeper.memory import (
     ARCHIVE_NAMES,
     FILE_NAMES,
-    MEMORY_DIR,
     MAX_MEMORY_BYTES,
+    layer1_dir,
     atomic_write,
     build_index,
     detect_newline,
@@ -129,7 +129,7 @@ def backup_memory(root: Path, *, now: datetime | None = None) -> BackupResult:
     保留最新 ``BACKUP_KEEP`` 份；任一副本失败则清理本次目录并返回 error，
     调用方不得继续编辑。没有任何记忆文件时返回空结果（不是失败）。
     """
-    memory_dir = Path(root).resolve() / MEMORY_DIR
+    memory_dir = layer1_dir(root)
     names = [
         *[FILE_NAMES[key] for key in LIVE_KEYS],
         *[ARCHIVE_NAMES[key] for key in LIVE_KEYS],
@@ -1822,7 +1822,7 @@ def _record_path(root: Path, raw: Any) -> Path:
         name = raw
     if name not in allowed or "/" in name or "\\" in name:
         raise ValueError("only the four exact live memory filenames are allowed")
-    expected = (Path(root).resolve() / MEMORY_DIR / name)
+    expected = layer1_dir(root) / name
     resolved = expected.resolve(strict=False)
     if os.path.normcase(str(resolved)) != os.path.normcase(str(expected)):
         raise ValueError("symlinked memory paths are not allowed")
@@ -1915,7 +1915,7 @@ async def run_record_round(
         return report
     original_bytes: dict[str, bytes | None] = {}
     for name in FILE_NAMES.values():
-        path = root / MEMORY_DIR / name
+        path = memory_path(root, name)
         try:
             original_bytes[name] = path.read_bytes() if path.is_file() else None
         except OSError as exc:
@@ -2006,7 +2006,7 @@ async def run_record_round(
     except Exception as exc:
         failure = f"record failed: {type(exc).__name__}: {exc}"
         for name, data in original_bytes.items():
-            path = root / MEMORY_DIR / name
+            path = memory_path(root, name)
             try:
                 if data is None:
                     path.unlink(missing_ok=True)

@@ -90,6 +90,9 @@ class Project:
     # 管理者在 UI 里显示的名字；None 表示跟随项目名（payload 兜底成 name）。
     # 只是显示标签，不做跨项目唯一性校验。
     agent_name: str | None = None
+    # Layer-1 记忆的落点；None = 约定位置 ``<root>/keeper/``。仓库本身就叫
+    # keeper 的项目（或不想把记忆混进源码的项目）可以指到仓库外的绝对路径。
+    memory_root: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -108,6 +111,7 @@ class Project:
             "sub_agent_params": self.sub_agent_params,
             "sort_key": self.sort_key,
             "agent_name": self.agent_name,
+            "memory_root": self.memory_root,
         }
 
     @classmethod
@@ -169,6 +173,15 @@ class Project:
             if not isinstance(agent_name, str):
                 raise RegistryError(f"{where} 的 agent_name 类型错误")
             agent_name = agent_name.strip() or None
+        memory_root = data.get("memory_root")
+        if memory_root is not None:
+            if not isinstance(memory_root, str) or not memory_root.strip():
+                raise RegistryError(f"{where} 的 memory_root 类型错误")
+            memory_root = memory_root.strip()
+            if not os.path.isabs(memory_root):
+                raise RegistryError(
+                    f"{where} 的 memory_root 必须是绝对路径: {memory_root!r}"
+                )
         return cls(
             id=project_id,
             name=data["name"],
@@ -185,6 +198,7 @@ class Project:
             sub_agent_params=sub_agent_params,
             sort_key=sort_key,
             agent_name=agent_name,
+            memory_root=memory_root,
         )
 
 
@@ -257,6 +271,14 @@ def save_registry(registry: Registry, path: Path | None = None) -> None:
             fh.write(payload)
             fh.flush()
         os.replace(tmp, path)
+        # memory_root lookups are cached by registry stamp; a rewrite within
+        # the same filesystem timestamp tick would otherwise keep the old
+        # answer. Drop it explicitly (lazy import avoids a module cycle).
+        try:
+            from keeper.memory import clear_memory_root_cache
+            clear_memory_root_cache()
+        except Exception:
+            pass
     except Exception as exc:  # 原文件保持不动
         try:
             tmp.unlink(missing_ok=True)
@@ -296,6 +318,18 @@ def _normalize_workers(
     return normalized, default
 
 
+def _clean_memory_root(value: Any) -> str | None:
+    """``memory_root`` 只接受 ``None`` 或绝对路径（strip 后存）。"""
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise RegistryError("memory_root 必须是非空绝对路径或 null")
+    text = value.strip()
+    if not os.path.isabs(text):
+        raise RegistryError(f"memory_root 必须是绝对路径: {text!r}")
+    return text
+
+
 def register_project(
     root: Path,
     *,
@@ -305,6 +339,7 @@ def register_project(
     default_worker: str | None = None,
     sub_agent_deployment_instructions: str = "",
     agent_name: str | None = None,
+    memory_root: str | None = None,
 ) -> Project:
     root = root.expanduser().resolve()
     if not root.is_dir():
@@ -338,6 +373,7 @@ def register_project(
             sub_agent_deployment_instructions or ""
         ),
         agent_name=cleaned_agent_name,
+        memory_root=_clean_memory_root(memory_root),
     )
     registry.projects[pid] = project
     save_registry(registry)
@@ -355,6 +391,7 @@ def set_project(
     default_pinned_target: str | None | object = UNSET,
     sub_agent_params: dict[str, dict[str, str]] | object = UNSET,
     agent_name: str | None | object = UNSET,
+    memory_root: str | None | object = UNSET,
 ) -> Project:
     """修改已注册项目的路由规则或名册；``None`` 表示该字段保持原值。
 
@@ -406,6 +443,11 @@ def set_project(
         updated_agent_name = agent_name.strip()
     else:
         updated_agent_name = None
+    updated_memory_root = (
+        project.memory_root
+        if memory_root is UNSET
+        else _clean_memory_root(memory_root)
+    )
     updated = Project(
         id=project.id,
         name=project.name,
@@ -422,6 +464,7 @@ def set_project(
         # 否则改一次设置侧栏顺序就归零。
         sort_key=project.sort_key,
         agent_name=updated_agent_name,
+        memory_root=updated_memory_root,
     )
     registry.projects[project_id] = updated
     save_registry(registry)

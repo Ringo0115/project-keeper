@@ -1373,6 +1373,14 @@ export interface QueueReorderedEvent {
   project_id: string;
 }
 
+/** Live progress for one running queue item (P2). Payload = progress fields. */
+export interface QueueItemProgressEvent extends QueueItemProgress {
+  type: 'queue.item_progress';
+  project_id: string;
+  item_id: string;
+  session_id?: string;
+}
+
 /** One entry in a blocked-count snapshot: which project+session is blocked. */
 export interface BlockedSessionEntry {
   project_id: string;
@@ -1650,6 +1658,7 @@ export type WebSocketEvent =
   | QueueItemEditedEvent
   | QueueItemRemovedEvent
   | QueueItemAdvancedEvent
+  | QueueItemProgressEvent
   | QueueStateChangedEvent
   | QueueReorderedEvent
   | BlockedCountChangedEvent
@@ -1676,6 +1685,31 @@ export type QueueAttemptOutcome = 'completed' | 'blocked' | 'interrupted' | 'can
 // the backend and silently broke composer-gating + pause detection.)
 export type QueueRunState = 'running' | 'paused' | 'idle';
 
+/** Four disjoint token buckets, as recorded by session_stats.normalize_usage. */
+export interface UsageBuckets {
+  uncached_input: number;
+  cache_read: number;
+  cache_write: number;
+  output: number;
+}
+
+/** One derived cost line in its native currency (pricing-table rates). */
+export interface UsageMoney {
+  currency: string;
+  amount: number;
+  /** True when a cache rate was substituted for a missing one. */
+  estimated: boolean;
+}
+
+/** Tokens (and, when priced, cost) attributable to one queue attempt. */
+export interface QueueAttemptUsage {
+  buckets: UsageBuckets;
+  total: number;
+  costs: UsageMoney[];
+  /** Tokens whose model had no rate; never counted as $0. */
+  uncosted_tokens: number;
+}
+
 export interface QueueAttempt {
   session_id: string;
   started_at: string;
@@ -1686,6 +1720,24 @@ export interface QueueAttempt {
   /** Stable code for localizing block_reason; prose is the fallback for
    * old rows and agent-declared reasons. */
   block_reason_code?: string | null;
+  /** Attempt-window usage from the queue snapshot (P1: done cards). */
+  usage?: QueueAttemptUsage | null;
+  /** False when the attempt's session file has been deleted. */
+  session_exists?: boolean;
+}
+
+/** Live progress for the running queue item (P2). Never persisted. */
+export interface QueueItemProgress {
+  status?: 'running' | 'finishing' | 'paused' | 'error';
+  session_id?: string;
+  step?: number;
+  /** Total tokens recorded so far by the session's stats projection. */
+  tokens?: number;
+  /** Last tool the management loop called. */
+  tool?: string;
+  /** External worker slug, when keeper is not the runner. */
+  worker?: string;
+  updated_at?: string;
 }
 
 export interface QueueItem {
@@ -1714,6 +1766,8 @@ export interface QueueItem {
    */
   trigger_id?: string;
   attempts: QueueAttempt[];
+  /** Live progress of the running item, present only while it runs. */
+  progress?: QueueItemProgress | null;
   idempotency_key: string | null;
   interrupted_count: number;
   created_at: string;
@@ -1739,6 +1793,69 @@ export interface QueueSnapshot {
    * the queue snapshot serializes it via model_dump.
    */
   pause_reason?: 'user' | 'budget' | null;
+}
+
+/** One token/cost rollup (window, day, model, agent, or session). */
+export interface UsageRollup {
+  buckets: UsageBuckets;
+  total: number;
+  costs: UsageMoney[];
+  uncosted_tokens: number;
+}
+
+export interface UsageDay extends UsageRollup {
+  day: string;
+}
+
+export interface UsageModelRow extends UsageRollup {
+  provider: string;
+  model: string;
+}
+
+export interface UsageAgentRow extends UsageRollup {
+  agent: string;
+}
+
+export interface UsageSessionRow extends UsageRollup {
+  session_id: string;
+  name: string;
+  agent: string;
+  model: string;
+  origin: string;
+  last_activity_at: string;
+}
+
+export interface UsageMemoryFile {
+  key: string;
+  path: string;
+  exists: boolean;
+  tokens: number;
+  loads: number;
+  budget_tokens: number | null;
+  over_soft: boolean;
+}
+
+/** GET /api/v2/projects/{id}/usage — the project page's cost/token panel. */
+export interface ProjectUsage {
+  project_id: string;
+  now: string;
+  /** False when no pricing.json is configured: tokens still show, costs don't. */
+  pricing_available: boolean;
+  today: UsageRollup;
+  last_7_days: UsageRollup;
+  last_30_days: UsageRollup;
+  total: UsageRollup;
+  /** cache_read / prompt-side tokens; null when there was no prompt input. */
+  cache_hit_rate: number | null;
+  days: UsageDay[];
+  by_model: UsageModelRow[];
+  by_agent: UsageAgentRow[];
+  sessions: UsageSessionRow[];
+  memory: {
+    exists: boolean;
+    loads: number;
+    files: UsageMemoryFile[];
+  } | null;
 }
 
 export interface FileEntry {

@@ -21,6 +21,7 @@ from keeper.memory import (
     MEMORY_DIR,
     atomic_write,
     detect_newline,
+    layer1_dir,
     rewrap,
 )
 from keeper.tools.base import Tool, ToolResult, error
@@ -42,7 +43,7 @@ def resolve_memory_path(
         raise ValueError("absolute paths are not allowed")
 
     root = Path(root).resolve()
-    memory_dir = (root / MEMORY_DIR).resolve()
+    memory_dir = layer1_dir(root)
     parts = candidate.parts
     if len(parts) == 1:
         path = (memory_dir / candidate.name).resolve()
