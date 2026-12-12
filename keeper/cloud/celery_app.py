@@ -13,6 +13,7 @@ from keeper.cloud.config import CloudConfig, load_cloud_config
 # Worker 侧任务名在 M3 的 worker_tasks.py 里注册；这里用名字发送，
 # 避免控制面导入 Worker 模块。
 TASK_EXECUTE_CLOUD_TASK = "keeper.cloud.worker_tasks.execute_cloud_task"
+TASK_REAP_STALE_TASKS = "keeper.cloud.worker_tasks.reap_stale_tasks"
 
 
 def create_celery_app(config: CloudConfig | None = None) -> Celery:
@@ -28,10 +29,16 @@ def create_celery_app(config: CloudConfig | None = None) -> Celery:
         # Worker 启动时导入任务模块，否则 execute_cloud_task 不会注册。
         include=["keeper.cloud.worker_tasks"],
         worker_prefetch_multiplier=1,
-        # Worker 崩溃时任务不自动重投：由 M4 的巡检统一收尾为 WORKER_LOST，
+        # Worker 崩溃时任务不自动重投：由巡检统一收尾为 WORKER_LOST，
         # 避免同一任务被重复执行。
         task_acks_late=False,
         broker_connection_retry_on_startup=True,
+        beat_schedule={
+            "keeper-cloud-reap-stale-tasks": {
+                "task": TASK_REAP_STALE_TASKS,
+                "schedule": float(max(5, config.reap_interval_seconds)),
+            }
+        },
     )
     return app
 

@@ -19,6 +19,9 @@ DEFAULT_WORKER_TYPE = "docker"
 DEFAULT_LOG_PAGE_SIZE = 200
 DEFAULT_RESULT_BRANCH_PREFIX = "keeper/"
 DEFAULT_MULTI_USER = False
+DEFAULT_DOCKER_BIN = "docker"
+DEFAULT_TASK_IMAGE = "keeper-cloud-worker:latest"
+DEFAULT_REAP_INTERVAL_SECONDS = 30
 
 
 @dataclass(frozen=True)
@@ -39,6 +42,9 @@ class CloudConfig:
     log_page_size: int = DEFAULT_LOG_PAGE_SIZE
     result_branch_prefix: str = DEFAULT_RESULT_BRANCH_PREFIX
     multi_user: bool = DEFAULT_MULTI_USER
+    docker_bin: str = DEFAULT_DOCKER_BIN
+    task_image: str = DEFAULT_TASK_IMAGE
+    reap_interval_seconds: int = DEFAULT_REAP_INTERVAL_SECONDS
 
 
 def _int_env(env: Mapping[str, str], name: str, default: int) -> int:
@@ -81,4 +87,9 @@ def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
             "KEEPER_CLOUD_BRANCH_PREFIX", DEFAULT_RESULT_BRANCH_PREFIX
         ),
         multi_user=_bool_env(source, "KEEPER_CLOUD_MULTI_USER", DEFAULT_MULTI_USER),
+        docker_bin=source.get("KEEPER_CLOUD_DOCKER_BIN", DEFAULT_DOCKER_BIN),
+        task_image=source.get("KEEPER_CLOUD_TASK_IMAGE", DEFAULT_TASK_IMAGE),
+        reap_interval_seconds=_int_env(
+            source, "KEEPER_CLOUD_REAP_INTERVAL", DEFAULT_REAP_INTERVAL_SECONDS
+        ),
     )

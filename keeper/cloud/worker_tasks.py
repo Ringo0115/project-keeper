@@ -16,11 +16,12 @@ import socket
 import threading
 import time
 from dataclasses import dataclass
+from datetime import timedelta, timezone
 
 from sqlalchemy import select
 
 from keeper.cloud import service
-from keeper.cloud.celery_app import TASK_EXECUTE_CLOUD_TASK, app
+from keeper.cloud.celery_app import TASK_EXECUTE_CLOUD_TASK, TASK_REAP_STALE_TASKS, app
 from keeper.cloud.config import CloudConfig, load_cloud_config
 from keeper.cloud.db import create_db_engine, create_session_factory, session_scope
 from keeper.cloud.models import (
@@ -32,9 +33,15 @@ from keeper.cloud.models import (
     utcnow,
 )
 from keeper.cloud.runners.base import CommandResult, RunnerError, SandboxRunner, Workspace
+from keeper.cloud.runners.docker_runner import DockerRunner
 from keeper.cloud.runners.local_dir import LocalDirRunner
 
 HEARTBEAT_INTERVAL_SECONDS = 15
+ACTIVE_ATTEMPT_STATUSES = (
+    TaskStatus.PREPARING,
+    TaskStatus.RUNNING,
+    TaskStatus.PUSHING,
+)
 
 
 # --------------------------------------------------------------------- redaction
@@ -229,22 +236,24 @@ def _begin_attempt(session_factory, task_id: str) -> tuple[RunContext | None, st
         )
 
 
-def _set_phase(session_factory, context: RunContext, phase: str) -> bool:
-    """推进到 running / pushing；任务已被取消时返回 False。"""
+def _set_phase(session_factory, context: RunContext, phase: str) -> str:
+    """推进到 running / pushing。
+
+    成功返回目标 phase；无法推进时返回任务当前状态（可能是 cancelled 或
+    巡检已收尾的 failed），调用方据此决定如何收尾。
+    """
 
     with session_scope(session_factory) as session:
         task = session.get(CloudTask, context.task_id)
         attempt = session.get(CloudTaskAttempt, context.attempt_id)
         if task is None or attempt is None:
-            return False
-        if task.status == TaskStatus.CANCELLED:
-            return False
+            return TaskStatus.FAILED
         if not service.can_transition(task.status, phase):
-            return False
+            return task.status
         task.status = phase
         attempt.status = phase
         attempt.heartbeat_at = utcnow()
-        return True
+        return phase
 
 
 def _is_cancelled(session_factory, task_id: str) -> bool:
@@ -278,11 +287,16 @@ def _finish(
         attempt = session.get(CloudTaskAttempt, context.attempt_id)
         if task is None:
             return status
-        if task.status == TaskStatus.CANCELLED:
-            status = TaskStatus.CANCELLED
-            error_code = None
-            error_message = None
-            commit_sha = None
+        if task.status in TaskStatus.TERMINAL:
+            # 已被用户取消或巡检标记 WORKER_LOST：迟到的结果不能覆盖终态。
+            if (
+                task.status == TaskStatus.CANCELLED
+                and attempt is not None
+                and attempt.ended_at is None
+            ):
+                attempt.status = TaskStatus.CANCELLED
+                attempt.ended_at = utcnow()
+            return task.status
 
         task.status = status
         task.commit_sha = commit_sha
@@ -331,17 +345,6 @@ def build_agent_prompt(context: RunContext) -> str:
         "注意：不要执行 git commit 或 git push，平台会自动处理；不要修改 .agent/ 目录。",
     ]
     return "\n".join(lines)
-
-
-def _agent_env(workspace: Workspace) -> dict[str, str]:
-    home = workspace.root / "keeper-home"
-    return {
-        "KEEPER_HOME": str(home),
-        "KEEPER_SKILLS_HOME": str(home / "skills"),
-        "KEEPER_FILE_HISTORY": "0",
-        "KEEPER_MEMORY_AUTO": "0",
-        "GIT_TERMINAL_PROMPT": "0",
-    }
 
 
 # --------------------------------------------------------------------- git ops
@@ -481,8 +484,14 @@ def run_cloud_task(
             logs.system(f"task finished: {final}")
             return final
 
-        if not _set_phase(session_factory, context, TaskStatus.RUNNING):
-            final = _finish(session_factory, context, TaskStatus.CANCELLED, redact=redact)
+        phase = _set_phase(session_factory, context, TaskStatus.RUNNING)
+        if phase != TaskStatus.RUNNING:
+            if phase == TaskStatus.CANCELLED:
+                final = _finish(
+                    session_factory, context, TaskStatus.CANCELLED, redact=redact
+                )
+            else:
+                final = phase
             logs.system(f"task finished: {final}")
             return final
 
@@ -496,7 +505,7 @@ def run_cloud_task(
         result: CommandResult = runner.run_command(
             workspace,
             command,
-            env=_agent_env(workspace),
+            env=runner.agent_env(workspace),
             timeout_seconds=max(1.0, remaining()),
             on_output=logs.write,
             should_stop=lambda: _is_cancelled(session_factory, task_id),
@@ -532,8 +541,14 @@ def run_cloud_task(
             logs.system(f"task finished: {final}")
             return final
 
-        if not _set_phase(session_factory, context, TaskStatus.PUSHING):
-            final = _finish(session_factory, context, TaskStatus.CANCELLED, redact=redact)
+        phase = _set_phase(session_factory, context, TaskStatus.PUSHING)
+        if phase != TaskStatus.PUSHING:
+            if phase == TaskStatus.CANCELLED:
+                final = _finish(
+                    session_factory, context, TaskStatus.CANCELLED, redact=redact
+                )
+            else:
+                final = phase
             logs.system(f"task finished: {final}")
             return final
 
@@ -661,9 +676,11 @@ def build_runner(worker_type: str, config: CloudConfig) -> SandboxRunner:
     if worker_type == "local_dir":
         return LocalDirRunner(config.workspace_root)
     if worker_type == "docker":
-        from keeper.cloud.runners.docker_runner import DockerRunner
-
-        return DockerRunner(config)
+        return DockerRunner(
+            config.workspace_root,
+            image=config.task_image,
+            docker_bin=config.docker_bin,
+        )
     raise RunnerError(f"unsupported worker_type: {worker_type!r}")
 
 
@@ -684,6 +701,82 @@ def _fail_unavailable_runner(session_factory, task_id: str, message: str) -> Non
     )
     logs.system(f"task finished: {final}")
     logs.close()
+
+
+# -------------------------------------------------------------------- reaper
+
+
+def reap_stale(session_factory, config: CloudConfig, *, now=None) -> list[str]:
+    """把心跳超时的活跃任务收尾为 ``failed / WORKER_LOST``。
+
+    返回被收尾的 task id 列表。Docker 任务还会尽力删除可能残留的容器。
+    """
+
+    current = now or utcnow()
+    cutoff = current - timedelta(seconds=max(1, config.heartbeat_timeout_seconds))
+    stale: list[tuple[str, str]] = []
+
+    with session_scope(session_factory) as session:
+        rows = session.execute(
+            select(CloudTaskAttempt, CloudTask)
+            .join(CloudTask, CloudTaskAttempt.task_id == CloudTask.id)
+            .where(CloudTaskAttempt.status.in_(ACTIVE_ATTEMPT_STATUSES))
+        ).all()
+        for attempt, task in rows:
+            if task.status not in ACTIVE_ATTEMPT_STATUSES:
+                continue
+            seen = attempt.heartbeat_at or attempt.started_at or task.updated_at
+            if seen is None:
+                continue
+            if seen.tzinfo is None:
+                seen = seen.replace(tzinfo=timezone.utc)
+            if seen > cutoff:
+                continue
+
+            message = (
+                f"worker heartbeat timed out after "
+                f"{config.heartbeat_timeout_seconds}s"
+            )
+            task.status = TaskStatus.FAILED
+            task.error_code = "WORKER_LOST"
+            task.error_message = message
+            attempt.status = TaskStatus.FAILED
+            attempt.ended_at = current
+            attempt.error_code = "WORKER_LOST"
+            attempt.error_message = message
+            session.add(
+                CloudTaskLog(
+                    task_id=task.id,
+                    attempt_no=attempt.attempt_no,
+                    stream=LogStream.SYSTEM,
+                    content=f"worker lost: {message}",
+                )
+            )
+            stale.append((task.id, task.worker_type))
+
+    # 容器清理在事务外做，失败不影响任务已落库的终态。
+    for task_id, worker_type in stale:
+        if worker_type == "docker":
+            try:
+                DockerRunner.cleanup_orphan(
+                    task_id,
+                    workspace_root=config.workspace_root,
+                    docker_bin=config.docker_bin,
+                )
+            except Exception:  # noqa: BLE001 - 跨主机清理只能尽力而为
+                pass
+    return [task_id for task_id, _ in stale]
+
+
+@app.task(name=TASK_REAP_STALE_TASKS)
+def reap_stale_tasks() -> list[str]:
+    config = load_cloud_config()
+    engine = create_db_engine(config.database_url)
+    session_factory = create_session_factory(engine)
+    try:
+        return reap_stale(session_factory, config)
+    finally:
+        engine.dispose()
 
 
 @app.task(name=TASK_EXECUTE_CLOUD_TASK, bind=True)

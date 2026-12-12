@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -98,7 +99,7 @@ def _create_task(
     criteria: list[str] | None = None,
 ) -> SimpleNamespace:
     request = TaskCreateRequest(
-        client_request_id=f"req-{time.monotonic_ns()}",
+        client_request_id=uuid.uuid4().hex,
         repo_url=repo_url,
         base_branch="main",
         title=title,

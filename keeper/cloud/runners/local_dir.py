@@ -10,13 +10,9 @@
 from __future__ import annotations
 
 import os
-import queue
 import shutil
-import subprocess
 import sys
 import tempfile
-import threading
-import time
 from pathlib import Path
 
 from keeper.cloud.runners.base import (
@@ -26,13 +22,9 @@ from keeper.cloud.runners.base import (
     SandboxRunner,
     StopCheck,
     Workspace,
+    agent_env_for,
+    run_process,
 )
-from keeper.process_kill import kill_process_tree
-from keeper.subprocess_flags import hidden_window_kwargs
-
-_CAPTURE_LIMIT = 1_000_000  # 每个流最多保留 1MB，避免 Agent 长输出吃内存。
-_POLL_SECONDS = 0.05
-_STOP_CHECK_SECONDS = 0.5
 
 
 def _force_remove(func, path, _exc_info) -> None:
@@ -140,6 +132,9 @@ class LocalDirRunner(SandboxRunner):
             prompt,
         ]
 
+    def agent_env(self, workspace: Workspace) -> dict[str, str]:
+        return agent_env_for(workspace)
+
     # ------------------------------------------------------------------ command
 
     def run_command(
@@ -156,115 +151,17 @@ class LocalDirRunner(SandboxRunner):
         full_env["GIT_TERMINAL_PROMPT"] = "0"
         if env:
             full_env.update(env)
-
-        kwargs: dict = {
-            "cwd": str(workspace.repo),
-            "env": full_env,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "text": True,
-            "encoding": "utf-8",
-            "errors": "replace",
-            "bufsize": 1,
-            **hidden_window_kwargs(),
-        }
-        if sys.platform == "win32":
-            kwargs["creationflags"] = kwargs.get("creationflags", 0) | getattr(
-                subprocess, "CREATE_NEW_PROCESS_GROUP", 0
-            )
-        else:
-            kwargs["start_new_session"] = True
-
         try:
-            process = subprocess.Popen(command, **kwargs)
+            return run_process(
+                command,
+                cwd=str(workspace.repo),
+                env=full_env,
+                timeout_seconds=timeout_seconds,
+                on_output=on_output,
+                should_stop=should_stop,
+            )
         except OSError as exc:
             raise RunnerError(f"cannot start command: {exc}", command=command) from exc
-
-        lines: queue.Queue[tuple[str, str]] = queue.Queue()
-        captured = {"stdout": [], "stderr": []}
-        captured_bytes = {"stdout": 0, "stderr": 0}
-
-        def reader(stream, name: str) -> None:
-            try:
-                for line in iter(stream.readline, ""):
-                    lines.put((name, line.rstrip("\r\n")))
-            finally:
-                stream.close()
-
-        readers = [
-            threading.Thread(
-                target=reader, args=(process.stdout, "stdout"), daemon=True
-            ),
-            threading.Thread(
-                target=reader, args=(process.stderr, "stderr"), daemon=True
-            ),
-        ]
-        for thread in readers:
-            thread.start()
-
-        deadline = (
-            time.monotonic() + timeout_seconds if timeout_seconds is not None else None
-        )
-        last_stop_check = 0.0
-        timed_out = False
-        cancelled = False
-
-        def drain() -> None:
-            while True:
-                try:
-                    stream, line = lines.get_nowait()
-                except queue.Empty:
-                    return
-                if captured_bytes[stream] < _CAPTURE_LIMIT:
-                    captured[stream].append(line)
-                    captured_bytes[stream] += len(line) + 1
-                if on_output is not None:
-                    on_output(stream, line)
-
-        try:
-            while True:
-                drain()
-                if process.poll() is not None:
-                    break
-                now = time.monotonic()
-                if deadline is not None and now >= deadline:
-                    timed_out = True
-                    kill_process_tree(process.pid)
-                    break
-                if (
-                    should_stop is not None
-                    and now - last_stop_check >= _STOP_CHECK_SECONDS
-                ):
-                    last_stop_check = now
-                    if should_stop():
-                        cancelled = True
-                        kill_process_tree(process.pid)
-                        break
-                time.sleep(_POLL_SECONDS)
-
-            try:
-                exit_code = process.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                kill_process_tree(process.pid)
-                try:
-                    exit_code = process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    exit_code = None
-            for thread in readers:
-                thread.join(timeout=2)
-            drain()
-        finally:
-            if process.poll() is None:
-                kill_process_tree(process.pid)
-
-        return CommandResult(
-            command=command,
-            exit_code=exit_code,
-            stdout="\n".join(captured["stdout"]),
-            stderr="\n".join(captured["stderr"]),
-            timed_out=timed_out,
-            cancelled=cancelled,
-        )
 
     # ---------------------------------------------------------------------- git
 
