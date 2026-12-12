@@ -33,6 +33,12 @@ test = [
     "pytest",
     "psutil",
 ]
+cloud = [
+    "sqlalchemy>=2.0",
+    "psycopg[binary]>=3.1",
+    "celery>=5.4",
+    "pydantic>=2.0",
+]
 
 [project.urls]
 Repository = "https://github.com/Ringo0115/project-keeper"

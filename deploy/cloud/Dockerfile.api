@@ -1,0 +1,25 @@
+# keeper 云端控制面 API 镜像。
+# 构建上下文是仓库根目录：
+#   docker build -f deploy/cloud/Dockerfile.api -t keeper-cloud-api .
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1
+
+WORKDIR /app
+
+# Git 用于 Worker 侧 clone/push；API 镜像暂时只装 git，保持与 worker 一致。
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# pyproject 的 readme/license 字段要求这些文件在构建上下文里。
+COPY pyproject.toml README.md LICENSE NOTICE ATTRIBUTION.md ./
+COPY keeper ./keeper
+
+RUN pip install -e ".[cloud]"
+
+EXPOSE 8000
+
+CMD ["uvicorn", "keeper.cloud.api:create_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]

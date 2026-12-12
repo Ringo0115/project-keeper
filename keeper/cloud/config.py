@@ -1,0 +1,84 @@
+# keeper — persistent project memory for AI agents
+# Copyright (C) 2026 keeper contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+"""云端控制面配置：全部来自环境变量，默认值对齐 ``deploy/cloud``。"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from typing import Mapping
+
+DEFAULT_DATABASE_URL = "postgresql+psycopg://keeper:keeper@localhost:5432/keeper"
+DEFAULT_BROKER_URL = "amqp://keeper:keeper@localhost:5672//"
+DEFAULT_TASK_TIMEOUT_SECONDS = 1800
+DEFAULT_HEARTBEAT_TIMEOUT_SECONDS = 60
+DEFAULT_WORKSPACE_ROOT = "/tmp/keeper-cloud"
+DEFAULT_WORKER_TYPE = "docker"
+DEFAULT_LOG_PAGE_SIZE = 200
+DEFAULT_RESULT_BRANCH_PREFIX = "keeper/"
+DEFAULT_MULTI_USER = False
+
+
+@dataclass(frozen=True)
+class CloudConfig:
+    """控制面的运行时配置。
+
+    ``token`` 为空表示没有配置鉴权令牌；API 会拒绝所有需要鉴权的请求，
+    而不是放行（见 M2 的鉴权实现）。
+    """
+
+    database_url: str = DEFAULT_DATABASE_URL
+    broker_url: str = DEFAULT_BROKER_URL
+    token: str = ""
+    task_timeout_seconds: int = DEFAULT_TASK_TIMEOUT_SECONDS
+    heartbeat_timeout_seconds: int = DEFAULT_HEARTBEAT_TIMEOUT_SECONDS
+    workspace_root: str = DEFAULT_WORKSPACE_ROOT
+    worker_type: str = DEFAULT_WORKER_TYPE
+    log_page_size: int = DEFAULT_LOG_PAGE_SIZE
+    result_branch_prefix: str = DEFAULT_RESULT_BRANCH_PREFIX
+    multi_user: bool = DEFAULT_MULTI_USER
+
+
+def _int_env(env: Mapping[str, str], name: str, default: int) -> int:
+    raw = env.get(name)
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _bool_env(env: Mapping[str, str], name: str, default: bool) -> bool:
+    raw = env.get(name)
+    if raw is None or raw == "":
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
+    """从环境变量读取配置；``env`` 参数用于测试注入。"""
+
+    source = os.environ if env is None else env
+    return CloudConfig(
+        database_url=source.get("KEEPER_CLOUD_DATABASE_URL", DEFAULT_DATABASE_URL),
+        broker_url=source.get("KEEPER_CLOUD_BROKER_URL", DEFAULT_BROKER_URL),
+        token=source.get("KEEPER_CLOUD_TOKEN", ""),
+        task_timeout_seconds=_int_env(
+            source, "KEEPER_CLOUD_TASK_TIMEOUT", DEFAULT_TASK_TIMEOUT_SECONDS
+        ),
+        heartbeat_timeout_seconds=_int_env(
+            source,
+            "KEEPER_CLOUD_HEARTBEAT_TIMEOUT",
+            DEFAULT_HEARTBEAT_TIMEOUT_SECONDS,
+        ),
+        workspace_root=source.get("KEEPER_CLOUD_WORKSPACE_ROOT", DEFAULT_WORKSPACE_ROOT),
+        worker_type=source.get("KEEPER_CLOUD_WORKER_TYPE", DEFAULT_WORKER_TYPE),
+        log_page_size=_int_env(source, "KEEPER_CLOUD_LOG_PAGE_SIZE", DEFAULT_LOG_PAGE_SIZE),
+        result_branch_prefix=source.get(
+            "KEEPER_CLOUD_BRANCH_PREFIX", DEFAULT_RESULT_BRANCH_PREFIX
+        ),
+        multi_user=_bool_env(source, "KEEPER_CLOUD_MULTI_USER", DEFAULT_MULTI_USER),
+    )
