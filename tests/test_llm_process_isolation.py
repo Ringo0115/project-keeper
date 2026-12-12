@@ -6,8 +6,8 @@
 
 这是 M5.1b 后台整理可行性评估的常驻回归：后台整理请求在飞时，前台会话
 的请求必须在 keeper 侧立刻发出，而不是等待后台请求自然完成。它只证明
-“keeper 没有本地串行化”；provider 若串行 / 限流，前台仍可能等待，见
-docs/BACKGROUND_TIDY_FEASIBILITY.md。
+“keeper 没有本地串行化”；provider 若串行 / 限流，前台仍可能等待；评估记录
+见 docs/DECISIONS.md 的 D-023 / D-024。
 """
 
 from __future__ import annotations

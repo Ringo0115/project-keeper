@@ -180,8 +180,6 @@ keeper/
 │   ├── MAINTENANCE.md     # 本文件
 │   ├── REFERENCES.md      # 参考项目与许可证边界
 │   ├── PERMISSION_MODES.md
-│   ├── M6_IMPLEMENTATION.md
-│   ├── BACKGROUND_TIDY_FEASIBILITY.md
 │   └── local/             # 开发期记录（gitignored，不随仓库发布）
 ├── keeper/                # 运行时代码
 ├── tests/                 # 测试

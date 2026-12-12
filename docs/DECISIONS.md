@@ -1,7 +1,7 @@
 # keeper 决策记录
 
 > 状态：生效中
-> 最后更新：2026-12-08
+> 最后更新：2026-12-12
 > 规则：只追加；不改旧条目；被取代的条目保留，状态写 `superseded by D-xxx`。
 > 新条目格式：日期 / 背景 / 选项 / 结论 / 理由 / 影响 / 取代关系 / 链接。
 >
@@ -69,6 +69,12 @@
 | D-056 | 2026-12-07 | MCP 连接器补齐 stdio / SSE / 静态请求头 / OAuth 2.1；agent-held 接真 | accepted |
 | D-057 | 2026-12-07 | 会话内 `/tree`：message / compaction 带 id + parent_id，leaf 指针与分支回放照 pi | accepted |
 | D-058 | 2026-12-08 | 消息级回滚菜单：fork / rewind code / 两者；文件历史接真（U8） | accepted |
+| D-059 | 2026-12-08 | pin 切换交接：按 agent 水位线的 recap + 原生线程按 agent 隔离 | accepted |
+| D-060 | 2026-12-09 | 跨会话检索：list_sessions / read_session | accepted |
+| D-061 | 2026-12-09 | 会话级 git worktree：每条会话独立工作目录 | accepted |
+| D-062 | 2026-12-10 | 项目级记忆目录（memory_root）：记忆与项目技能可落仓库外 | accepted |
+| D-063 | 2026-12-10 | 概览改为项目用量页；任务卡打开执行会话 + 实时进度 | accepted |
+| D-064 | 2026-12-12 | 文档梳理：删除过期实现记录与开发期一次性产物 | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1249,3 +1255,22 @@
 - 已知限制：成本只在存在 `~/.keeper/pricing.json` 时显示（价格编辑器的后端仍是空桩）；只覆盖 keeper 自己记录的调用，Claude Code / Codex 原生会话仍只有额度快照；队列外部 worker 没有逐 token 实时进度；用量页只在没有选中会话的 landing 出现。
 - 取代：无。
 - 链接：[usage.py](../keeper/web/usage.py) · [ProjectUsagePage.tsx](../web/src/components/usage/ProjectUsagePage.tsx) · [queue_runner.py](../keeper/web/queue_runner.py) · [test_web_usage.py](../tests/test_web_usage.py)
+
+## D-064 文档梳理：删除过期实现记录与开发期一次性产物
+
+- 日期：2026-12-12
+- 状态：accepted
+- 背景：`docs/` 与 gitignored 的 `docs/local/` 累积到近 200 个文件，多数是已完成里程碑（M6 派发、子 agent 移植 S1–S3、缓存接线、早期 UI 盘点、license 审计中间产物）的一次性记录；公开 `docs/` 里的 `M6_IMPLEMENTATION.md` 与 `BACKGROUND_TIDY_FEASIBILITY.md` 也自述为历史记录。用户要求删除过期文档。
+- 选项：
+  1. 只删探针/构建产物，所有调研文档保留。
+  2. 连已完成的一次性调研与交接一起删，保留仍在用的计划与证据（采用）。
+  3. 先整体移入 `_trash` 目录，人工确认后再删。
+- 结论：
+  1. 公开 `docs/` 删除 `M6_IMPLEMENTATION.md`、`BACKGROUND_TIDY_FEASIBILITY.md`。M6 的实现事实以代码、测试与 D-046–D-063 为准；后台整理的历史评估以 D-023 / D-024 为准。
+  2. `docs/local/` 删除已完成的探针、冒烟、真机证据、一次性调研与交接（S1–S3、T3/T5/T6、experiments、`__pycache__`、license 审计中间 JSON/报告等），以及散落的 probe JSON 与诊断截图。
+  3. 保留仍在用的 `UI_EXECUTION_PLAN.md`、`UX_AUDIT.local.md`、`NEXT_FROM_ORBITAL_V027.local.md`、`CLOUD_EXECUTION_PLAN.local.md` 及其原型/截图，以及 license 审计的 `AUDIT_FINAL.md` + `file_class.csv` / `header_plan.csv`（来源证据）。
+  4. 同步更新 `MAINTENANCE.md` 文件地图与 `REQUIREMENTS.md` 的引用；旧条目按“只追加”规则不回溯修改。
+- 理由：文档的价值在“当前事实”与“可复现证据”；里程碑完成后的过程稿只制造检索噪声。公开文档删除后仍可从 git 历史恢复；`docs/local/` 不在版本库内，删除不可恢复，已由用户确认。
+- 影响：仅文档与引用；无代码或测试行为变化。
+- 取代：无。
+- 链接：[MAINTENANCE.md](MAINTENANCE.md) · [REQUIREMENTS.md](REQUIREMENTS.md)
