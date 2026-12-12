@@ -27,7 +27,8 @@ def create_db_engine(database_url: str | None = None, *, echo: bool = False) -> 
     url = database_url or load_cloud_config().database_url
     kwargs: dict = {"echo": echo, "pool_pre_ping": True}
     if url.startswith("sqlite"):
-        kwargs["connect_args"] = {"check_same_thread": False}
+        # timeout：文件库被后台线程短暂占用时等待，而不是立刻报 locked。
+        kwargs["connect_args"] = {"check_same_thread": False, "timeout": 30}
         if ":memory:" in url or url in {"sqlite://", "sqlite+pysqlite://"}:
             kwargs["poolclass"] = StaticPool
     return create_engine(url, **kwargs)

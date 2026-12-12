@@ -25,6 +25,8 @@ def create_celery_app(config: CloudConfig | None = None) -> Celery:
         timezone="UTC",
         enable_utc=True,
         task_default_queue="keeper-cloud",
+        # Worker 启动时导入任务模块，否则 execute_cloud_task 不会注册。
+        include=["keeper.cloud.worker_tasks"],
         worker_prefetch_multiplier=1,
         # Worker 崩溃时任务不自动重投：由 M4 的巡检统一收尾为 WORKER_LOST，
         # 避免同一任务被重复执行。
@@ -45,6 +47,10 @@ def enqueue_cloud_task(task_id: str) -> str:
 
 
 def revoke_cloud_task(celery_task_id: str) -> None:
-    """撤销排队中或终止运行中的任务进程。"""
+    """撤销排队中的消息。
 
-    app.control.revoke(celery_task_id, terminate=True, signal="SIGTERM")
+    不强制 terminate：运行中的 Worker 通过数据库里的 cancelled 状态协作式
+    终止 Agent 并清理工作区；硬杀进程会留下未清理的临时目录。
+    """
+
+    app.control.revoke(celery_task_id, terminate=False)
