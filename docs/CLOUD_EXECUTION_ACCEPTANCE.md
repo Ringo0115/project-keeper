@@ -26,7 +26,7 @@
 | 真实链路 E2E `scripts/cloud_e2e_acceptance.py` | **10/10 通过**（8 项测试 Agent + 2 项真实模型） |
 | Docker 容器 + 真实模型 | 通过：模型配置在容器内、控制面 Token 不在容器内、Agent 退出 0、产物已提交、无残留容器 |
 | 完整 compose 栈 + 真实模型 | 通过：API/Worker/Beat/PG/RabbitMQ 全部 Up，HTTP 派发真实模型任务成功，分支与产物正确，日志无密钥，工作区清理 |
-| 腾讯云服务器部署 | 栈已部署并内部验证通过；公网 8000 仍被安全组拦截（仅 22 放行），待用户在控制台放行 |
+| 腾讯云服务器部署 | 通过：完整栈已部署；安全组放行 80 后公网 `http://43.142.66.99/healthz` 正常，本地 keeper 测通 |
 | 前端类型检查 / 构建 | `tsc -b` 通过；`npm run build` 通过 |
 
 复现真实链路：
@@ -72,7 +72,8 @@ python scripts/cloud_e2e_acceptance.py
 - `cloud-api`、`celery-worker`、`celery-beat`、`postgres:16`、`rabbitmq:3` 全部启动，容器内 `GET /healthz` 返回 `{"ok": true}`；
 - 通过服务器本地 HTTP 派发真实模型任务，首次因测试裸仓库属主导致 `GIT_CLONE_FAILED`，修正属主后重试 attempt 2 成功；
 - 分支 `keeper/cloud-real-model-8223b8` 内容正确，日志无 Provider Key，工作区清理；
-- 公网 `8000/80/443/8080` 均超时，仅 22 可达：需要在腾讯云控制台安全组放行入站端口后才能从本机 keeper 连接。
+- 公网安全组放行 80 后，`http://43.142.66.99/healthz` 返回 `{"ok": true}`；本地 keeper 配置 `base_url=http://43.142.66.99`，`POST /api/v2/cloud/test` 返回 `ok=true`；
+- `cloud-api` 映射到宿主 80，8000 不再对外发布；443/TLS 尚未配置。
 
 ## 3. AC 逐条验收
 

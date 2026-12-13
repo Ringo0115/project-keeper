@@ -63,6 +63,7 @@ Compose 会启动：
 | `KEEPER_CLOUD_DOCKER_BIN` | `docker` | Worker 内 Docker CLI 路径 |
 | `KEEPER_CLOUD_MULTI_USER` | `false` | 开启后分支为 `<user>/keeper/<slug>-<id6>` |
 | `KEEPER_CLOUD_WORKER_CONCURRENCY` | `2` | Celery Worker 并发数 |
+| `KEEPER_CLOUD_API_PORT` | `8000` | 控制面在宿主机的映射端口；只放行 80 时可设为 `80` |
 
 ### 3.1 Worker 的模型配置
 
