@@ -10,7 +10,7 @@
 | 项 | 值 |
 | :--- | :--- |
 | 本地 | Windows 11，Python 3.11.4，Node / Vite / Vitest |
-| 控制面 | 完整 `docker compose` 栈部署在 VM：cloud-api + celery-worker + celery-beat + PostgreSQL 16 + RabbitMQ 3；另在本机 PostgreSQL 15.18 上跑过单测 |
+| 控制面 | 完整 `docker compose` 栈部署在腾讯云 Ubuntu 24.04（Docker 29.1.3 / Compose 2.40.3）与本地 VM；另在本机 PostgreSQL 15.18 上跑过单测 |
 | 队列 | RabbitMQ 3（VM Docker，`192.168.188.131:5672`）+ Celery 5.7 |
 | 执行隔离 | Docker 26.1.3（VM）；生产 `DockerRunner`，联调 `LocalDirRunner` |
 | Agent | 默认注入确定性测试命令；另以 `deepseek-v4.1-flash`（OpenCode Anthropic 端点）分别跑通 `local_dir` 与 Docker 容器内真实模型任务 |
@@ -26,6 +26,7 @@
 | 真实链路 E2E `scripts/cloud_e2e_acceptance.py` | **10/10 通过**（8 项测试 Agent + 2 项真实模型） |
 | Docker 容器 + 真实模型 | 通过：模型配置在容器内、控制面 Token 不在容器内、Agent 退出 0、产物已提交、无残留容器 |
 | 完整 compose 栈 + 真实模型 | 通过：API/Worker/Beat/PG/RabbitMQ 全部 Up，HTTP 派发真实模型任务成功，分支与产物正确，日志无密钥，工作区清理 |
+| 腾讯云服务器部署 | 栈已部署并内部验证通过；公网 8000 仍被安全组拦截（仅 22 放行），待用户在控制台放行 |
 | 前端类型检查 / 构建 | `tsc -b` 通过；`npm run build` 通过 |
 
 复现真实链路：
@@ -64,6 +65,14 @@ python scripts/cloud_e2e_acceptance.py
 - 任务日志 16 行，未出现 Provider Key；工作区清理后仅保留 Git 镜像目录；无残留任务容器。
 
 > 说明：完整栈这一轮用 `local_dir` 是因为测试用的裸仓库是宿主机路径，任务容器没有挂载它；`DockerRunner + 真实模型` 已在上一项单独验证。生产默认 `worker_type=docker` 的代码路径已分别覆盖。
+
+腾讯云 `43.142.66.99`（Ubuntu 24.04）也已部署：
+
+- Docker 29.1.3 + Compose 2.40.3，部署目录 `/opt/keeper-cloud`，`.env` 权限 600；
+- `cloud-api`、`celery-worker`、`celery-beat`、`postgres:16`、`rabbitmq:3` 全部启动，容器内 `GET /healthz` 返回 `{"ok": true}`；
+- 通过服务器本地 HTTP 派发真实模型任务，首次因测试裸仓库属主导致 `GIT_CLONE_FAILED`，修正属主后重试 attempt 2 成功；
+- 分支 `keeper/cloud-real-model-8223b8` 内容正确，日志无 Provider Key，工作区清理；
+- 公网 `8000/80/443/8080` 均超时，仅 22 可达：需要在腾讯云控制台安全组放行入站端口后才能从本机 keeper 连接。
 
 ## 3. AC 逐条验收
 
