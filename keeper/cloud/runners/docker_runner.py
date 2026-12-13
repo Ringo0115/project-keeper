@@ -28,6 +28,36 @@ CONTAINER_PREFIX = "keeper-cloud-task-"
 CONTAINER_ROOT = "/workspace"
 CONTAINER_REPO = "/workspace/repo"
 
+# The Agent runs inside the task container. These are the keeper/model
+# settings it needs; deliberately excludes the control-plane token, database
+# URL and broker URL.
+AGENT_ENV_KEYS = (
+    "KEEPER_PROVIDER",
+    "KEEPER_BASE_URL",
+    "KEEPER_API_KEY",
+    "KEEPER_MODEL",
+    "KEEPER_MAX_TOKENS",
+    "KEEPER_MAX_STEPS",
+    "KEEPER_CONTEXT_WINDOW",
+    "KEEPER_RESERVE_TOKENS",
+    "KEEPER_KEEP_TOKENS",
+    "KEEPER_TEMPERATURE",
+    "KEEPER_CACHE_RETENTION",
+    "KEEPER_PROMPT_CACHE_KEY_MODE",
+    "KEEPER_SUPPORTS_LONG_CACHE_RETENTION",
+    "KEEPER_CACHE_CONTROL_FORMAT",
+    "KEEPER_SUPPORTS_CACHE_CONTROL_ON_TOOLS",
+    "KEEPER_SUPPORTS_EXPLICIT_PROMPT_CACHE_MODE",
+    "KEEPER_SESSION_AFFINITY_FORMAT",
+    "KEEPER_CACHE_WARMING",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "no_proxy",
+)
+
 
 def container_name(task_id: str) -> str:
     return f"{CONTAINER_PREFIX}{task_id[:12]}"
@@ -127,6 +157,11 @@ class DockerRunner(SandboxRunner):
 
     def _start_container(self, workspace: Workspace, task_id: str) -> None:
         self._docker(["rm", "-f", workspace.container])
+        env_args: list[str] = []
+        for name in AGENT_ENV_KEYS:
+            value = os.environ.get(name)
+            if value:
+                env_args += ["-e", f"{name}={value}"]
         result = run_process(
             [
                 self.docker_bin,
@@ -137,6 +172,7 @@ class DockerRunner(SandboxRunner):
                 workspace.container,
                 "--label",
                 f"keeper.cloud.task_id={task_id}",
+                *env_args,
                 "-v",
                 f"{workspace.root.as_posix()}:{CONTAINER_ROOT}",
                 "-w",

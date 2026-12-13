@@ -18,6 +18,15 @@ x-cloud-env: &cloud-env
   KEEPER_CLOUD_WORKSPACE_ROOT: ${KEEPER_CLOUD_WORKSPACE_DIR:-/srv/keeper-cloud/workspaces}
   KEEPER_CLOUD_WORKER_TYPE: ${KEEPER_CLOUD_WORKER_TYPE:-docker}
   KEEPER_CLOUD_TASK_IMAGE: ${KEEPER_CLOUD_TASK_IMAGE:-keeper-cloud-worker:latest}
+  # Agent / model settings. The worker forwards this whitelist into each task
+  # container; control-plane secrets (token, DB, broker) are NOT forwarded.
+  KEEPER_PROVIDER: ${KEEPER_PROVIDER:-}
+  KEEPER_BASE_URL: ${KEEPER_BASE_URL:-}
+  KEEPER_API_KEY: ${KEEPER_API_KEY:-}
+  KEEPER_MODEL: ${KEEPER_MODEL:-}
+  KEEPER_MAX_TOKENS: ${KEEPER_MAX_TOKENS:-8192}
+  KEEPER_MAX_STEPS: ${KEEPER_MAX_STEPS:-30}
+  KEEPER_CONTEXT_WINDOW: ${KEEPER_CONTEXT_WINDOW:-65536}
 
 services:
   postgres:

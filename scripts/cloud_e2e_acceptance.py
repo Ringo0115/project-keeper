@@ -6,9 +6,11 @@
 """Cloud execution end-to-end acceptance harness (M7 T7.1).
 
 Runs the real control plane (FastAPI + PostgreSQL + RabbitMQ + Celery) and a
-real worker process. The worker's Agent command is replaced by a deterministic
-test command, so this validates the execution pipeline without spending model
-tokens or depending on an LLM account.
+real worker process. By default the Agent command is replaced by a
+deterministic test command, so the pipeline is validated without spending
+model tokens. Set ``KEEPER_CLOUD_E2E_REAL_AGENT=1`` together with
+``KEEPER_PROVIDER`` / ``KEEPER_BASE_URL`` / ``KEEPER_API_KEY`` / ``KEEPER_MODEL``
+to additionally run one task through the real keeper CLI and model.
 
 Required environment::
 
@@ -51,7 +53,16 @@ sys.path.insert(0, {repo!r})
 
 import keeper.cloud.worker_tasks as wt
 
+REAL_AGENT = {real!r}
+
 def _fake_agent(workspace, prompt):
+    if REAL_AGENT and "REAL_AGENT" in prompt:
+        return [
+            sys.executable, "-m", "keeper",
+            "--root", str(workspace.repo),
+            "--permission-mode", "full-access",
+            "--no-tidy", "--", prompt,
+        ]
     if "SLEEP" in prompt:
         code = "import time; time.sleep(30)"
     else:
@@ -137,6 +148,20 @@ class Harness:
                 "OPENAI_API_KEY": SECRET,
             }
         )
+        if os.environ.get("KEEPER_CLOUD_E2E_REAL_AGENT") == "1":
+            for name in (
+                "KEEPER_PROVIDER",
+                "KEEPER_BASE_URL",
+                "KEEPER_API_KEY",
+                "KEEPER_MODEL",
+            ):
+                if os.environ.get(name):
+                    env[name] = os.environ[name]
+            env.setdefault("KEEPER_MAX_TOKENS", "4096")
+            env.setdefault("KEEPER_MAX_STEPS", "10")
+            env.setdefault("KEEPER_CONTEXT_WINDOW", "128000")
+            env["KEEPER_MEMORY_AUTO"] = "0"
+            env["KEEPER_FILE_HISTORY"] = "0"
         return env
 
     def start_api(self):
@@ -155,7 +180,11 @@ class Harness:
     def start_worker(self):
         entry = self.base / "e2e_worker_entry.py"
         entry.write_text(
-            WORKER_ENTRY.format(repo=str(REPO_ROOT)), encoding="utf-8"
+            WORKER_ENTRY.format(
+                repo=str(REPO_ROOT),
+                real=os.environ.get("KEEPER_CLOUD_E2E_REAL_AGENT") == "1",
+            ),
+            encoding="utf-8",
         )
         env = self.env()
         env["PYTHONPATH"] = str(REPO_ROOT)
@@ -364,6 +393,52 @@ def main() -> int:
                     "clean" if not any(harness.workspaces.iterdir()) else "leftovers",
                 )
             )
+
+            if os.environ.get("KEEPER_CLOUD_E2E_REAL_AGENT") == "1":
+                real_request = uuid.uuid4().hex
+                real_created = _create(
+                    client,
+                    bare,
+                    "REAL_AGENT: Create a file named hello.txt containing exactly: "
+                    "hello from cloud. Do not do anything else.",
+                    real_request,
+                )
+                real_task = _wait_status(
+                    client,
+                    real_created["id"],
+                    {"succeeded", "failed", "cancelled"},
+                    timeout=300,
+                )
+                real_branch = real_task["target_branch"]
+                shown = subprocess.run(
+                    ["git", "--git-dir", str(bare), "show", f"{real_branch}:hello.txt"],
+                    capture_output=True,
+                    text=True,
+                )
+                real_logs = client.get(
+                    f"/api/v1/tasks/{real_created['id']}/logs?after_id=0&limit=1000"
+                ).json()
+                real_text = "\n".join(row["content"] for row in real_logs["logs"])
+                provider_key = os.environ.get("KEEPER_API_KEY", "")
+                results.append(
+                    (
+                        "Real model agent completes a cloud task",
+                        real_task["status"] == "succeeded"
+                        and shown.returncode == 0
+                        and "hello from cloud" in shown.stdout,
+                        real_task["status"]
+                        + (
+                            f", hello.txt={'ok' if shown.returncode == 0 else 'missing'}"
+                        ),
+                    )
+                )
+                results.append(
+                    (
+                        "Real model logs do not leak the provider key",
+                        not provider_key or provider_key not in real_text,
+                        "redacted" if not provider_key or provider_key not in real_text else "LEAKED",
+                    )
+                )
 
         print(json.dumps(
             [{"check": name, "ok": ok, "detail": detail} for name, ok, detail in results],

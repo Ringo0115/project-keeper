@@ -56,6 +56,22 @@ Compose 会启动：
 | `KEEPER_CLOUD_MULTI_USER` | `false` | 开启后分支为 `<user>/keeper/<slug>-<id6>` |
 | `KEEPER_CLOUD_WORKER_CONCURRENCY` | `2` | Celery Worker 并发数 |
 
+### 3.1 Worker 的模型配置
+
+任务 Agent 在 Worker（Docker 模式则在任务容器）里运行，需要模型 Provider 配置。Compose 从宿主环境读取以下变量并传给 Worker；Worker 再把白名单转发进任务容器（不会转发控制面 Token / DB / Broker 凭据）：
+
+```bash
+export KEEPER_PROVIDER=anthropic
+export KEEPER_BASE_URL=https://opencode.ai/inference/go/anthropic
+export KEEPER_API_KEY=oc_sk_...
+export KEEPER_MODEL=deepseek-v4.1-flash
+export KEEPER_MAX_TOKENS=8192
+export KEEPER_MAX_STEPS=30
+export KEEPER_CONTEXT_WINDOW=65536
+```
+
+也可写进 `deploy/cloud/.env` 后 `docker compose up -d`。已验证的 OpenAI 兼容 / Anthropic 兼容端点均可按 `KEEPER_PROVIDER` 切换。
+
 ## 4. 本地 keeper 配置
 
 1. 启动本地 keeper Web 服务。

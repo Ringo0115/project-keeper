@@ -157,8 +157,21 @@ async def render_async(events) -> None:
 
 
 def _close_llm(llm: ChatClient) -> None:
-    """Close an async client at a synchronous CLI boundary."""
-    asyncio.run(llm.close())
+    """Close an async client at a synchronous CLI boundary.
+
+    Async SDK clients (notably Anthropic's httpx transport) bind their
+    connections to the event loop that created them. ``asyncio.run`` above
+    has already closed that loop, so closing the client in a fresh loop can
+    raise ``RuntimeError: Event loop is closed`` after a successful turn.
+    There is nothing left to release at that point and the process is about
+    to exit; letting the error escape would turn a successful run into a
+    non-zero exit (and a cloud task into a false failure).
+    """
+    try:
+        asyncio.run(llm.close())
+    except RuntimeError as exc:
+        if "Event loop is closed" not in str(exc):
+            raise
 
 
 def _resolve_root(explicit: Path | None) -> Path:

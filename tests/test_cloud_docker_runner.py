@@ -28,7 +28,7 @@ from keeper.cloud import db, service, worker_tasks  # noqa: E402
 from keeper.cloud.config import CloudConfig  # noqa: E402
 from keeper.cloud.models import CloudTask, TaskStatus  # noqa: E402
 from keeper.cloud.runners import docker_runner  # noqa: E402
-from keeper.cloud.runners.base import CommandResult  # noqa: E402
+from keeper.cloud.runners.base import CommandResult, Workspace  # noqa: E402
 from keeper.cloud.runners.docker_runner import DockerRunner, container_name  # noqa: E402
 from keeper.cloud.schemas import TaskCreateRequest  # noqa: E402
 
@@ -345,6 +345,32 @@ def test_cleanup_orphan_removes_container_and_workspace(cloud):
     )
     assert not root.exists()
     assert container_name(task_id) not in cloud.fake.containers
+
+
+def test_start_container_forwards_agent_env_but_not_control_plane_secrets(
+    cloud, monkeypatch
+):
+    monkeypatch.setenv("KEEPER_PROVIDER", "anthropic")
+    monkeypatch.setenv("KEEPER_API_KEY", "sk-test-agent-key")
+    monkeypatch.setenv("KEEPER_MODEL", "deepseek-v4.1-flash")
+    monkeypatch.setenv("KEEPER_CLOUD_TOKEN", "must-not-enter-task-container")
+
+    task_id = "env-1111-2222-3333-444444444444"
+    root = cloud.workspaces / f"task-{task_id}"
+    root.mkdir(parents=True)
+    workspace = Workspace(
+        root=root, repo=root / "repo", container=container_name(task_id)
+    )
+    runner = DockerRunner(cloud.workspaces, image="keeper-cloud-worker:test")
+    runner._start_container(workspace, task_id)
+
+    run_command = next(
+        command for command in cloud.fake.commands if command[:2] == ["docker", "run"]
+    )
+    assert "KEEPER_PROVIDER=anthropic" in run_command
+    assert "KEEPER_API_KEY=sk-test-agent-key" in run_command
+    assert "KEEPER_MODEL=deepseek-v4.1-flash" in run_command
+    assert not any("KEEPER_CLOUD_TOKEN" in part for part in run_command)
 
 
 def test_docker_runner_timeout_kills_container(cloud, repo):

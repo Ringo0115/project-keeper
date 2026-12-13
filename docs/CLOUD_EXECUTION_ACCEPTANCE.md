@@ -13,17 +13,17 @@
 | 控制面 | FastAPI + PostgreSQL 15.18（本机）/ PostgreSQL 16（VM） |
 | 队列 | RabbitMQ 3（VM Docker，`192.168.188.131:5672`）+ Celery 5.7 |
 | 执行隔离 | Docker 26.1.3（VM）；生产 `DockerRunner`，联调 `LocalDirRunner` |
-| Agent | 端到端脚本注入确定性测试命令（不调用真实 LLM、不产生费用） |
+| Agent | 默认注入确定性测试命令；另以 `deepseek-v4.1-flash`（OpenCode Anthropic 端点）跑通真实模型任务 |
 
 ## 2. 自动化测试总览
 
 | 套件 | 结果 |
 | :--- | :--- |
-| 后端全量 `pytest -q` | `1106 passed, 13 skipped` |
+| 后端全量 `pytest -q` | `1109 passed, 13 skipped` |
 | 前端全量 `vitest run` | `3344 passed, 4 failed`（3 项既有问题 + 1 项负载下时序抖动，见 §5） |
 | M6 云端组件测试 | `15 passed` |
 | ChatView 云端集成测试 | 1 项通过 |
-| 真实链路 E2E `scripts/cloud_e2e_acceptance.py` | **8/8 通过** |
+| 真实链路 E2E `scripts/cloud_e2e_acceptance.py` | **10/10 通过**（8 项测试 Agent + 2 项真实模型） |
 | 前端类型检查 / 构建 | `tsc -b` 通过；`npm run build` 通过 |
 
 复现真实链路：
@@ -34,7 +34,16 @@ KEEPER_CLOUD_TEST_BROKER_URL="amqp://keeper:***@<rabbitmq-host>:5672//" \
 python scripts/cloud_e2e_acceptance.py
 ```
 
-脚本启动真实 FastAPI + PostgreSQL + RabbitMQ + Celery Worker，只把 Worker 的 Agent 命令替换为测试命令。
+脚本启动真实 FastAPI + PostgreSQL + RabbitMQ + Celery Worker。默认只把 Worker 的 Agent 命令替换为测试命令；设置 `KEEPER_CLOUD_E2E_REAL_AGENT=1` 并传入 `KEEPER_PROVIDER` / `KEEPER_BASE_URL` / `KEEPER_API_KEY` / `KEEPER_MODEL` 后，会额外跑一个真实模型任务。
+
+2026-12-13 已用真实模型跑通：
+
+- Provider：`anthropic` 协议，`https://opencode.ai/inference/go/anthropic`
+- 模型：`deepseek-v4.1-flash`
+- 任务：在云端仓库创建 `hello.txt`，Worker 完成 commit / push，分支上文件内容正确
+- 结果：`Real model agent completes a cloud task` 与 `Real model logs do not leak the provider key` 均通过
+
+真实模型验证还暴露并修复了一个 CLI 收尾 bug：Anthropic SDK 的连接绑定在已关闭的事件循环上，`_close_llm` 会抛 `Event loop is closed`，把成功回合变成非零退出。修复为只吞掉该特定错误，并新增 `tests/test_cli_close_llm.py`。
 
 ## 3. AC 逐条验收
 
@@ -45,8 +54,8 @@ python scripts/cloud_e2e_acceptance.py
 | **AC-01 模式切换** | ✅ | `CloudModeToggle.test.tsx`：本地/云端切换；ChatView 原有本地路径测试全部保持通过，云端组件只在 `cloudMode === 'cloud'` 时挂载 |
 | **AC-02 意图分流** | ✅（显式开关） | 本地模式下原有问答完全不变；云端模式由用户显式切换后才进入派发流程，见 §5 说明 |
 | **AC-03 摘要确认** | ✅ | `ChatView.test.tsx`「opens the confirmation card and dispatches only after confirming」：确认前 `cloudDispatchCalls` 为 0；`CloudDispatchCard.test.tsx` 覆盖目标/验收/仓库分支、取消不派发 |
-| **AC-04 离线执行** | ✅ | E2E `AC-04 cloud completes without a local keeper`：未启动本地 keeper，控制面 + Worker 独立完成任务并归档；`CloudTaskCard` 断网/重连测试；`cloudTaskStore` 刷新后恢复 |
-| **AC-05 产物交付** | ✅ | E2E `AC-05 result pushed to its own branch`：`keeper/e2e-task-*` 分支指向任务 commit；M3/M4 本地裸仓库与 Docker 测试同样断言分支 |
+| **AC-04 离线执行** | ✅ | E2E `AC-04 cloud completes without a local keeper`：未启动本地 keeper，控制面 + Worker 独立完成任务并归档；另以真实模型 `deepseek-v4.1-flash` 完成一次云端任务；`CloudTaskCard` 断网/重连测试；`cloudTaskStore` 刷新后恢复 |
+| **AC-05 产物交付** | ✅ | E2E `AC-05 result pushed to its own branch`：`keeper/e2e-task-*` 分支指向任务 commit；真实模型任务的 `hello.txt` 已在该分支上；M3/M4 本地裸仓库与 Docker 测试同样断言分支 |
 | **AC-06 任务卡与本地验收** | ✅ | `CloudTaskCard.test.tsx`：状态、日志、Diff、检出；`test_cloud_local_backend.py`：diff / checkout / merge；`merge` 脏工作区返回 409 |
 
 ### B. 前置条件与边界提示
@@ -71,12 +80,13 @@ python scripts/cloud_e2e_acceptance.py
 | AC | 状态 | 证据 |
 | :--- | :--- | :--- |
 | **AC-14 执行隔离与清理** | ✅ | 真实 Docker 双容器冒烟：`alpha`/`beta` 各自只看到自己的文件，结束后无残留容器；`test_docker_runner_two_concurrent_tasks_do_not_interfere`；E2E `AC-14 workspace cleaned after cancel`；巡检 `cleanup_orphan` 测试 |
-| **AC-15 凭据安全** | ✅ | E2E `AC-15 logs redact API keys`（日志无密钥、出现 `***`）；`test_logs_redact_api_keys`；`test_proxy_masks_task_credentials`；`CloudExecutionSettings` 不回显 Token |
+| **AC-15 凭据安全** | ✅ | E2E `AC-15 logs redact API keys`（日志无密钥、出现 `***`）；真实模型任务同样验证日志不含 Provider Key；`test_logs_redact_api_keys`；`test_proxy_masks_task_credentials`；`CloudExecutionSettings` 不回显 Token |
 
 ## 4. 关键实现证据
 
 - **控制面**：`keeper/cloud/api.py`、`service.py`、`models.py`、`celery_app.py`
 - **执行面**：`worker_tasks.py`、`runners/local_dir.py`、`runners/docker_runner.py`
+  - `DockerRunner` 会把 Provider / 模型配置白名单转发进任务容器；控制面 Token、DB、Broker 凭据不会进入任务容器（`test_start_container_forwards_agent_env_but_not_control_plane_secrets`）。
 - **本地接线**：`keeper/cloud_client.py`、`keeper/web/cloud_routes.py`
 - **前端**：`web/src/components/cloud/`、`ChatView.tsx`、`GlobalSettings.tsx`
 - **部署**：`deploy/cloud/docker-compose.yml`、`Dockerfile.api`、`Dockerfile.worker`
@@ -89,7 +99,7 @@ python scripts/cloud_e2e_acceptance.py
 3. **附件不同步**：云端任务只发送文本元数据，确认卡会明确提示附件不会同步。
 4. **私有仓库凭据**：当前通过 HTTPS URL 内嵌 deploy token；UI 与日志脱敏，但云端数据库中的 `repo_url` 仍是明文。SSH key 注入未实现。
 5. **`local_dir` 孤儿目录**：巡检只清理 Docker 容器与确定性工作区；联调模式下 Worker 被硬杀后遗留的宿主机目录不会跨进程清理。
-6. **真实 LLM 未参与 E2E**：验收脚本注入确定性 Agent 命令，避免模型费用与账号状态影响；生产 Worker 使用 keeper CLI 调用真实模型，需要配置可用的 Provider Key。
+6. **真实模型验证范围**：已用 `deepseek-v4.1-flash` 跑通一次真实云端任务；默认 E2E 仍使用确定性测试 Agent，避免每次验收都产生模型费用。生产 Worker 需要配置可用的 Provider Key。
 7. **前端既有失败**（与本次改动无关，已通过暂存 M6 改动复跑确认）：
    - `src/hooks/usePanelState.test.ts` — 1 项；
    - `src/components/connect/ConnectPanel.test.tsx` — 1 项；
