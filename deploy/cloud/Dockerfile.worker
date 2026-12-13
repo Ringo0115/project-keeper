@@ -20,7 +20,10 @@ COPY --from=dockercli /usr/local/bin/docker /usr/local/bin/docker
 COPY pyproject.toml README.md LICENSE NOTICE ATTRIBUTION.md ./
 COPY keeper ./keeper
 
-RUN pip install -e ".[cloud]"
+# 允许受限网络用镜像源构建，例如：
+#   docker build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple ...
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --index-url "$PIP_INDEX_URL" -e ".[cloud]"
 
 # 每个任务的工作区由 Runner 在此目录下单独创建并清理。
 ENV KEEPER_CLOUD_WORKSPACE_ROOT=/workspace

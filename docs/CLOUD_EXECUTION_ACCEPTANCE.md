@@ -13,7 +13,7 @@
 | 控制面 | FastAPI + PostgreSQL 15.18（本机）/ PostgreSQL 16（VM） |
 | 队列 | RabbitMQ 3（VM Docker，`192.168.188.131:5672`）+ Celery 5.7 |
 | 执行隔离 | Docker 26.1.3（VM）；生产 `DockerRunner`，联调 `LocalDirRunner` |
-| Agent | 默认注入确定性测试命令；另以 `deepseek-v4.1-flash`（OpenCode Anthropic 端点）跑通真实模型任务 |
+| Agent | 默认注入确定性测试命令；另以 `deepseek-v4.1-flash`（OpenCode Anthropic 端点）分别跑通 `local_dir` 与 Docker 容器内真实模型任务 |
 
 ## 2. 自动化测试总览
 
@@ -24,6 +24,7 @@
 | M6 云端组件测试 | `15 passed` |
 | ChatView 云端集成测试 | 1 项通过 |
 | 真实链路 E2E `scripts/cloud_e2e_acceptance.py` | **10/10 通过**（8 项测试 Agent + 2 项真实模型） |
+| Docker 容器 + 真实模型 | 通过：模型配置在容器内、控制面 Token 不在容器内、Agent 退出 0、产物已提交、无残留容器 |
 | 前端类型检查 / 构建 | `tsc -b` 通过；`npm run build` 通过 |
 
 复现真实链路：
@@ -44,6 +45,14 @@ python scripts/cloud_e2e_acceptance.py
 - 结果：`Real model agent completes a cloud task` 与 `Real model logs do not leak the provider key` 均通过
 
 真实模型验证还暴露并修复了一个 CLI 收尾 bug：Anthropic SDK 的连接绑定在已关闭的事件循环上，`_close_llm` 会抛 `Event loop is closed`，把成功回合变成非零退出。修复为只吞掉该特定错误，并新增 `tests/test_cli_close_llm.py`。
+
+生产 Docker 模式也在 VM 中单独验证过：
+
+- 用当前代码构建 `keeper-cloud-worker:latest`（受限网络用 `--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple`）；
+- `DockerRunner` 启动真实任务容器，容器内 `KEEPER_MODEL=deepseek-v4.1-flash` 可见；
+- 控制面 `KEEPER_CLOUD_TOKEN` 在容器内为 `ABSENT`（白名单不转发控制面凭据）；
+- keeper CLI 在容器内退出 0，创建 `hello.txt`，Worker 完成 commit（`b922a5e9`）；
+- 清理后无残留容器与工作区。
 
 ## 3. AC 逐条验收
 
@@ -99,7 +108,7 @@ python scripts/cloud_e2e_acceptance.py
 3. **附件不同步**：云端任务只发送文本元数据，确认卡会明确提示附件不会同步。
 4. **私有仓库凭据**：当前通过 HTTPS URL 内嵌 deploy token；UI 与日志脱敏，但云端数据库中的 `repo_url` 仍是明文。SSH key 注入未实现。
 5. **`local_dir` 孤儿目录**：巡检只清理 Docker 容器与确定性工作区；联调模式下 Worker 被硬杀后遗留的宿主机目录不会跨进程清理。
-6. **真实模型验证范围**：已用 `deepseek-v4.1-flash` 跑通一次真实云端任务；默认 E2E 仍使用确定性测试 Agent，避免每次验收都产生模型费用。生产 Worker 需要配置可用的 Provider Key。
+6. **真实模型验证范围**：已用 `deepseek-v4.1-flash` 在 `local_dir` 与 Docker 任务容器中分别跑通真实任务；默认 E2E 仍使用确定性测试 Agent，避免每次验收都产生模型费用。生产 Worker 需要配置可用的 Provider Key。
 7. **前端既有失败**（与本次改动无关，已通过暂存 M6 改动复跑确认）：
    - `src/hooks/usePanelState.test.ts` — 1 项；
    - `src/components/connect/ConnectPanel.test.tsx` — 1 项；

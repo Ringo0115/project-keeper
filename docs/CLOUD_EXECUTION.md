@@ -30,6 +30,14 @@ docker compose ps
 curl http://127.0.0.1:8000/healthz   # {"ok": true}
 ```
 
+受限网络（无法直连 pypi.org）时，用镜像源构建：
+
+```bash
+docker compose build \
+  --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+docker compose up -d
+```
+
 Compose 会启动：
 
 - `postgres:16`

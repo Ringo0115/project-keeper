@@ -18,7 +18,10 @@ RUN apt-get update \
 COPY pyproject.toml README.md LICENSE NOTICE ATTRIBUTION.md ./
 COPY keeper ./keeper
 
-RUN pip install -e ".[cloud]"
+# 允许受限网络用镜像源构建，例如：
+#   docker build --build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple ...
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN pip install --index-url "$PIP_INDEX_URL" -e ".[cloud]"
 
 EXPOSE 8000
 
