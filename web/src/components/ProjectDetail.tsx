@@ -35,7 +35,6 @@ import { useT } from '../i18n/useT';
 import { projectDisplayName } from '../utils/projectDisplayName';
 import { useCredentialCards, resolveCard } from '../hooks/useCredentialCards';
 import { useScrollHairline } from '../hooks/useScrollHairline';
-import { FOCUS_COMPOSER_EVENT } from '../utils/focusComposer';
 import { shouldGoBackOnEscape } from '../utils/escapeBack';
 import SessionColumnEdge, { SessionColumnHandle } from './SessionColumnEdge';
 
@@ -274,9 +273,9 @@ export default function ProjectDetail({
     else sessionNav.selectSession(sessionId);
   }
 
-  // The project context page (2026-11-29) is where a desktop project starts
-  // a new session: its composer mints the session on the first send. The
-  // phone keeps minting one here, as before.
+  // 概览 (the usage page) keeps its own composer, but "+ new session" means a
+  // genuinely blank session everywhere. Routing it to the overview made the
+  // button look like it opened 概览 instead of a new chat (2026-12-13).
   const landingHome = !phone;
   const onLanding = landingHome && route.sessionId === undefined && page === undefined;
 
@@ -287,11 +286,6 @@ export default function ProjectDetail({
 
   function handleNewSession() {
     restoreMaximized(project.project_id);
-    if (landingHome) {
-      if (!onLanding || route.contextFile) navigate({ ...route, page: undefined, sessionId: undefined });
-      requestAnimationFrame(() => window.dispatchEvent(new Event(FOCUS_COMPOSER_EVENT)));
-      return;
-    }
     void sessionNav.newSession();
   }
 

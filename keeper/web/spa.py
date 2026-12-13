@@ -52,16 +52,38 @@ def _spa_contained_path(spa_dir: str, full_path: str) -> str | None:
     return real_target
 
 
+def _spa_looks_like_asset(full_path: str) -> bool:
+    """Whether a missing path names a file rather than an SPA route.
+
+    keeper's SPA has no URL router (routes live in React state), so a
+    route-shaped path never carries an extension. Content-hashed bundles
+    (``index-44kdx3-J.js``), stylesheets, fonts, icons and pdf.js workers
+    all do — and ``/assets/`` is the bundler's own directory. Serving
+    ``index.html`` for one of those makes the browser parse HTML as a
+    module script and the page goes blank, which is exactly what a rebuild
+    used to do to a running daemon: the new build deletes the old hashed
+    file while the browser still asks for it.
+    """
+    segments = full_path.split("/")
+    if segments[0] == "assets":
+        return True
+    last = segments[-1]
+    return "." in last
+
+
 def attach_spa(app: FastAPI, spa_dir: str) -> None:
     """Register the SPA catch-all on ``app``.
 
     Must be called after every API route is registered — this is a catch-all.
     """
-    _cached_index_html: str | None = None
+    # (mtime_ns, size, injected html). Keyed on the file's identity rather
+    # than cached forever: rebuilding the SPA while the daemon is running
+    # replaces index.html, and the browser must get the new asset names.
+    _index_cache: tuple[tuple[int, int], str] | None = None
     if os.path.isdir(spa_dir):
         @app.get("/{full_path:path}")
         async def spa_fallback(full_path: str):
-            nonlocal _cached_index_html
+            nonlocal _index_cache
             # Any-file-read guard: the packaged app listens on every
             # interface without auth. Text check first, so no filesystem
             # call (on Windows, a UNC probe leaks the user's credential
@@ -73,14 +95,25 @@ def attach_spa(app: FastAPI, spa_dir: str) -> None:
                 return PlainTextResponse("Not Found", status_code=404)
             if os.path.isfile(file_path):
                 return FileResponse(file_path)
-            # Serve index.html with injected __AGENT_OS_LOCAL__ flag
-            if _cached_index_html is None:
-                index_path = os.path.join(spa_dir, "index.html")
+            # A missing bundle/asset is a 404, never index.html: the module
+            # MIME check would reject HTML and blank the whole page.
+            if _spa_looks_like_asset(full_path):
+                return PlainTextResponse("Not Found", status_code=404)
+            # Serve index.html with injected __AGENT_OS_LOCAL__ flag, re-read
+            # whenever the file changed (a fresh build has new hashed assets).
+            index_path = os.path.join(spa_dir, "index.html")
+            try:
+                stat = os.stat(index_path)
+            except OSError:
+                return PlainTextResponse("Not Found", status_code=404)
+            key = (stat.st_mtime_ns, stat.st_size)
+            if _index_cache is None or _index_cache[0] != key:
                 with open(index_path, "r", encoding="utf-8") as f:
                     raw = f.read()
-                _cached_index_html = raw.replace(
+                html = raw.replace(
                     "<head>",
                     "<head><script>window.__AGENT_OS_LOCAL__=true;</script>",
                     1,
                 )
-            return HTMLResponse(_cached_index_html)
+                _index_cache = (key, html)
+            return HTMLResponse(_index_cache[1])

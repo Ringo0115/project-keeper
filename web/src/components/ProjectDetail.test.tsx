@@ -760,19 +760,22 @@ describe('ProjectDetail — the project column (desktop, narrow)', () => {
     }
   });
 
-  // 2026-11-29: a desktop project starts new sessions from its context page
-  // (the page's composer mints the session on the first send), so "New
-  // session" goes there and mints nothing; Quick Tasks still mints one.
-  it('"New session" in the column opens the context page, minting nothing', async () => {
+  // 2026-12-13: "+ new session" mints and opens a blank session on every
+  // form factor. Desktop used to route it to the context page instead, which
+  // read as "the button opens 概览".
+  it('"New session" in the column mints a blank session and opens it', async () => {
     mintMock.newSession.mockClear();
     const setRoute = vi.fn();
     renderProjectDetail({ page: 'tasks', sessionId: 'sess-xyz' }, setRoute);
     await act(async () => {
       fireEvent.click(screen.getByTestId('session-new-button'));
     });
-    expect(mintMock.newSession).not.toHaveBeenCalled();
-    const next = setRoute.mock.calls[setRoute.mock.calls.length - 1][0] as Route;
-    expect(next).toMatchObject({ sessionId: undefined, page: undefined });
+    expect(mintMock.newSession).toHaveBeenCalledWith('proj-42');
+    const next = setRoute.mock.calls[setRoute.mock.calls.length - 1][0] as (prev: Route) => Route;
+    expect(next({ ...baseRoute, page: 'tasks', sessionId: 'sess-xyz' })).toMatchObject({
+      sessionId: 'sess-new',
+      page: undefined,
+    });
   });
 
   // Quick Tasks is a project page like any other now: same name, settings
