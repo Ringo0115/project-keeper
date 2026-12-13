@@ -16,6 +16,7 @@ import CredentialCards from './CredentialCards';
 import PairPhone from './PairPhone';
 import SubAgentSettings from './SubAgentSettings';
 import ConnectorSettings from './ConnectorSettings';
+import CloudExecutionSettings from './cloud/CloudExecutionSettings';
 import GlobalSkillsSettings from './GlobalSkillsSettings';
 import { useScrollHairline } from '../hooks/useScrollHairline';
 import SettingsRail, { scrollToSettingsSection, type SettingsRailSection } from './SettingsRail';
@@ -75,6 +76,7 @@ export const GLOBAL_SETTINGS_SECTIONS: SettingsRailSection[] = [
   { id: 'connectors', labelKey: 'settingsRail.connectors', groupKey: 'settings.group.capabilities' },
   { id: 'skills', labelKey: 'settings.skills.label', groupKey: 'settings.group.capabilities' },
   { id: 'sub-agents', labelKey: 'global.subAgents.heading', groupKey: 'settings.group.capabilities' },
+  { id: 'cloud', labelKey: 'cloud.settings.title', groupKey: 'settings.group.capabilities' },
   { id: 'phone-pairing', labelKey: 'settingsRail.phone', groupKey: 'settings.group.device' },
 ];
 
@@ -309,6 +311,14 @@ export default function GlobalSettings({ onBack, scrollToSection }: GlobalSettin
                 }
               >
                 <SubAgentSettings />
+              </SettingsSection>
+
+              <SettingsSection
+                id="cloud"
+                title={t('cloud.settings.title')}
+                description={t('cloud.settings.description')}
+              >
+                <CloudExecutionSettings />
               </SettingsSection>
             </SettingsGroup>
 

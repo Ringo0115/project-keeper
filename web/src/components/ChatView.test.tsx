@@ -34,6 +34,48 @@ const apiWithTotalCalls: string[] = [];
 let sessionsPatchGate: Promise<void> | null = null;
 const sessionsPatchCalls: string[] = [];
 const settingsPutCalls: Array<{ path: string; body: unknown }> = [];
+const cloudDispatchCalls: Array<Record<string, unknown>> = [];
+
+// M6 cloud execution: the daemon proxies are mocked with one fixed project.
+const cloudPreflightResponse = {
+  project_id: 'p1',
+  project_root: 'C:/tmp/p1',
+  is_git: true,
+  repo_root: 'C:/tmp/p1',
+  remote: 'origin',
+  remote_url: 'https://example.com/p1.git',
+  branch: 'main',
+  base_branch: 'main',
+  has_commits: true,
+  uncommitted: false,
+  dirty_count: 0,
+  dirty_files: [],
+  blocked: false,
+  blockers: [],
+  warnings: [],
+};
+const cloudTaskResponse = {
+  id: 'ct1',
+  client_request_id: 'r1',
+  owner_user: '',
+  repo_url: 'https://example.com/p1.git',
+  base_branch: 'main',
+  target_branch: 'keeper/fix-ct1',
+  title: '修复登录',
+  prompt: '修复登录',
+  acceptance_criteria: [],
+  worker_type: 'docker',
+  status: 'queued',
+  current_attempt: 1,
+  commit_sha: null,
+  diff_summary: null,
+  result_summary: null,
+  error_code: null,
+  error_message: null,
+  created_at: '2026-12-13T10:00:00Z',
+  updated_at: '2026-12-13T10:00:00Z',
+  attempts: [],
+};
 
 // Bug #48 (fix C): per-request capture of the AbortSignal handed to
 // apiWithTotal, plus an optional gate that holds /chat responses open so
@@ -160,6 +202,24 @@ vi.mock('../config', () => ({
     if (!opts?.method && path === '/api/v2/settings') return settingsResponse;
     if (!opts?.method && path.endsWith('/context')) return contextResponse;
     if (!opts?.method && path.endsWith('/stats')) return statsResponse;
+    // M6 cloud execution proxies.
+    if (!opts?.method && path === '/api/v2/cloud/settings') {
+      return { base_url: 'https://cloud.example.com', token_set: true, configured: true };
+    }
+    if (!opts?.method && path.startsWith('/api/v2/cloud/preflight')) {
+      return cloudPreflightResponse;
+    }
+    if (opts?.method === 'POST' && path === '/api/v2/cloud/tasks') {
+      const body = JSON.parse(opts.body ?? '{}') as Record<string, unknown>;
+      cloudDispatchCalls.push(body);
+      return { task: cloudTaskResponse, created: true };
+    }
+    if (path.includes('/api/v2/cloud/tasks/') && path.includes('/logs')) {
+      return { logs: [], next_after_id: 0, has_more: false };
+    }
+    if (!opts?.method && path.startsWith('/api/v2/cloud/tasks/')) {
+      return { task: cloudTaskResponse };
+    }
     // Anything else → empty list.
     return [];
   }),
@@ -8075,5 +8135,59 @@ describe('Chat history window: scrolling to the top loads older messages', () =>
     geo.height = 600;
     await scrollTo(el, geo, 100);
     expect(olderCalls()).toHaveLength(0);
+  });
+});
+
+// ─── M6: cloud execution ───────────────────────────────────────────────────
+
+describe('ChatView: cloud execution', () => {
+  it('opens the confirmation card and dispatches only after confirming', async () => {
+    cloudDispatchCalls.length = 0;
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+
+    const toggle = container.querySelector('[data-testid="cloud-mode-toggle"]');
+    expect(toggle).toBeTruthy();
+    const cloud = Array.from(toggle!.querySelectorAll('button')).find((button) =>
+      /Cloud/.test(button.textContent ?? ''),
+    ) as HTMLButtonElement;
+    await act(async () => {
+      cloud.click();
+    });
+
+    await act(async () => {
+      typeInComposer('修复登录');
+    });
+    const send = container.querySelector(
+      '[data-testid="composer-send"]',
+    ) as HTMLButtonElement;
+    expect(send).toBeTruthy();
+    await act(async () => {
+      send.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushEffects();
+
+    expect(
+      container.querySelector('[data-testid="cloud-dispatch-card"]'),
+    ).toBeTruthy();
+    // Nothing has reached the control plane yet (AC-03).
+    expect(cloudDispatchCalls).toHaveLength(0);
+
+    const confirm = container.querySelector(
+      '[data-testid="cloud-dispatch-confirm"]',
+    ) as HTMLButtonElement;
+    expect(confirm).toBeTruthy();
+    await act(async () => {
+      confirm.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushEffects();
+
+    expect(cloudDispatchCalls).toHaveLength(1);
+    expect(cloudDispatchCalls[0].project_id).toBe('p1');
+    expect(cloudDispatchCalls[0].prompt).toBe('修复登录');
   });
 });

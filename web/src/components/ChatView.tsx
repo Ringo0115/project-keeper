@@ -91,6 +91,24 @@ import WorkingFolderSelect, { BranchMark, choiceToInject } from './WorkingFolder
 import { useWorktreeOptions } from '../hooks/useWorktreeOptions';
 import type { SessionWorktree, WorkingFolderChoice } from '../types';
 import { COMPOSER_ICON_BTN } from './composerControls';
+import CloudModeToggle, { type CloudMode } from './cloud/CloudModeToggle';
+import CloudDispatchCard from './cloud/CloudDispatchCard';
+import CloudTaskCard from './cloud/CloudTaskCard';
+import {
+  loadCloudTaskRefs,
+  removeCloudTaskRef,
+  saveCloudTaskRef,
+  type CloudTaskRef,
+} from './cloud/cloudTaskStore';
+import {
+  cloudErrorInfo,
+  dispatchCloudTask,
+  getCloudPreflight,
+  getCloudSettings,
+  newClientRequestId,
+  type CloudErrorInfo,
+  type CloudPreflight,
+} from './cloud/cloudApi';
 import { useT, translate } from '../i18n/useT';
 import { formatCapsuleDuration, formatToolBreakdown } from '../utils/toolBreakdown';
 import { liveEnd, useHeldEnd, useLiveNow } from '../hooks/useLiveNow';
@@ -2796,6 +2814,52 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const id = setTimeout(() => setActionToast(null), 4000);
     return () => clearTimeout(id);
   }, [actionToast]);
+
+  // ── Cloud execution (M6) ────────────────────────────────────────────────
+  // The composer switch is explicit: in cloud mode a send opens the dispatch
+  // confirmation instead of going to the local agent. Task cards persist by
+  // project id so a reload reattaches and resumes polling (AC-04).
+  const [cloudMode, setCloudMode] = useState<CloudMode>('local');
+  const [cloudConfigured, setCloudConfigured] = useState(false);
+  const [cloudDraft, setCloudDraft] = useState<{
+    text: string;
+    title: string;
+    acceptance: string;
+    hasAttachments: boolean;
+    requestId: string;
+  } | null>(null);
+  const [cloudPreflight, setCloudPreflight] = useState<CloudPreflight | null>(null);
+  const [cloudPreflightLoading, setCloudPreflightLoading] = useState(false);
+  const [cloudDispatchError, setCloudDispatchError] = useState<CloudErrorInfo | null>(null);
+  const [cloudDispatching, setCloudDispatching] = useState(false);
+  const [cloudTaskRefs, setCloudTaskRefs] = useState<CloudTaskRef[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = () => {
+      getCloudSettings()
+        .then((value) => {
+          if (!cancelled) setCloudConfigured(value.configured);
+        })
+        .catch(() => {
+          // The dispatch card explains an unreachable daemon later.
+        });
+    };
+    void load();
+    // Coming back from Settings → Cloud Execution refreshes the dot.
+    window.addEventListener('focus', load);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', load);
+    };
+  }, []);
+
+  useEffect(() => {
+    setCloudTaskRefs(loadCloudTaskRefs(projectId));
+    setCloudDraft(null);
+    setCloudPreflight(null);
+    setCloudDispatchError(null);
+  }, [projectId]);
   // The session a history load last finished for: the edited message waits
   // for its fork's history before it is sent there (§5.7).
   const [historyFor, setHistoryFor] = useState<string | undefined>(undefined);
@@ -4610,6 +4674,87 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     return sendComposer();
   }
 
+  function beginCloudDispatch(text: string, hasAttachments: boolean) {
+    const firstLine = text.split('\n').find((line) => line.trim()) ?? text;
+    setCloudDraft({
+      text,
+      title: firstLine.trim().slice(0, 80) || text.slice(0, 80),
+      acceptance: '',
+      hasAttachments,
+      // One key per confirmation card: retrying the same confirmation after
+      // a network timeout must not create a second task (AC-13).
+      requestId: newClientRequestId(),
+    });
+    setCloudPreflight(null);
+    setCloudDispatchError(null);
+    setCloudPreflightLoading(true);
+    setInputText('');
+    requestAnimationFrame(() => adjustTextareaHeight());
+    getCloudPreflight(projectId)
+      .then((value) => setCloudPreflight(value))
+      .catch((err: unknown) => setCloudDispatchError(cloudErrorInfo(err)))
+      .finally(() => setCloudPreflightLoading(false));
+  }
+
+  function cancelCloudDispatch() {
+    const text = cloudDraft?.text ?? '';
+    setCloudDraft(null);
+    setCloudPreflight(null);
+    setCloudDispatchError(null);
+    if (text) {
+      setInputText(text);
+      requestAnimationFrame(() => adjustTextareaHeight());
+    }
+  }
+
+  async function confirmCloudDispatch() {
+    if (!cloudDraft || !cloudPreflight || cloudPreflight.blocked) return;
+    setCloudDispatching(true);
+    setCloudDispatchError(null);
+    try {
+      const result = await dispatchCloudTask({
+        project_id: projectId,
+        client_request_id: cloudDraft.requestId,
+        title: cloudDraft.title.trim() || cloudDraft.text.slice(0, 80),
+        prompt: cloudDraft.text,
+        acceptance_criteria: cloudDraft.acceptance
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean),
+        worker_type: 'docker',
+        ...(cloudPreflight.base_branch
+          ? { base_branch: cloudPreflight.base_branch }
+          : {}),
+      });
+      const task = result.task;
+      const ref: CloudTaskRef = {
+        id: task.id,
+        title: task.title,
+        prompt: task.prompt,
+        acceptance_criteria: task.acceptance_criteria,
+        target_branch: task.target_branch,
+        base_branch: task.base_branch,
+        created_at: task.created_at,
+      };
+      setCloudTaskRefs(saveCloudTaskRef(projectId, ref));
+      setCloudConfigured(true);
+      setCloudDraft(null);
+      setCloudPreflight(null);
+      setActionToast(t('cloud.dispatch.dispatched'));
+    } catch (err: unknown) {
+      setCloudDispatchError(cloudErrorInfo(err));
+      if (cloudErrorInfo(err).code === 'CLOUD_NOT_CONFIGURED') {
+        setCloudConfigured(false);
+      }
+    } finally {
+      setCloudDispatching(false);
+    }
+  }
+
+  function removeCloudTaskCard(taskId: string) {
+    setCloudTaskRefs(removeCloudTaskRef(projectId, taskId));
+  }
+
   /** The composer's send. `answerText` is an ask option the user tapped: it
    *  goes out as the message (and the answer) in place of the typed text,
    *  which stays in the field. */
@@ -4638,6 +4783,18 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         void executeNewSession();
         return;
       }
+    }
+
+    // Cloud mode: a send is a task description, not a local turn. The
+    // confirmation card opens first; nothing reaches the control plane until
+    // the user confirms (AC-03).
+    if (cloudMode === 'cloud' && !answerText) {
+      if (!text) {
+        setActionToast(t('cloud.composer.placeholder'));
+        return;
+      }
+      beginCloudDispatch(text, doneAttachments.length > 0);
+      return;
     }
 
     // The context page (2026-11-29): no session yet, so the first send mints
@@ -5932,6 +6089,42 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
         </div>
       )}
 
+      {(cloudDraft || cloudTaskRefs.length > 0) && (
+        <div
+          data-testid="cloud-cards"
+          className="shrink-0 px-4 pb-1 flex flex-col gap-3 max-h-[45vh] overflow-y-auto"
+        >
+          {cloudTaskRefs.map((ref) => (
+            <CloudTaskCard
+              key={ref.id}
+              taskRef={ref}
+              projectId={projectId}
+              onRemove={removeCloudTaskCard}
+            />
+          ))}
+          {cloudDraft && (
+            <CloudDispatchCard
+              text={cloudDraft.text}
+              title={cloudDraft.title}
+              acceptance={cloudDraft.acceptance}
+              preflight={cloudPreflight}
+              loading={cloudPreflightLoading}
+              busy={cloudDispatching}
+              error={cloudDispatchError}
+              hasAttachments={cloudDraft.hasAttachments}
+              onTitleChange={(value) =>
+                setCloudDraft((draft) => (draft ? { ...draft, title: value } : draft))
+              }
+              onAcceptanceChange={(value) =>
+                setCloudDraft((draft) => (draft ? { ...draft, acceptance: value } : draft))
+              }
+              onCancel={cancelCloudDispatch}
+              onConfirm={() => void confirmCloudDispatch()}
+            />
+          )}
+        </div>
+      )}
+
       <div data-tour="composer" className="shrink-0 px-4 pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]">
         {queueActive ? (
           // The panel stays usable while the queue runs, so annotations can
@@ -6007,6 +6200,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 ? t(cardAsk.options.length > 0 ? 'chat.ask.placeholderOptions' : 'chat.ask.placeholder')
                 : hasCapsule
                 ? ''
+                : cloudMode === 'cloud'
+                ? t('cloud.composer.placeholder')
                 : landing !== undefined && sessionId === undefined
                 // The context page's composer (2026-11-29).
                 ? t('chat.composer.placeholderLanding')
@@ -6037,7 +6232,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           {/* The control row. Under an ask it is the send button alone: the
               composer is the answer (no attach, pin, access or model). */}
           <div className="flex min-w-0 items-center gap-1 max-md:gap-0" data-testid="composer-bar">
-            {!bareAsk && (
+            {!bareAsk && cloudMode === 'local' && (
               <button
                 type="button"
                 // Desktop app: the native dialog attaches by local path.
@@ -6049,12 +6244,19 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
                 <Plus size={18} />
               </button>
             )}
+            {!bareAsk && (
+              <CloudModeToggle
+                value={cloudMode}
+                onChange={setCloudMode}
+                configured={cloudConfigured}
+              />
+            )}
             {/* Spec 074 — the pin: who this chat talks to, keeper first and
                 at rest. Renders nothing when no sub-agents are installed
                 (PinTargetSelect returns null). A PATCH failure keeps the
                 optimistic localPin; handleSend re-persists after the first
                 successful pinned send materializes a brand-new session. */}
-            {!bareAsk && <PinTargetSelect
+            {!bareAsk && cloudMode === 'local' && <PinTargetSelect
               agents={pinAgents}
               value={pinnedTarget}
               runningSlugs={runningSubAgents}
@@ -6063,10 +6265,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             />}
             {/* The pinned worker's week (2026-11-30): renders nothing for
                 keeper or without a current weekly reading. */}
-            {!bareAsk && <WeeklyUsageRing slug={pinnedTarget} />}
+            {!bareAsk && cloudMode === 'local' && <WeeklyUsageRing slug={pinnedTarget} />}
             {/* The permission selector speaks for the built-in agent only; a
                 pinned worker keeps its own permission system, so it steps aside. */}
-            {!bareAsk && !pinnedTarget && canPickFolder && (
+            {!bareAsk && cloudMode === 'local' && !pinnedTarget && canPickFolder && (
               <WorkingFolderSelect
                 options={worktreeOptions}
                 value={worktreeChoice}
@@ -6074,11 +6276,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
               />
             )}
             {!bareAsk && worktree && <BranchMark worktree={worktree} />}
-            {!bareAsk && !pinnedTarget && (
+            {!bareAsk && cloudMode === 'local' && !pinnedTarget && (
               <AccessLevelSelect value={permissionMode} onChange={handlePermissionChange} />
             )}
             <span className="min-w-1 flex-1" aria-hidden />
-            {!bareAsk && (
+            {!bareAsk && cloudMode === 'local' && (
               <ComposerModelPicker
                 target={pinnedTarget}
                 targetName={pinnedAgentName}
