@@ -27,6 +27,7 @@
 | Docker 容器 + 真实模型 | 通过：模型配置在容器内、控制面 Token 不在容器内、Agent 退出 0、产物已提交、无残留容器 |
 | 完整 compose 栈 + 真实模型 | 通过：API/Worker/Beat/PG/RabbitMQ 全部 Up，HTTP 派发真实模型任务成功，分支与产物正确，日志无密钥，工作区清理 |
 | 腾讯云服务器部署 | 通过：完整栈已部署；安全组放行 80 后公网 `http://43.142.66.99/healthz` 正常，本地 keeper 测通 |
+| 云上 Docker 模式 + 真实模型 | 通过：`worker_type=docker`，任务容器内运行 `deepseek-v4.1-flash`，任务 `succeeded`，无残留容器与工作区 |
 | 前端类型检查 / 构建 | `tsc -b` 通过；`npm run build` 通过 |
 
 复现真实链路：
@@ -74,6 +75,8 @@ python scripts/cloud_e2e_acceptance.py
 - 分支 `keeper/cloud-real-model-8223b8` 内容正确，日志无 Provider Key，工作区清理；
 - 公网安全组放行 80 后，`http://43.142.66.99/healthz` 返回 `{"ok": true}`；本地 keeper 配置 `base_url=http://43.142.66.99`，`POST /api/v2/cloud/test` 返回 `ok=true`；
 - `cloud-api` 映射到宿主 80，8000 不再对外发布；443/TLS 尚未配置。
+- 云上 Docker 模式真实模型任务：`worker_type=docker`，容器内 keeper CLI 退出 0，任务 `succeeded`、无改动、无残留容器；日志无 Provider Key。
+- 云端 Token 已轮换并同步到本地 keeper；数据库每日备份已安装并验证（`/var/backups/keeper-cloud/`，保留 14 天）。
 
 ## 3. AC 逐条验收
 
@@ -139,3 +142,10 @@ python scripts/cloud_e2e_acceptance.py
 ## 6. 验收结论
 
 按冻结规格的 M1–M7 里程碑全部完成；AC-01 ~ AC-15 在「AC-02 使用显式模式开关」的解释下全部通过。建议按 `docs/CLOUD_EXECUTION.md` 部署控制面，并在真实 Provider Key 下补一次人工成功任务作为上线前最后确认。
+
+## 7. 上线前剩余动作
+
+1. **轮换模型 Provider Key**：测试 Key 已出现在对话记录中，需要在 Provider 控制台生成新 Key 并更新 `/opt/keeper-cloud/deploy/cloud/.env` 后 `docker compose up -d`。
+2. **HTTPS / 443**：当前公网是 HTTP 80 明文；有域名后配置 nginx + 证书，把 80/443 反代到 `127.0.0.1:8000`。
+3. **收紧安全组**：当前 80 来源较宽，建议只保留管理员公网 IP。
+4. **可选**：监控/告警、备份异地保存。

@@ -121,6 +121,20 @@ SSH 形式（`git@github.com:...`）需要自行把只读 key 烘进任务镜像
 
 ## 7. 运维
 
+### 7.1 数据库备份
+
+`deploy/cloud/backup.sh` 每天用 `pg_dump` 备份 PostgreSQL，默认保留 14 天：
+
+```bash
+sudo install -m 700 deploy/cloud/backup.sh /opt/keeper-cloud/backup.sh
+sudo tee /etc/cron.d/keeper-cloud-backup >/dev/null <<'EOF'
+0 3 * * * root /opt/keeper-cloud/backup.sh >> /var/log/keeper-cloud-backup.log 2>&1
+EOF
+sudo /opt/keeper-cloud/backup.sh
+```
+
+可用 `KEEPER_CLOUD_BACKUP_DIR` / `KEEPER_CLOUD_BACKUP_RETENTION_DAYS` 覆盖目录与保留天数。备份文件权限 600。
+
 ```bash
 # 日志
 docker compose logs -f cloud-api celery-worker celery-beat
