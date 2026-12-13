@@ -195,14 +195,21 @@ export default function QueueTab({
       <QueueComposer
         projectId={projectId}
         agents={agents}
-        onSubmit={(content, opts) =>
-          addItem(content, {
+        onSubmit={async (content, opts) => {
+          await addItem(content, {
             priority: opts.priority,
             review: opts.review,
             fileRefs: opts.fileRefs,
             agent: opts.agent,
-          })
-        }
+          });
+          // An idle queue means nobody is working through it: adding an item
+          // used to leave it sitting until the user found the separate Start
+          // button. Start only from idle — a user pause or a budget pause is
+          // an explicit "don't run", and must not be undone by adding a task.
+          if (snapshot?.state === 'idle') {
+            await resumeQueue();
+          }
+        }}
         hint={
           isPaused
             ? t('queue.composer.hint.paused')

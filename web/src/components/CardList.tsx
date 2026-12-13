@@ -218,6 +218,13 @@ export default function CardList({
       // line. The note is only the immediate "I just clicked that".
       if (res.test?.ok) {
         setRowNote({ id: card.id, message: res.test.message || t('cards.save.verified') });
+      } else {
+        // HTTP 200 with ok:false is a failed test, not a transport error; the
+        // row must say so instead of only flipping the health icon.
+        setRowError({
+          id: card.id,
+          message: res.test?.message || t('cards.test.failed'),
+        });
       }
     } catch (err: unknown) {
       setRowError({ id: card.id, message: errorText(err) });
@@ -498,6 +505,16 @@ export default function CardList({
                     </IconAction>
                   </div>
                 </div>
+
+                {rowBusy === 'test' && (
+                  <p
+                    role="status"
+                    data-testid={`card-testing-${card.id}`}
+                    className="text-caption px-3 pb-2.5 pl-9 text-secondary"
+                  >
+                    {t('cards.action.testing')}
+                  </p>
+                )}
 
                 {(rowNote?.id === card.id || rowError?.id === card.id) && (
                   <p

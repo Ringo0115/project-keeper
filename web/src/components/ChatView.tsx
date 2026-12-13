@@ -1794,6 +1794,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // in-flight gap between click and the WS event arriving.
   const [isCancelling, setIsCancelling] = useState(false);
   const [cancelTimeoutNotice, setCancelTimeoutNotice] = useState<string | null>(null);
+  // A cancel leaves the turn's assistant bubble empty, so without a line of
+  // its own the conversation looks like nothing happened. Cleared on the next
+  // send, a session switch, or a cancel that timed out.
+  const [stoppedNotice, setStoppedNotice] = useState<string | null>(null);
   // Fanout live overlay (spec 009 §0.5): per-fanout, per-handle status —
   // NOT baked into the fanout_card DisplayItem itself, same pattern as the
   // `approvals` Map overlaying `approval_card` items. Fed by
@@ -3440,6 +3444,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     }
   }, [agentStatus, statusTick, projectId, fetchLatestMessage, fetchPendingApproval, refreshRawMessages, onRefreshProject]);
 
+  // A stop notice belongs to the session it happened in.
+  useEffect(() => {
+    setStoppedNotice(null);
+  }, [sessionId]);
+
   // Cancel timeout fallback: if the loop hasn't actually idled within 10s
   // of the Stop click, clear the in-flight affordance and surface a
   // retry-able notice. Covers degenerate cases (network drop after the
@@ -3448,6 +3457,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     if (!isCancelling) return;
     const timer = setTimeout(() => {
       setIsCancelling(false);
+      setStoppedNotice(null);
       setCancelTimeoutNotice(t('chat.cancelTimeout'));
     }, 10_000);
     return () => clearTimeout(timer);
@@ -4765,6 +4775,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     const skill = pickedSkill;
     if (!text && doneAttachments.length === 0 && pendingAnnotations.length === 0 && !skill) return;
     if (anyUploading) return;
+    setStoppedNotice(null);
 
     // Typed host commands run too, but only in the manager's composer: with a
     // worker pinned `/compact` belongs to the worker. Exact match only, and
@@ -5151,15 +5162,23 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   function stopCurrentTurn() {
     if (isCancelling) return;
     setCancelTimeoutNotice(null);
+    setStoppedNotice(null);
     setIsCancelling(true);
     // Stop THIS session only (spec 155: others keep running).
-    cancelMessage(projectId, sessionId).catch(() => {
-      // POST failed (offline, daemon down, etc.) — drop the optimistic state
-      // immediately so the user can retry instead of waiting for the 10s
-      // timeout.
-      setIsCancelling(false);
-      setCancelTimeoutNotice(t('chat.cancelFailed'));
-    });
+    cancelMessage(projectId, sessionId)
+      .then(() => {
+        // The POST landed and the loop will report idle; say so in the
+        // conversation instead of leaving an empty bubble behind.
+        setStoppedNotice(t('chat.stoppedNotice'));
+      })
+      .catch(() => {
+        // POST failed (offline, daemon down, etc.) — drop the optimistic state
+        // immediately so the user can retry instead of waiting for the 10s
+        // timeout.
+        setIsCancelling(false);
+        setStoppedNotice(null);
+        setCancelTimeoutNotice(t('chat.cancelFailed'));
+      });
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
@@ -6086,6 +6105,14 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       {cancelTimeoutNotice && (
         <div className="shrink-0 px-4 py-1">
           <p className="text-caption text-secondary" role="status">{cancelTimeoutNotice}</p>
+        </div>
+      )}
+
+      {stoppedNotice && (
+        <div className="shrink-0 px-4 py-1">
+          <p className="text-caption text-secondary" role="status" data-testid="chat-stopped-notice">
+            {stoppedNotice}
+          </p>
         </div>
       )}
 
