@@ -10,7 +10,7 @@
 | 项 | 值 |
 | :--- | :--- |
 | 本地 | Windows 11，Python 3.11.4，Node / Vite / Vitest |
-| 控制面 | FastAPI + PostgreSQL 15.18（本机）/ PostgreSQL 16（VM） |
+| 控制面 | 完整 `docker compose` 栈部署在 VM：cloud-api + celery-worker + celery-beat + PostgreSQL 16 + RabbitMQ 3；另在本机 PostgreSQL 15.18 上跑过单测 |
 | 队列 | RabbitMQ 3（VM Docker，`192.168.188.131:5672`）+ Celery 5.7 |
 | 执行隔离 | Docker 26.1.3（VM）；生产 `DockerRunner`，联调 `LocalDirRunner` |
 | Agent | 默认注入确定性测试命令；另以 `deepseek-v4.1-flash`（OpenCode Anthropic 端点）分别跑通 `local_dir` 与 Docker 容器内真实模型任务 |
@@ -25,6 +25,7 @@
 | ChatView 云端集成测试 | 1 项通过 |
 | 真实链路 E2E `scripts/cloud_e2e_acceptance.py` | **10/10 通过**（8 项测试 Agent + 2 项真实模型） |
 | Docker 容器 + 真实模型 | 通过：模型配置在容器内、控制面 Token 不在容器内、Agent 退出 0、产物已提交、无残留容器 |
+| 完整 compose 栈 + 真实模型 | 通过：API/Worker/Beat/PG/RabbitMQ 全部 Up，HTTP 派发真实模型任务成功，分支与产物正确，日志无密钥，工作区清理 |
 | 前端类型检查 / 构建 | `tsc -b` 通过；`npm run build` 通过 |
 
 复现真实链路：
@@ -53,6 +54,16 @@ python scripts/cloud_e2e_acceptance.py
 - 控制面 `KEEPER_CLOUD_TOKEN` 在容器内为 `ABSENT`（白名单不转发控制面凭据）；
 - keeper CLI 在容器内退出 0，创建 `hello.txt`，Worker 完成 commit（`b922a5e9`）；
 - 清理后无残留容器与工作区。
+
+完整 compose 栈也已在 VM 上部署并验证：
+
+- `cloud-api`、`celery-worker`、`celery-beat`、`postgres`、`rabbitmq` 全部启动，`GET /healthz` 返回 `{"ok": true}`；
+- 本地 `CloudClient.check()` 对已部署控制面返回 `ok=true`（地址与 Token 均有效）；
+- 通过 HTTP 派发真实模型任务（`worker_type=local_dir`，测试用本地裸仓库作为 Git remote），任务 `succeeded`；
+- 远端分支 `keeper/deploy-real-model-3eaea7` 指向 commit `544f2fb2`，`hello.txt` 内容正确；
+- 任务日志 16 行，未出现 Provider Key；工作区清理后仅保留 Git 镜像目录；无残留任务容器。
+
+> 说明：完整栈这一轮用 `local_dir` 是因为测试用的裸仓库是宿主机路径，任务容器没有挂载它；`DockerRunner + 真实模型` 已在上一项单独验证。生产默认 `worker_type=docker` 的代码路径已分别覆盖。
 
 ## 3. AC 逐条验收
 
