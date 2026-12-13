@@ -51,6 +51,7 @@ from keeper.skill_prefix import format_skill_prefix, inside_root, read_skill_bod
 from keeper.tasks import TaskLockError, TaskStore, TaskStoreError
 from keeper.web import agent_quota
 from keeper.web.cards import register_card_routes
+from keeper.web.cloud_routes import register_cloud_routes
 from keeper.web.connector_routes import register_connector_routes
 from keeper.web.context import project_context_payload
 from keeper.web.files import register_file_routes
@@ -2096,6 +2097,9 @@ def create_app() -> FastAPI:
     register_project_skills_routes(app)
     # Real Settings → Connectors routes (custom MCP servers over HTTP).
     register_connector_routes(app, runtimes)
+    # Cloud execution: dispatch preflight, control-plane proxy and local
+    # fetch/diff/checkout/merge acceptance.
+    register_cloud_routes(app)
     # Phone access through Tailscale (status + one-click `tailscale serve`).
     register_remote_access(app)
     register_project_stubs(app)

@@ -1,0 +1,124 @@
+# keeper 云端控制面部署（生产与本地联调共用同一套文件）
+#
+# 只起基础设施：docker compose up -d postgres rabbitmq
+# 全量启动：      docker compose up -d
+#
+# 注意：宿主机 5432 若已被本地 PostgreSQL 占用，用 KEEPER_CLOUD_PG_PORT=55432
+# 覆盖映射（容器内仍是 5432）。
+name: keeper-cloud
+
+x-cloud-env: &cloud-env
+  KEEPER_CLOUD_DATABASE_URL: postgresql+psycopg://keeper:${KEEPER_CLOUD_DB_PASSWORD:-keeper}@postgres:5432/keeper
+  KEEPER_CLOUD_BROKER_URL: amqp://keeper:${KEEPER_CLOUD_RABBITMQ_PASSWORD:-keeper}@rabbitmq:5672//
+  KEEPER_CLOUD_TOKEN: ${KEEPER_CLOUD_TOKEN:-change-me}
+  KEEPER_CLOUD_TASK_TIMEOUT: ${KEEPER_CLOUD_TASK_TIMEOUT:-1800}
+  KEEPER_CLOUD_HEARTBEAT_TIMEOUT: ${KEEPER_CLOUD_HEARTBEAT_TIMEOUT:-60}
+  KEEPER_CLOUD_REAP_INTERVAL: ${KEEPER_CLOUD_REAP_INTERVAL:-30}
+  # Worker 与宿主机使用同一绝对路径：DockerRunner 起任务容器时要按宿主机路径 -v。
+  KEEPER_CLOUD_WORKSPACE_ROOT: ${KEEPER_CLOUD_WORKSPACE_DIR:-/srv/keeper-cloud/workspaces}
+  KEEPER_CLOUD_WORKER_TYPE: ${KEEPER_CLOUD_WORKER_TYPE:-docker}
+  KEEPER_CLOUD_TASK_IMAGE: ${KEEPER_CLOUD_TASK_IMAGE:-keeper-cloud-worker:latest}
+  # Agent / model settings. The worker forwards this whitelist into each task
+  # container; control-plane secrets (token, DB, broker) are NOT forwarded.
+  KEEPER_PROVIDER: ${KEEPER_PROVIDER:-}
+  KEEPER_BASE_URL: ${KEEPER_BASE_URL:-}
+  KEEPER_API_KEY: ${KEEPER_API_KEY:-}
+  KEEPER_MODEL: ${KEEPER_MODEL:-}
+  KEEPER_MAX_TOKENS: ${KEEPER_MAX_TOKENS:-8192}
+  KEEPER_MAX_STEPS: ${KEEPER_MAX_STEPS:-30}
+  KEEPER_CONTEXT_WINDOW: ${KEEPER_CONTEXT_WINDOW:-65536}
+
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: keeper
+      POSTGRES_PASSWORD: ${KEEPER_CLOUD_DB_PASSWORD:-keeper}
+      POSTGRES_DB: keeper
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "${KEEPER_CLOUD_PG_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keeper -d keeper"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  rabbitmq:
+    image: rabbitmq:3
+    environment:
+      RABBITMQ_DEFAULT_USER: keeper
+      RABBITMQ_DEFAULT_PASS: ${KEEPER_CLOUD_RABBITMQ_PASSWORD:-keeper}
+    ports:
+      - "${KEEPER_CLOUD_RABBITMQ_PORT:-5672}:5672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 12
+    restart: unless-stopped
+
+  cloud-api:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile.api
+    environment:
+      <<: *cloud-env
+    ports:
+      - "${KEEPER_CLOUD_API_PORT:-8000}:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  celery-worker:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile.worker
+    image: keeper-cloud-worker:latest
+    command:
+      - celery
+      - -A
+      - keeper.cloud.celery_app
+      - worker
+      - --loglevel=INFO
+      - --concurrency=${KEEPER_CLOUD_WORKER_CONCURRENCY:-2}
+    environment:
+      <<: *cloud-env
+    volumes:
+      # DockerRunner 通过宿主 docker.sock 起每任务容器；工作区用同路径 bind
+      # mount，否则宿主机看不到 Worker 容器内的路径。
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${KEEPER_CLOUD_WORKSPACE_DIR:-/srv/keeper-cloud/workspaces}:${KEEPER_CLOUD_WORKSPACE_DIR:-/srv/keeper-cloud/workspaces}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+  celery-beat:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile.worker
+    command:
+      - celery
+      - -A
+      - keeper.cloud.celery_app
+      - beat
+      - --loglevel=INFO
+    environment:
+      <<: *cloud-env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:

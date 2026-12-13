@@ -211,7 +211,7 @@ keeper 是本地项目的「长期在岗」上下文层与 AI 管家。它以项
 - **pinned（代码级保护）**：mem 注释新增可选字段 `pinned:1`（也接受 true / yes / on）；无字段的旧条目按未 pinned。整理后 `postpass` 在守恒 / archive 恢复之后执行 `restore_pinned`：备份里的 pinned 条目若被模型改写、移动、删除、跨文件搬动（任一 live / `*_ARCHIVE.md`，含 PROJECT_STATE → 其它文件）或重复复制，先清理所有可识别的副本（同 id；本次新出现且同 bullet 的重新编号副本；原文件里丢失注释的同文条目），再按原块（bullet、mem 注释、缩进、原位置、CRLF）插回原文件；备份里已存在的同名 / 同文独立条目（不同 id）不删除。未编辑的 pinned 文件一个字节都不写（含无终止换行、末尾空行、CRLF）。`update_memory` 经 diff + 人工审批仍可 supersede pinned 条目（人工明确表态优先）。
 - **agent 主动 checkpoint**：新增工具 `request_memory_checkpoint`，只写 `.agent/memory/.tidy-request.json` 请求标记；不整理、不写记忆、不拿锁、不调用 LLM。会话结束边界读标记并交给整理 pass（当前只有 CLI 入口触发自动整理；Web 入口尚未接），reason 进入整理 prompt 与 run record；仍走原 due 闸门，不构成归档授权。只有 pass 真正执行（edited / restored / no_change / index_only）且标记未被期间的新请求覆盖时才清除；skipped / locked / failed / 新请求都保留。重读与 unlink 不是原子操作，只承诺尽力不丢，不承诺跨进程严格互斥。
 - **自适应冷却**：`.tidy-state.json` 增加 `no_change_streak`。连续“跑了但没有改动”的整理把冷却按 30 → 60 → 120 → 240 分钟延长，上限 4 小时；一次真正编辑 / 恢复回到 30 分钟；不会短于基础冷却。旧 state 没有该字段时按 30 分钟。
-- **后台整理（不做，D-024）**：用户明确从未要求后台整理；M5.1b 只包含四项，后台执行不进入范围，也不保留可运行入口或配置。此前的前台优先可行性探针与 A/B/C 评估仅作为记录保留在 `docs/BACKGROUND_TIDY_FEASIBILITY.md`，不作为待办。自动整理仍在会话正常结束边界同步执行（当前由 CLI 入口触发）。
+- **后台整理（不做，D-024）**：用户明确从未要求后台整理；M5.1b 只包含四项，后台执行不进入范围，也不保留可运行入口或配置。此前的前台优先可行性探针与 A/B/C 评估仅作为历史记录（2026-12-12 已随文档清理移出工作区，见 git 历史），不作为待办。自动整理仍在会话正常结束边界同步执行（当前由 CLI 入口触发）。
 - **按 worker 窗口缩放预算**：`effective_budgets(context_window)` 以 65536 为基准把 soft / hard 按窗口缩放，范围 0.5x–2x；注入折叠、due 检查、整理 prompt、`--check` 都使用缩放后的预算。窗口未知 / None 时保持原表；预算口径仍是 UTF-8 字节 // 3。
 - 验收（2026-11-25，`pytest -q` 345 passed）：
   - pinned 被改 / 移 / 删 / 转档 / 跨文件搬动 / 重复复制后从备份回滚；未编辑文件严格字节不变（含无终止换行、末尾空行、CRLF）；备份里已有的同名 / 同文独立条目不误删；旧记录兼容。
