@@ -169,6 +169,7 @@ docker compose exec postgres psql -U keeper -d keeper \
 | `GIT_PUSH_FAILED` | 远端保护分支 / 权限不足 / 网络 |
 | `GIT_CLONE_FAILED` 且提示 `dubious ownership` | 自建 `file://` 裸仓库时，仓库属主必须与容器内用户一致；或在 Worker 内执行 `git config --global --add safe.directory <repo>` |
 | 公网访问超时 | 云厂商安全组需放行 8000（或 443）；`ufw` 不是唯一的防火墙 |
+| Provider 域名不可达（DNS 污染 / 连接重置） | 换一个云服务器可达的 Provider 端点，或给服务器配置可达代理；hosts 改 IP 不一定有效 |
 | `WORKER_LOST` | Worker 崩溃或心跳中断；检查 `docker compose ps` 与 Worker 日志 |
 | 任务一直排队 | Worker 未启动或未消费 `keeper-cloud` 队列 |
 | 无残留容器但工作区还在 | `local_dir` 联调模式的孤儿目录不会跨进程清理；生产用 DockerRunner |
