@@ -11,7 +11,7 @@
 三个模式（见 ``keeper.permissions``）：
 
 - ``read-only``：只读放行，写与执行直接拒绝。
-- ``workspace-write``：根内写、白名单内 shell 免审批；根外写弹一次审批，
+- ``workspace-write``：根内写免审批；根外写和 shell 命令逐次审批，
   批准后本次放行（对齐 dsh 的 approval: ask）。
 - ``full-access``：写与执行免审批；高危命令和受保护目录仍然拦截。
 """
@@ -73,10 +73,14 @@ class ApprovalDecision:
     ``interruption`` 非空表示审批等待期间用户输入了一整行非审批文本；
     按 upstream ``agent_manager.py:3784-3882`` Case 1b 的语义，这行是用户
     插话：当前审批按拒绝处理，整行交回 loop 作为 steering 消息送达。
+
+    ``reason`` 是给工具结果的拒绝原因（例如 "approval timed out after 60s"），
+    留空时由 loop 统一记成 "denied by user"。
     """
 
     approved: bool
     interruption: str | None = None
+    reason: str = ""
 
 
 class Approver(Protocol):
@@ -158,6 +162,16 @@ def review(
     if tool_name == "shell":
         detail = _shell_detail(args)
         hazard = dangerous_command(args.get("argv"))
+        if not hazard:
+            # -C / --git-dir / --work-tree 能把 git 指向项目外另一个仓库；
+            # 相对路径按 shell 的 cwd（项目根）解析，越界即拒绝。
+            hazard = git_cross_repo_reason(args.get("argv"), root)
+        if not hazard:
+            # clone / init / worktree / submodule add 的目标路径同样受项目根约束。
+            hazard = git_write_target_reason(args.get("argv"), root)
+        if not hazard:
+            # 会读取 .gitmodules 的命令：文件里的 path 也必须落在项目根内。
+            hazard = git_submodule_config_reason(args.get("argv"), root)
         if hazard:
             return Review(
                 decision=Decision.DENY,
@@ -165,8 +179,20 @@ def review(
                 summary=summary,
                 detail=detail,
             )
-        # 命令白名单和 cwd 由 ShellTool 自己保证；走到这里说明命令可执行。
-        return Review(decision=Decision.ALLOW, summary=summary, detail=detail)
+        if mode is PermissionMode.FULL_ACCESS:
+            return Review(decision=Decision.ALLOW, summary=summary, detail=detail)
+        # workspace-write：白名单只保证「命令可执行」，不保证它不越界。
+        # python -c 能读写任意路径、pip/git 会写项目外，所以每次执行都要
+        # 用户确认一次；批准只对本次调用生效。
+        return Review(
+            decision=Decision.ASK,
+            reason=(
+                "shell runs with your user permissions; "
+                "approving runs this command once"
+            ),
+            summary=summary,
+            detail=detail,
+        )
 
     if danger == "read":
         return Review(decision=Decision.ALLOW, summary=summary)
@@ -230,7 +256,8 @@ def dangerous_command(argv: Any) -> str | None:
     command = _basename(argv[0]).lower()
     if command.endswith(".exe"):
         command = command[:-4]
-    rest = [item.lower() for item in argv[1:]]
+    # git 的子命令和选项区分大小写（-C 是换目录，-c 是改配置），保留原样。
+    rest = list(argv[1:])
 
     if command in _DELETE_COMMANDS:
         return f"delete command '{command}' is not allowed"
@@ -238,15 +265,510 @@ def dangerous_command(argv: Any) -> str | None:
         return f"high-risk command '{command}' is not allowed"
 
     if command == "git":
-        if "reset" in rest and "--hard" in rest:
-            return "git reset --hard is not allowed"
-        if "push" in rest and any(
-            item == "--force" or _short_flag_has(item, "f") for item in rest
-        ):
-            return "git push --force is not allowed"
-        if "clean" in rest and any(_short_flag_has(item, "f") for item in rest):
-            return "git clean -f is not allowed"
+        return _dangerous_git(rest)
 
+    return None
+
+
+# git 全局选项里带独立取值的那些：解析子命令时要跳过它们的值。
+_GIT_GLOBAL_VALUE_OPTS = frozenset(
+    {
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--exec-path",
+        "--config-env",
+        "--attr-source",
+    }
+)
+
+
+def _git_subcommand_span(rest: Sequence[str]) -> tuple[str | None, int]:
+    """返回（子命令, 子命令在 rest 中的下标）；没有子命令时下标为长度。"""
+    index = 0
+    while index < len(rest):
+        item = rest[index]
+        if not item.startswith("-"):
+            return item, index
+        if item in _GIT_GLOBAL_VALUE_OPTS and index + 1 < len(rest):
+            index += 2
+            continue
+        index += 1
+    return None, len(rest)
+
+
+def _git_subcommand(rest: list[str]) -> tuple[str | None, list[str]]:
+    """把 git 参数拆成（子命令, 子命令之前的全局选项）；大小写原样保留。"""
+    subcommand, index = _git_subcommand_span(rest)
+    return subcommand, list(rest[:index])
+
+
+def _is_short_config_flag(item: str) -> bool:
+    """``-c`` / ``-cKEY=VALUE``；``--config`` 由调用方单独判断。"""
+    return item.startswith("-c") and not item.startswith("--")
+
+
+def _outside_workspace_reason(
+    raw: str, base: Path, *, boundary: Path | None = None
+) -> str | None:
+    """路径是否落在项目根外；落在根内返回 None。
+
+    ``base`` 用于解析相对路径（通常是项目根；嵌套 ``.gitmodules`` 用
+    文件所在目录），``boundary`` 是必须落在其中的边界（默认同 ``base``）。
+    """
+    boundary = boundary or base
+    candidate = Path(raw)
+    drive, _ = os.path.splitdrive(raw)
+    if drive and not candidate.is_absolute():
+        # Windows 的 drive-relative 路径（C:foo）不跟项目根走，拒绝。
+        return f"is not allowed: {raw}"
+    if not candidate.is_absolute():
+        candidate = base / candidate
+    try:
+        resolved = candidate.resolve()
+    except OSError:
+        return f"cannot be resolved: {raw}"
+    if not resolved.is_relative_to(boundary):
+        return f"points outside the workspace: {raw}"
+    return None
+
+
+def _git_redirect_targets(rest: Sequence[str]) -> list[tuple[str, str]]:
+    """子命令之前把仓库指向别处的全局选项，返回 (选项, 路径)。
+
+    识别 ``-C path`` / ``-Cpath`` / ``--git-dir=path`` / ``--work-tree=path``
+    的两种取值写法；其他带独立取值的全局选项整体跳过，避免把它们的值
+    误当成子命令。
+    """
+    targets: list[tuple[str, str]] = []
+    index = 0
+    while index < len(rest):
+        item = rest[index]
+        if not item.startswith("-"):
+            break
+        if item in {"-C", "--git-dir", "--work-tree"}:
+            if index + 1 < len(rest):
+                targets.append((item, rest[index + 1]))
+                index += 2
+                continue
+        elif item.startswith("-C") and not item.startswith("--"):
+            targets.append(("-C", item[2:]))
+        elif item.startswith("--git-dir="):
+            targets.append(("--git-dir", item.split("=", 1)[1]))
+        elif item.startswith("--work-tree="):
+            targets.append(("--work-tree", item.split("=", 1)[1]))
+        if item in _GIT_GLOBAL_VALUE_OPTS and index + 1 < len(rest):
+            index += 2
+            continue
+        index += 1
+    return targets
+
+
+def git_cross_repo_reason(argv: Any, root: Path) -> str | None:
+    """git 是否被 ``-C`` / ``--git-dir`` / ``--work-tree`` 指向项目根之外。
+
+    相对路径按 shell 的 cwd（项目根）解析；路径先 ``resolve()``，软链接
+    指到项目外同样拒绝。不是 git 或没有这类选项时返回 ``None``。
+    """
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(item, str) and item for item in argv)
+    ):
+        return None
+
+    command = _basename(argv[0]).lower()
+    if command.endswith(".exe"):
+        command = command[:-4]
+    if command != "git":
+        return None
+
+    base = Path(root).resolve()
+    for option, raw in _git_redirect_targets(argv[1:]):
+        reason = _outside_workspace_reason(raw, base)
+        if reason:
+            return f"git {option} target {reason}"
+    return None
+
+
+# clone / init / worktree 会按位置参数写文件；目标必须落在项目根内。
+_GIT_WRITE_TARGET_SUBCOMMANDS = frozenset(
+    {"clone", "init", "worktree", "submodule"}
+)
+_WORKTREE_TARGET_ACTIONS = frozenset(
+    {"add", "move", "remove", "repair", "lock", "unlock"}
+)
+# 这些子命令里必须跟一个独立取值的选项。可选值（--shared、--recurse-
+# submodules 等）只能用 `=` 附值，不能把后一个位置参数吞掉。
+_GIT_VALUE_OPTIONS: dict[str, frozenset[str]] = {
+    "clone": frozenset(
+        {
+            "--template",
+            "-b",
+            "--branch",
+            "-o",
+            "--origin",
+            "-u",
+            "--upload-pack",
+            "--reference",
+            "--reference-if-able",
+            "--depth",
+            "--shallow-since",
+            "--shallow-exclude",
+            "--filter",
+            "--separate-git-dir",
+            "-c",
+            "--config",
+            "-j",
+            "--jobs",
+            "--server-option",
+            "--revision",
+            "--ref-format",
+            "--bundle-uri",
+        }
+    ),
+    "init": frozenset(
+        {
+            "--template",
+            "--separate-git-dir",
+            "--object-format",
+            "--ref-format",
+            "-b",
+            "--initial-branch",
+        }
+    ),
+    "worktree": frozenset(
+        {"-b", "--branch", "-B", "--reason", "--expire"}
+    ),
+    "submodule": frozenset(
+        {"-b", "--branch", "--name", "--reference", "--depth", "-j", "--jobs"}
+    ),
+}
+
+
+def _git_positionals(
+    tokens: Sequence[str], value_opts: frozenset[str]
+) -> tuple[list[str], list[tuple[str, str]]]:
+    """从子命令之后的参数里取位置参数和 ``--separate-git-dir`` 的取值。
+
+    已知带独立取值的选项会连同值一起跳过；``--`` 之后的 token 全是位置
+    参数。未知选项按无值处理——它的值会落进位置参数并被当作路径校验，
+    宁可误拒也不漏掉真正的写目标。
+    """
+    positionals: list[str] = []
+    path_opts: list[tuple[str, str]] = []
+    after_separator = False
+    index = 0
+    while index < len(tokens):
+        item = tokens[index]
+        if after_separator:
+            positionals.append(item)
+            index += 1
+            continue
+        if item == "--":
+            after_separator = True
+            index += 1
+            continue
+        if item.startswith("--"):
+            if item.startswith("--separate-git-dir="):
+                path_opts.append(("--separate-git-dir", item.split("=", 1)[1]))
+            elif item == "--separate-git-dir":
+                if index + 1 < len(tokens):
+                    path_opts.append((item, tokens[index + 1]))
+                    index += 2
+                    continue
+            elif item in value_opts:
+                index += 2
+                continue
+            index += 1
+            continue
+        if item.startswith("-") and item != "-":
+            if item in value_opts:
+                index += 2
+                continue
+            if len(item) > 2 and item[:2] in value_opts:
+                # -bmain / -cKEY=VALUE 这种附值写法。
+                index += 1
+                continue
+            index += 1
+            continue
+        positionals.append(item)
+        index += 1
+    return positionals, path_opts
+
+
+def git_write_target_reason(argv: Any, root: Path) -> str | None:
+    """``git clone/init/worktree`` 的写目标是否逃出项目根。
+
+    clone 的第一个位置参数是源仓库（URL 或项目外本地路径，只读），不校验；
+    其余位置参数和 ``--separate-git-dir`` 都按路径检查。worktree 先找到
+    ``add/move/remove/...`` 动作，动作之后的参数都校验。
+    """
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(item, str) and item for item in argv)
+    ):
+        return None
+
+    command = _basename(argv[0]).lower()
+    if command.endswith(".exe"):
+        command = command[:-4]
+    if command != "git":
+        return None
+
+    tail = list(argv[1:])
+    subcommand, index = _git_subcommand_span(tail)
+    if subcommand not in _GIT_WRITE_TARGET_SUBCOMMANDS:
+        return None
+
+    positionals, path_opts = _git_positionals(
+        tail[index + 1 :], _GIT_VALUE_OPTIONS.get(subcommand, frozenset())
+    )
+    targets: list[tuple[str, str]] = [
+        (f"{subcommand} {option}", raw) for option, raw in path_opts
+    ]
+
+    if subcommand == "clone":
+        # 第一个位置参数是源；之后的都是写目标（或能被当作路径的选项值）。
+        for raw in positionals[1:]:
+            targets.append(("clone", raw))
+    elif subcommand == "worktree":
+        action_index = next(
+            (
+                position
+                for position, token in enumerate(positionals)
+                if token in _WORKTREE_TARGET_ACTIONS
+            ),
+            None,
+        )
+        if action_index is None:
+            return None
+        action = positionals[action_index]
+        for raw in positionals[action_index + 1 :]:
+            targets.append((f"worktree {action}", raw))
+    elif subcommand == "submodule":
+        # ``submodule add <repository> [<path>]``：源可读项目外，路径必须
+        # 在项目内；按动作 token 定位，未知选项值插入也不会漏掉路径。
+        action_index = next(
+            (
+                position
+                for position, token in enumerate(positionals)
+                if token == "add"
+            ),
+            None,
+        )
+        if action_index is None:
+            return None
+        for raw in positionals[action_index + 2 :]:
+            targets.append(("submodule add", raw))
+    else:  # init
+        for raw in positionals:
+            targets.append(("init", raw))
+
+    base = Path(root).resolve()
+    for label, raw in targets:
+        reason = _outside_workspace_reason(raw, base)
+        if reason:
+            return f"git {label} target {reason}"
+    return None
+
+
+# .gitmodules 里每个 path 都会被 git 用来签出/切换子模块；嵌套子模块在
+# --recursive / --recurse-submodules 时才会被读到。按 .gitmodules 声明的
+# 子模块目录逐层下探，不遍历整个项目树。
+_GITMODULES_MAX_DEPTH = 16
+_GITMODULES_MAX_FILES = 500
+
+
+def _strip_git_comment(value: str) -> str:
+    """去掉 git config 值末尾的 ``#`` / ``;`` 注释（引号内不算）。"""
+    quoted = False
+    kept: list[str] = []
+    for char in value:
+        if char == '"':
+            quoted = not quoted
+        elif not quoted and char in "#;":
+            break
+        kept.append(char)
+    return "".join(kept).strip()
+
+
+def _gitmodules_paths(text: str) -> list[str]:
+    """只取 ``[submodule "..."]`` 段里的 ``path`` 值。"""
+    text = text.replace("\\\r\n", "").replace("\\\n", "")
+    paths: list[str] = []
+    in_submodule = False
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line[0] in "#;":
+            continue
+        if line.startswith("["):
+            in_submodule = line.lower().startswith("[submodule")
+            continue
+        if not in_submodule:
+            continue
+        key, separator, value = line.partition("=")
+        if not separator or key.strip().lower() != "path":
+            continue
+        value = _strip_git_comment(value)
+        if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+            value = value[1:-1]
+        if value:
+            paths.append(value)
+    return paths
+
+
+def _gitmodules_reason_for_file(file: Path, root: Path) -> str | None:
+    """校验一个 .gitmodules 里的全部 path。"""
+    try:
+        text = file.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return f"cannot read {file}: {exc}"
+    base = file.parent.resolve()
+    for raw in _gitmodules_paths(text):
+        reason = _outside_workspace_reason(raw, base, boundary=root)
+        if reason:
+            label = file.relative_to(root).as_posix()
+            return f"{label} path {reason}"
+    return None
+
+
+def gitmodules_reason(root: Path, *, recursive: bool = False) -> str | None:
+    """``.gitmodules`` 里的 path 是否都落在项目根内。
+
+    从项目根的 ``.gitmodules`` 开始，按其中声明的子模块目录逐层检查嵌套
+    的 ``.gitmodules``；嵌套 path 相对它所在的子模块目录解析，但边界仍
+    是项目根。读不到文件、层数或文件数超限时 fail-closed。
+    """
+    root = Path(root).resolve()
+    root_file = root / ".gitmodules"
+    if not root_file.is_file():
+        return None
+
+    pending: list[tuple[Path, int]] = [(root_file, 0)]
+    seen: set[Path] = set()
+    while pending:
+        file, depth = pending.pop()
+        if file in seen:
+            continue
+        seen.add(file)
+        if len(seen) > _GITMODULES_MAX_FILES:
+            return "cannot verify nested .gitmodules: file limit reached"
+
+        reason = _gitmodules_reason_for_file(file, root)
+        if reason:
+            return reason
+        if not recursive:
+            continue
+        if depth >= _GITMODULES_MAX_DEPTH:
+            return "cannot verify nested .gitmodules: depth limit reached"
+
+        try:
+            text = file.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return f"cannot read {file}: {exc}"
+        base = file.parent.resolve()
+        for raw in _gitmodules_paths(text):
+            candidate = Path(raw)
+            if not candidate.is_absolute():
+                candidate = base / candidate
+            try:
+                submodule_dir = candidate.resolve()
+            except OSError:
+                continue
+            nested = submodule_dir / ".gitmodules"
+            if nested.is_file():
+                pending.append((nested, depth + 1))
+    return None
+
+
+def git_submodule_config_reason(argv: Any, root: Path) -> str | None:
+    """git 命令会读 ``.gitmodules`` 时，校验其中的 path。
+
+    ``submodule`` 子命令全部检查；其它命令只在带 ``--recurse-submodules``
+    时检查（checkout / pull / fetch 等）。``clone`` 的 ``.gitmodules`` 来自
+    远端，本地文件与本次写目标无关，不在这里校验。
+    """
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(item, str) and item for item in argv)
+    ):
+        return None
+
+    command = _basename(argv[0]).lower()
+    if command.endswith(".exe"):
+        command = command[:-4]
+    if command != "git":
+        return None
+
+    tail = list(argv[1:])
+    subcommand, index = _git_subcommand_span(tail)
+    tokens = tail[index + 1 :]
+    recursive = any(item.startswith("--recurse") for item in tokens)
+    if subcommand == "submodule":
+        recursive = recursive or any(
+            item in {"-r", "--recursive"} for item in tokens
+        )
+        return gitmodules_reason(root, recursive=recursive)
+    if subcommand == "clone":
+        return None
+    if recursive:
+        return gitmodules_reason(root, recursive=True)
+    return None
+
+
+def _dangerous_git(rest: list[str]) -> str | None:
+    """git 的持久化 / 借配置执行任意程序的入口，一律拒绝。"""
+    subcommand, global_opts = _git_subcommand(rest)
+    before_separator = rest[: rest.index("--")] if "--" in rest else rest
+
+    if subcommand == "config":
+        # .git/config、~/.gitconfig、core.hooksPath / fsmonitor / pager /
+        # alias 都能在后续 git 操作里执行任意程序；读配置用 read_file。
+        return "git config is not allowed (can persist hooks or config)"
+    if subcommand == "credential" or (subcommand or "").startswith("credential-"):
+        return f"git {subcommand} is not allowed (writes credentials to disk)"
+    if subcommand == "maintenance" and any(
+        item in {"start", "register"} for item in rest
+    ):
+        return "git maintenance start/register is not allowed (persistent scheduler)"
+    if subcommand == "lfs" and "install" in rest:
+        return "git lfs install is not allowed (writes persistent hooks)"
+
+    for item in global_opts:
+        if _is_short_config_flag(item):
+            return "git -c is not allowed (can execute or persist config)"
+        # git 接受长选项的合法缩写（--config-e、--exec-p 等），按前缀拦。
+        if item.startswith("--config"):
+            return "git --config-env is not allowed (can execute or persist config)"
+        if item.startswith("--exec"):
+            return "git --exec-path is not allowed (runs a different git-<command>)"
+
+    if subcommand in {"clone", "init"} and any(
+        # --template 及其合法缩写（--templ / --temp / --te）。
+        item.startswith("--te") for item in before_separator
+    ):
+        return "git --template is not allowed (can install persistent hooks)"
+    if subcommand == "clone" and any(
+        # clone 的 --config 可以缩写到 --co（--c 有歧义，git 会拒绝）。
+        item.startswith("--co") or _is_short_config_flag(item)
+        for item in before_separator
+    ):
+        return "git clone -c/--config is not allowed (can persist hooks or config)"
+
+    if "reset" in rest and "--hard" in rest:
+        return "git reset --hard is not allowed"
+    if "push" in rest and any(
+        item == "--force" or _short_flag_has(item, "f") for item in rest
+    ):
+        return "git push --force is not allowed"
+    if "clean" in rest and any(_short_flag_has(item, "f") for item in rest):
+        return "git clean -f is not allowed"
     return None
 
 
@@ -457,7 +979,9 @@ class StdioApprover:
                     f"[approval] timeout after {self.timeout:g}s, denied",
                     file=self.stream,
                 )
-                return ApprovalDecision(False)
+                return ApprovalDecision(
+                    False, reason=f"approval timed out after {self.timeout:g}s"
+                )
             text = answer.strip()
             lowered = text.lower()
             if lowered in {"y", "yes"}:

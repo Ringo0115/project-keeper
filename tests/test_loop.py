@@ -340,6 +340,67 @@ def test_dangerous_shell_denied_without_prompt(tmp_path: Path) -> None:
         session.close()
 
 
+def test_workspace_write_shell_asks_then_runs(tmp_path: Path) -> None:
+    approver = AutoApprover(True)
+    loop, _, session = _make_loop(
+        tmp_path,
+        [
+            _tool_call(
+                json.dumps({"argv": ["python", "-c", "print('shell-ok')"]}),
+                name="shell",
+            ),
+            {"role": "assistant", "content": "done"},
+        ],
+        approver=approver,
+        registry=Registry([ShellTool(tmp_path)]),
+    )
+    try:
+        events = _collect(loop, "run it")
+        assert len(approver.requests) == 1
+        approval = next(event for event in events if isinstance(event, ApprovalResult))
+        assert approval.approved
+        result = next(event for event in events if isinstance(event, ToolResultEvent))
+        assert result.ok, result.output
+        assert "shell-ok" in result.output
+    finally:
+        session.close()
+
+
+def test_workspace_write_shell_denied_does_not_run(tmp_path: Path) -> None:
+    marker = tmp_path / "ran.txt"
+    approver = AutoApprover(False)
+    loop, _, session = _make_loop(
+        tmp_path,
+        [
+            _tool_call(
+                json.dumps(
+                    {
+                        "argv": [
+                            "python",
+                            "-c",
+                            f"open({str(marker)!r}, 'w').write('x')",
+                        ]
+                    }
+                ),
+                name="shell",
+            ),
+            {"role": "assistant", "content": "canceled"},
+        ],
+        approver=approver,
+        registry=Registry([ShellTool(tmp_path)]),
+    )
+    try:
+        events = _collect(loop, "run it")
+        assert len(approver.requests) == 1
+        approval = next(event for event in events if isinstance(event, ApprovalResult))
+        assert not approval.approved
+        assert not marker.exists()
+        result = next(event for event in events if isinstance(event, ToolResultEvent))
+        assert not result.ok
+    finally:
+        session.close()
+
+
 def test_read_never_asks_for_approval(tmp_path: Path) -> None:
     approver = AutoApprover(False)
     loop, _, session = _make_loop(

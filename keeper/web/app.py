@@ -675,9 +675,11 @@ def create_app() -> FastAPI:
         except SettingsError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         # Permission is live state, not just a stored preference: apply it to
-        # every open project runtime so the next tool call honours it.
+        # every open project runtime so the next tool call honours it, and to
+        # every queue runner so the next queued item does too.
         if "permission_mode" in body:
             runtimes.apply_permission_mode(result["permission_mode"])
+            queue_runners.apply_permission_mode(result["permission_mode"])
         # The Quick Tasks project's workspace follows the setting: move its
         # registry root (and create the folder) on the next project fetch so
         # new sessions land in the folder the user just chose.

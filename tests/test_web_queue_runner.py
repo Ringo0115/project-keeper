@@ -7,9 +7,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
+
+from keeper.permissions import PermissionMode
 from keeper.tasks import TaskStore
-from keeper.web.queue_runner import QueueRunner
+from keeper.web import queue_runner as queue_runner_module
+from keeper.web.queue_runner import QueueRunner, QueueRunnerRegistry
 
 
 class FakeWS:
@@ -120,3 +125,78 @@ def test_timed_pause_records_a_deadline(tmp_path: Path) -> None:
     assert runner.paused_until() is not None
     if runner._timer is not None:
         runner._timer.cancel()
+
+
+def test_permission_mode_follows_stored_ui_setting(monkeypatch, tmp_path: Path) -> None:
+    # 输入区的选择器存在 UI settings 里；队列 runner 创建时必须跟着它，
+    # 而不是只认 KEEPER_PERMISSION_MODE。
+    monkeypatch.setattr(
+        queue_runner_module,
+        "load_ui_settings",
+        lambda: {"permission_mode": "read-only"},
+    )
+    runner = _runner(tmp_path)
+    assert runner.permission_mode is PermissionMode.READ_ONLY
+
+
+def test_apply_permission_mode_updates_the_next_item(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(
+        queue_runner_module,
+        "load_ui_settings",
+        lambda: {"permission_mode": "workspace-write"},
+    )
+    runner = _runner(tmp_path)
+    runner.apply_permission_mode("full-access")
+    assert runner.permission_mode is PermissionMode.FULL_ACCESS
+    # 非法值保持当前模式，不静默放宽。
+    runner.apply_permission_mode("nonsense")
+    assert runner.permission_mode is PermissionMode.FULL_ACCESS
+
+
+def test_registry_apply_permission_mode_reaches_each_runner(
+    monkeypatch, tmp_path: Path
+) -> None:
+    monkeypatch.setattr(
+        queue_runner_module,
+        "load_ui_settings",
+        lambda: {"permission_mode": "workspace-write"},
+    )
+    registry = QueueRunnerRegistry(FakeWS())
+    first = registry.get_or_create("one", tmp_path)
+    second = registry.get_or_create("two", tmp_path)
+    registry.apply_permission_mode("read-only")
+    assert first.permission_mode is PermissionMode.READ_ONLY
+    assert second.permission_mode is PermissionMode.READ_ONLY
+
+
+def test_management_run_uses_live_permission_mode(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """队列内置 loop 的 registry 和 review 必须拿到同一个模式。"""
+    runner = _runner(tmp_path)
+    runner.permission_mode = PermissionMode.FULL_ACCESS
+    runner.config = SimpleNamespace(  # type: ignore[assignment]
+        api_key="test-key",
+        model="test-model",
+        max_steps=1,
+        context_window=1000,
+        reserve_tokens=10,
+        keep_tokens=10,
+    )
+    session = SimpleNamespace(session_id="s-test", close=lambda: None)
+    prepared = SimpleNamespace(session=session)
+    monkeypatch.setattr(queue_runner_module, "_make_llm", lambda config: object())
+    monkeypatch.setattr(queue_runner_module, "_close_llm", lambda llm: None)
+    monkeypatch.setattr(
+        queue_runner_module, "prepare_task_run", lambda *args, **kwargs: prepared
+    )
+    captured: dict = {}
+
+    def fake_build_registry(root, permission_mode=None, **kwargs):
+        captured["permission_mode"] = permission_mode
+        raise RuntimeError("stop before the loop starts")
+
+    monkeypatch.setattr(queue_runner_module, "_build_registry", fake_build_registry)
+    with pytest.raises(RuntimeError):
+        runner._run_management(store=SimpleNamespace(), task_id="t-1")
+    assert captured["permission_mode"] is PermissionMode.FULL_ACCESS

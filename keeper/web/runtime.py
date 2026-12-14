@@ -82,8 +82,26 @@ class WebApprover:
         }
         self.runtime.status = "pending_approval"
         self.runtime._broadcast_status("pending_approval")
+        timeout = float(
+            getattr(self.runtime.config, "approval_timeout", 0.0) or 0.0
+        )
         try:
-            return await future
+            if timeout <= 0:
+                return await future
+            try:
+                # 浏览器关掉或审批卡丢失时，不能把主循环永久挂住。
+                # wait_for 超时会取消 future，之后到达的 /approve 会
+                # resolve 失败（no-op），不会把已拒绝的调用又放行。
+                return await asyncio.wait_for(future, timeout)
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "web approval timed out after %gs, denied: %s",
+                    timeout,
+                    request.summary or request.tool or "tool",
+                )
+                return ApprovalDecision(
+                    False, reason=f"approval timed out after {timeout:g}s"
+                )
         finally:
             self._pending.pop(call_id, None)
             if self.current is not None and self.current.get("tool_call_id") == call_id:

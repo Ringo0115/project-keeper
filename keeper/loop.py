@@ -1201,9 +1201,11 @@ class AgentLoop:
         except Exception as exc:  # 审批器出问题也必须拒绝
             return False, f"approval failed: {type(exc).__name__}: {exc}"
         interruption: str | None = None
+        reason = ""
         if isinstance(result, ApprovalDecision):
             approved = result.approved
             interruption = result.interruption
+            reason = result.reason
         else:
             # 兼容仍返回 bool 的注入型 approver；StdioApprover 返回分类结果。
             approved = bool(result)
@@ -1230,4 +1232,6 @@ class AgentLoop:
                 file=sys.stderr,
             )
             return False, "User sent a new message while approval was pending"
+        if not approved and reason:
+            return False, reason
         return approved, "approved by user" if approved else "denied by user"

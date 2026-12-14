@@ -33,7 +33,9 @@ from pathlib import Path
 from keeper.approval import ApprovalDecision, SyncApproverAdapter
 from keeper.cli import _build_registry, _close_llm, _make_llm, _registered_project
 from keeper.config import load_config
+from keeper.permissions import PermissionMode, parse_permission_mode
 from keeper.web.bridge import EventBridge
+from keeper.web.settings_store import load_ui_settings
 from keeper.dispatch import kill_live_workers
 from keeper.projects import load_registry
 from keeper.task_runner import (
@@ -103,7 +105,9 @@ class ThreadApprover:
                     "tool_call_id": call_id,
                     "resolution": "denied",
                 })
-                return ApprovalDecision(False)
+                return ApprovalDecision(
+                    False, reason=f"approval timed out after {self.timeout:g}s"
+                )
             return holder.get("decision") or ApprovalDecision(False)
         finally:
             with self._lock:
@@ -150,6 +154,11 @@ class QueueRunner:
         self.ws = ws_manager
         self.card_id = card_id
         self.config = load_config(card_id=card_id)
+        # The chat panel's permission selector is the single user-facing
+        # switch (D-031/D-033). Queue runs must follow it too; env
+        # ``KEEPER_PERMISSION_MODE`` is only the fallback for runners created
+        # before any value was stored.
+        self.permission_mode = self._resolve_permission_mode()
         # A card change while a task is running waits for the next start; the
         # current task must not switch models between steps.
         self._pending_card_id: object = _NO_PENDING
@@ -270,6 +279,26 @@ class QueueRunner:
         self.card_id = card_id
         self.config = load_config(card_id=card_id)
         self._pending_card_id = _NO_PENDING
+
+    # ---------- permission mode ----------
+
+    def _resolve_permission_mode(self) -> PermissionMode:
+        """Stored UI setting first, ``KEEPER_PERMISSION_MODE`` as fallback."""
+        try:
+            stored = load_ui_settings().get("permission_mode")
+        except Exception:
+            stored = None
+        return parse_permission_mode(stored, default=self.config.permission_mode)
+
+    def apply_permission_mode(self, mode: str | PermissionMode) -> None:
+        """Next queue item follows the new preset.
+
+        A task already running keeps the mode its loop was built with; the
+        selector is read again at the start of the next item.
+        """
+        self.permission_mode = parse_permission_mode(
+            mode, default=self.permission_mode
+        )
 
     def start_head(self) -> dict:
         """开始 drain：先收尾上次进程留下的 running，再一条条跑到队列空。
@@ -466,7 +495,7 @@ class QueueRunner:
                         approver=self.approver,
                         model=self.config.model,
                         max_steps=self.config.max_steps,
-                        permission_mode=self.config.permission_mode,
+                        permission_mode=self.permission_mode,
                         context_window=self.config.context_window,
                         reserve_tokens=self.config.reserve_tokens,
                         keep_tokens=self.config.keep_tokens,
@@ -510,13 +539,14 @@ class QueueRunner:
                 llm=llm,
                 registry=_build_registry(
                     self.root,
+                    self.permission_mode,
                     current_session_id=prepared.session.session_id),
                 approver=self.approver,
                 max_steps=self.config.max_steps,
                 # Chat and the queue must honour the same project/global
                 # permission mode; this path used to fall through to the
                 # DEFAULT_* constant and ignore the setting entirely.
-                permission_mode=self.config.permission_mode,
+                permission_mode=self.permission_mode,
                 context_window=self.config.context_window,
                 reserve_tokens=self.config.reserve_tokens,
                 keep_tokens=self.config.keep_tokens,
@@ -633,3 +663,12 @@ class QueueRunnerRegistry:
         for project_id, runner in self._runners.items():
             project = projects.get(project_id)
             runner.reload_config(project.card_id if project is not None else None)
+
+    def apply_permission_mode(self, mode: str | PermissionMode) -> None:
+        """Fan a settings change out to every live project runner.
+
+        Runners created later read the stored setting themselves, so a runner
+        that does not exist yet does not need to be tracked here.
+        """
+        for runner in self._runners.values():
+            runner.apply_permission_mode(mode)
