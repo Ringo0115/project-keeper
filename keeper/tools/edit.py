@@ -11,7 +11,13 @@ from typing import Any, ClassVar
 
 from keeper.atomic_write import atomic_write_text
 from keeper.tools.base import Tool, ToolResult, error
-from keeper.tools.fs import MAX_BYTES, ensure_writable, relative_path, resolve_path
+from keeper.tools.fs import (
+    MAX_BYTES,
+    OUTSIDE_WRITE_GRANTED,
+    ensure_writable,
+    relative_path,
+    resolve_path,
+)
 
 
 class EditTool(Tool):
@@ -71,7 +77,7 @@ class EditTool(Tool):
             path = resolve_path(
                 self.root,
                 raw_path,
-                allow_outside=self.allow_outside,
+                allow_outside=self.allow_outside or OUTSIDE_WRITE_GRANTED.get(),
                 extra_roots=self.extra_roots,
             )
         except ValueError as exc:

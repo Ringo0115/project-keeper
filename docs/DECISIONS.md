@@ -1,7 +1,7 @@
 # keeper 决策记录
 
 > 状态：生效中
-> 最后更新：2026-12-12
+> 最后更新：2026-12-14
 > 规则：只追加；不改旧条目；被取代的条目保留，状态写 `superseded by D-xxx`。
 > 新条目格式：日期 / 背景 / 选项 / 结论 / 理由 / 影响 / 取代关系 / 链接。
 >
@@ -75,6 +75,13 @@
 | D-062 | 2026-12-10 | 项目级记忆目录（memory_root）：记忆与项目技能可落仓库外 | accepted |
 | D-063 | 2026-12-10 | 概览改为项目用量页；任务卡打开执行会话 + 实时进度 | accepted |
 | D-064 | 2026-12-12 | 文档梳理：删除过期实现记录与开发期一次性产物 | accepted |
+| D-065 | 2026-12-14 | workspace-write 下 shell 改为逐次审批 | accepted |
+| D-066 | 2026-12-14 | 直接拒绝 git 的持久化入口（config / -c / exec-path / hook 安装） | accepted |
+| D-067 | 2026-12-14 | Web 审批加超时：超时按拒绝，迟到批准 no-op | accepted |
+| D-068 | 2026-12-14 | 拒绝 git 的跨仓库重定向（-C / --git-dir / --work-tree 指向项目外） | accepted |
+| D-069 | 2026-12-14 | 校验 git clone / init / worktree 的写目标路径 | accepted |
+| D-070 | 2026-12-14 | 校验 git submodule add 的子模块路径 | accepted |
+| D-071 | 2026-12-14 | 校验 .gitmodules 里的 path（含递归嵌套） | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1274,3 +1281,136 @@
 - 影响：仅文档与引用；无代码或测试行为变化。
 - 取代：无。
 - 链接：[MAINTENANCE.md](MAINTENANCE.md) · [REQUIREMENTS.md](REQUIREMENTS.md)
+
+## D-065 workspace-write 下 shell 改为逐次审批
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：本地沙箱复核发现，`workspace-write` 下 `shell` 直接 `ALLOW`，而白名单里的 `python` / `pip` / `git` 能以宿主机用户权限读写任意路径、访问网络；文件工具的读边界、越界写审批和 `.git` / `.agent` / `keeper` 写保护都对 shell 不生效。D-032 的 `ASK` 只覆盖文件工具，模式边界在 shell 上是空转的。
+- 选项：
+  1. 维持 `ALLOW`，只在文档里说明 shell 不受文件边界约束。
+  2. `workspace-write` 下每次 shell 执行都问一次（采用）。
+  3. 把 `python` / `pip` 从白名单移除，只保留只读类命令。
+- 结论：
+  1. `workspace-write` 下 `review()` 对非高危 shell 返回 `ASK`，批准只对本次调用生效；拒绝或审批超时按 fail-closed 拒绝执行。
+  2. `read-only` 仍在 shell 分支之前直接 `DENY`；`full-access` 仍返回 `ALLOW`，保持预设语义。
+  3. `dangerous_command` 的拦截（裸删除、`git reset --hard` 等）在 `ASK` 之前，高危命令不问人、直接拒绝。
+- 理由：白名单只保证命令可执行，不保证它不越界；`shell` 是宿主机权限的直通口，免审批会让「项目内写」变成事实上的完全访问。逐次审批与 dsh `workspace-write + approval: ask` 的语义一致。
+- 影响：`keeper/approval.py`、`keeper/permissions.py` 与 `ShellTool` 的模式文案、`docs/PERMISSION_MODES.md`、`tests/test_approval.py`、`tests/test_loop.py`。CLI 非交互入口如果没有审批器，shell 调用现在会被 fail-closed 拒绝。
+- 已知限制：审批只挡一次执行，shell 仍可联网、读取项目外文件；OS 级文件/网络隔离按 `REQUIREMENTS.md` 5.2 不在范围。聊天审批器 `WebApprover` 没有超时（另行处理）。
+- 取代：无。
+- 链接：[PERMISSION_MODES.md](PERMISSION_MODES.md) · [approval.py](../keeper/approval.py) · [shell.py](../keeper/tools/shell.py) · [test_approval.py](../tests/test_approval.py)
+
+## D-066 直接拒绝 git 的持久化入口
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：D-065 让 shell 逐次审批，但 `git` 仍是白名单里的"日常命令"，而 `git config` 能写 `.git/config` / `~/.gitconfig` / `--system`，把 `core.hooksPath`、`core.fsmonitor`、`core.pager`、`alias.*`、`filter.*` 改成任意程序，后续宿主机上的 git 操作就会执行它；`git -c` / `--config-env` 甚至能在本次调用里直接触发。同类入口还有 `--exec-path`（换掉 `git-<command>` 程序）、`git clone -c/--config`、`--template`（安装 hooks）、`git lfs install`、`git maintenance start/register`（常驻调度）和 `git credential*`（把凭据写到磁盘）。
+- 选项：
+  1. 交给逐次审批，不额外拦截。
+  2. 对上述 git 子命令/选项在 `dangerous_command` 里直接拒绝（采用）。
+  3. 把 `git` 整个从 shell 白名单移除。
+- 结论：
+  1. `dangerous_command` 增加 git 专项检查：`git config`、`git credential*`、`git maintenance start/register`、`git lfs install` 直接拒绝；全局选项 `-c` / `--config-env` / `--exec-path`、`--template`、`git clone -c/--config` 直接拒绝。
+  2. 解析时区分全局选项和子命令，避免把 `git commit -c HEAD` 这类子命令自己的 `-c` 误伤；`--` 之后的参数按路径处理。
+  3. 原有的 `git reset --hard` / `push --force` / `clean -f` 拦截保持不变。
+- 理由：这些入口的共同点是"一次执行、长期生效"——配置或 hooks 落在磁盘上，后续 git 操作会反复执行它，逐次审批只能挡当前这一条命令，挡不住之后每一次。直接拒绝比让用户每次判断 `core.fsmonitor` 值是否安全更可靠。
+- 影响：`keeper/approval.py`（`_dangerous_git` / `_git_subcommand`）、`docs/PERMISSION_MODES.md`、`tests/test_approval.py`。普通 `git status/log/commit/clone` 不受影响。
+- 已知限制：`git -C` / `--git-dir` / `--work-tree` 可以把操作指向项目外的仓库，本轮没有拒绝（它们不是持久化入口）；`git submodule foreach`、`git rebase --exec` 这类"执行命令但不落盘"的手法仍只能靠逐次审批。`python -c` / `pip install` 能写 `.pth`、`sitecustomize` 等持久化文件，命令级拦截无法穷举，真正的边界仍需 OS 级隔离（不在范围）。
+- 取代：无。
+- 链接：[PERMISSION_MODES.md](PERMISSION_MODES.md) · [approval.py](../keeper/approval.py) · [test_approval.py](../tests/test_approval.py)
+
+## D-067 Web 审批加超时：超时按拒绝，迟到批准 no-op
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：`WebApprover.confirm` 直接 `await` 一个 asyncio Future，没有超时；浏览器关掉、审批卡丢失或前端没收到事件时，当前回合会永久停在 `pending_approval`。`StdioApprover`（60s）和队列的 `ThreadApprover`（`approval_timeout`）都已有超时，只有聊天这条路径漏了。
+- 选项：
+  1. 维持裸等，靠用户手动停止。
+  2. 用 `asyncio.wait_for` 加超时，超时按拒绝（采用）。
+  3. 超时后自动批准（不做，违背 fail-closed）。
+- 结论：
+  1. `WebApprover.confirm` 读取 `runtime.config.approval_timeout`（默认 60s），用 `asyncio.wait_for` 等待；超时返回 `ApprovalDecision(False, reason="approval timed out after ...s")`。`0` 表示不设超时，与 `StdioApprover` 的 `timeout > 0` 判断一致。
+  2. `wait_for` 超时会取消 future，之后到达的 `/approve` 在 `resolve()` 里看到已结束的 future，返回 False（路由回 `ignored`），不会把已拒绝的调用重新放行。
+  3. `ApprovalDecision` 增加 `reason` 字段；`StdioApprover`、`WebApprover`、`ThreadApprover` 的超时都填写它，`_confirm` 把它写进工具结果，模型能看到"approval timed out"而不是笼统的"denied by user"。
+- 理由：审批必须有界，否则 UI 断线会把主循环变成死锁；超时只能走向拒绝。取消 future 而不是 shield，是保证迟到点击不会反转已发生的拒绝。
+- 影响：`keeper/approval.py`、`keeper/loop.py`、`keeper/web/runtime.py`、`keeper/web/queue_runner.py`、`docs/PERMISSION_MODES.md`、`tests/test_web_approver.py`（新）、`tests/test_approval.py`。D-065 里"WebApprover 没有超时"这条已知限制由本决策解决。
+- 已知限制：超时后前端只收到普通的 `approval.resolved(denied)`，聊天卡片目前不区分"用户拒绝"和"超时"（`auto_denied` 字段只有 worker transport 路径用）；需要区分时再扩展 bridge。
+- 取代：D-065 的 Web 审批无超时限制（其余不变）。
+- 链接：[PERMISSION_MODES.md](PERMISSION_MODES.md) · [runtime.py](../keeper/web/runtime.py) · [test_web_approver.py](../tests/test_web_approver.py)
+
+## D-068 拒绝 git 的跨仓库重定向
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：D-066 堵住了持久化入口，但 `git -C <dir>` / `--git-dir` / `--work-tree` 仍能把 git 的仓库视图指向项目外的另一个仓库，让 `git checkout -- .`、`git stash` 一类命令作用到别的仓库，绕过「项目根」这条边界。D-066 的已知限制已记录这一点。
+- 选项：
+  1. 全部禁止 `-C` / `--git-dir` / `--work-tree`，包括项目内的相对路径。
+  2. 按路径判定：目标解析后落在项目根内就放行，落在根外就拒绝（采用）。
+  3. 交给逐次审批，不额外拦截。
+- 结论：
+  1. `review()` 的 shell 分支在 `dangerous_command` 之后调用 `git_cross_repo_reason(argv, root)`：解析 `-C` / `-Cpath` / `--git-dir[=]` / `--work-tree[=]` 的目标，相对路径按项目根拼接，先 `resolve()` 再判断是否仍在根内；根外直接 `DENY`。
+  2. Windows 的 drive-relative 路径（`C:foo`）不属于项目根，直接拒绝；软链接先还原，指到根外同样拒绝。
+  3. 顺带修正 `dangerous_command` 的大小写处理：git 子命令和选项区分大小写，之前把整段参数小写会让 `-C`（换目录）被误判成 `-c`（改配置）。现在 `rest` 保留原样，`git -C sub status` 能落到跨仓库检查而不是被当成配置覆盖。
+- 理由：`-C` 指向项目内的小目录是正常开发用法，一刀切会误伤；但目标一旦在项目外，git 就不再受项目根约束，和 `workspace-write` 的边界冲突。路径判定能同时满足两者。
+- 影响：`keeper/approval.py`（`git_cross_repo_reason` / `_git_redirect_targets`，`_dangerous_git` 的入参不再小写）、`keeper/tools/shell.py` 提示、`docs/PERMISSION_MODES.md`、`tests/test_approval.py`。`read-only` 仍先拒绝 shell，`full-access` 下跨仓库重定向同样拒绝（安全底线不随模式移动）。
+- 已知限制：`git clone <url> <项目外路径>`、`git init <项目外路径>`、`git worktree add <项目外路径>` 仍会把文件写到项目外；这些是"创建/签出"而不是"重定向到已有仓库"，目前只靠逐次审批，命令本身可见。需要时再按位置参数做目标路径校验。
+- 取代：D-066 的"`git -C` / `--git-dir` / `--work-tree` 未拒绝"这条已知限制（其余不变）。
+- 链接：[PERMISSION_MODES.md](PERMISSION_MODES.md) · [approval.py](../keeper/approval.py) · [test_approval.py](../tests/test_approval.py)
+
+## D-069 校验 git clone / init / worktree 的写目标路径
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：D-068 堵住了 `-C` / `--git-dir` / `--work-tree` 的重定向，但 `git clone <url> <项目外路径>`、`git init <项目外路径>`、`git worktree add/move <项目外路径>` 仍会把文件写到项目外；`--separate-git-dir` 还能把 git 目录本身放到项目外。D-068 的已知限制记录了这一点。
+- 选项：
+  1. 全部交给逐次审批，不按路径判断。
+  2. 对这三个子命令的位置参数和 `--separate-git-dir` 做项目根校验（采用）。
+  3. 把 clone/init/worktree 整个从 shell 白名单移除。
+- 结论：
+  1. `review()` 在跨仓库重定向检查之后调用 `git_write_target_reason(argv, root)`：`clone` 跳过第一个位置参数（源仓库可以是 URL 或项目外本地路径，只读），校验其余位置参数；`init` 校验全部位置参数；`worktree` 先定位 `add/move/remove/repair/lock/unlock` 动作，再校验动作之后的参数；`--separate-git-dir` 的两种取值写法都校验。
+  2. 相对路径按项目根解析，先 `resolve()` 再判断；Windows drive-relative 路径直接拒绝，软链接指到根外同样拒绝。
+  3. 解析位置参数时跳过已知带独立取值的选项（`-b/--branch`、`--depth`、`--reference`、`--reason` 等），避免把分支名/提交号当路径；未知选项的值会落进位置参数并按路径校验——宁可误拒，也不漏掉真正的写目标。可选值选项（`--shared`、`--recurse-submodules`）必须用 `=` 附值，不吞后一个位置参数。
+- 理由：clone/init/worktree 的写目标就是文件边界的一部分；只拦重定向不拦目标，`git clone url ../outside` 仍然能写到项目外。按位置参数校验能覆盖绝大多数写法，且不改变正常开发用法（项目内 clone/init/worktree 照常）。
+- 影响：`keeper/approval.py`（`git_write_target_reason` / `_git_positionals` / `_outside_workspace_reason`）、`keeper/tools/shell.py` 提示、`docs/PERMISSION_MODES.md`、`tests/test_approval.py`。`read-only` 仍先拒绝 shell；`full-access` 下越界目标同样拒绝。
+- 已知限制：`git submodule add <url> <path>`、`git archive --output=<项目外>`、`git bundle create <项目外>`、`git format-patch -o <项目外>` 这类其它写文件的子命令尚未逐个校验，仍只靠逐次审批；未知选项若带一个绝对路径值，可能被当成写目标而误拒（fail-closed）。
+- 取代：D-068 的"clone/init/worktree 目标未校验"这条已知限制（其余不变）。
+- 链接：[PERMISSION_MODES.md](PERMISSION_MODES.md) · [approval.py](../keeper/approval.py) · [test_approval.py](../tests/test_approval.py)
+
+## D-070 校验 git submodule add 的子模块路径
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：D-069 覆盖了 clone/init/worktree，但 `git submodule add <repository> [<path>]` 同样会在 `<path>` 下创建子模块工作树、写 `.gitmodules` 和 `.git/config`；`<path>` 可以是项目外的绝对路径或 `../` 相对路径。D-069 的已知限制记录了这一点。
+- 选项：
+  1. 交给逐次审批，不按路径判断。
+  2. 把 `submodule` 纳入写目标校验：源仓库不校验，`add` 的路径必须落在项目根内（采用）。
+  3. 禁止所有 `git submodule add`。
+- 结论：
+  1. `_GIT_WRITE_TARGET_SUBCOMMANDS` 增加 `submodule`；`git_write_target_reason` 在位置参数里定位 `add` 动作，跳过紧随其后的源仓库参数（URL 或项目外本地路径，只读），校验之后的路径参数。
+  2. `submodule` 的独立取值选项（`-b/--branch`、`--name`、`--reference`、`--depth`、`-j/--jobs`）在解析时连同值跳过，避免把分支名/名称当路径。
+  3. 路径校验与 D-068/D-069 共用 `_outside_workspace_reason`：相对路径按项目根解析，先 `resolve()`，越界直接 `DENY`，任何模式下不放行。
+- 理由：`submodule add` 的 `<path>` 和 clone 的目标目录是同一类写目标；源仓库只是读取，没必要也不应该限制。按动作 token 定位还能容忍未知选项的值插在前面，不会漏掉路径。
+- 影响：`keeper/approval.py`（`_GIT_WRITE_TARGET_SUBCOMMANDS`、`_GIT_VALUE_OPTIONS["submodule"]`、`git_write_target_reason`）、`keeper/tools/shell.py` 提示、`docs/PERMISSION_MODES.md`、`tests/test_approval.py`。项目内 `git submodule add url vendor/lib` 仍是逐次审批。
+- 已知限制：`git submodule update/sync/foreach` 的路径参数和 `.gitmodules` 里的 `path` 值尚未按项目根校验；如果仓库内已有 `path = ../outside` 的 `.gitmodules`，`submodule update --init` 仍可能把内容签到项目外（`.gitmodules` 本身在项目内、写入可见）。需要时再对 `.gitmodules` 的 path 做校验。
+- 取代：D-069 的"`git submodule add` 未校验"这条已知限制（其余不变）。
+- 链接：[PERMISSION_MODES.md](PERMISSION_MODES.md) · [approval.py](../keeper/approval.py) · [test_approval.py](../tests/test_approval.py)
+
+## D-071 校验 .gitmodules 里的 path（含递归嵌套）
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：D-070 校验了 `submodule add` 的显式路径，但 `git submodule update` / `foreach` / `sync` 等命令读取的是仓库里已有的 `.gitmodules`；文件里的 `path` 如果指向项目外（尤其是通过项目内的软链接目录指向外面），git 仍可能按它操作。D-070 的已知限制记录了这一点。
+- 选项：
+  1. 只校验显式命令行路径，信任 `.gitmodules`。
+  2. 在执行 `git submodule ...` 和带 `--recurse-submodules` 的命令前，解析 `.gitmodules` 并校验所有 `path`（采用）。
+  3. 禁止所有涉及子模块的命令。
+- 结论：
+  1. `review()` 在写目标检查之后调用 `git_submodule_config_reason`：`submodule` 子命令全部检查；其它命令只在带 `--recurse-submodules`（含合法缩写）时检查；`clone` 跳过——它的 `.gitmodules` 来自远端，本地文件与本次写目标无关。
+  2. `.gitmodules` 解析只取 `[submodule ...]` 段里的 `path`，处理引号、行尾 `#`/`;` 注释和反斜杠续行；每个 path 相对它所在的 `.gitmodules` 目录解析，边界是项目根，先 `resolve()`（软链接指到根外同样拒绝）。
+  3. 递归时按 `.gitmodules` 声明的子模块目录逐层下探嵌套 `.gitmodules`，不遍历整个项目树；层数超过 16、文件数超过 500、或文件读不到时 fail-closed。
+- 理由：`.gitmodules` 是仓库内容，agent 可以写（项目内文件），git 会按它签出/切换；只校验命令行参数会留下"改文件再让 git 读"的绕过。按声明的目录下探既能覆盖嵌套，又避免在大仓库上做全树扫描。
+- 影响：`keeper/approval.py`（`gitmodules_reason` / `_gitmodules_paths` / `git_submodule_config_reason`）、`keeper/tools/shell.py` 提示、`docs/PERMISSION_MODES.md`、`tests/test_approval.py`。项目内 `.gitmodules` 正常时行为不变。
+- 已知限制：`git clone --recurse-submodules` 拉下来的远端 `.gitmodules` 在执行前不可见，无法预校验（依赖 git 自身的 index 路径限制和逐次审批）；未初始化的子模块目录里没有 `.gitmodules`，递归检查看不到；`path` 值里若含转义引号等特殊 git config 语法，解析可能与 git 有差异，方向上偏 fail-closed。
+- 取代：D-070 的"`.gitmodules` path 未校验"这条已知限制（其余不变）。
+- 链接：[PERMISSION_MODES.md](PERMISSION_MODES.md) · [approval.py](../keeper/approval.py) · [test_approval.py](../tests/test_approval.py)

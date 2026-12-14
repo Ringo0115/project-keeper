@@ -132,6 +132,24 @@ def test_write_tool_granted_outside_is_one_shot(tmp_path: Path) -> None:
     assert not tool.execute({"path": str(outside), "content": "again"}).ok
 
 
+def test_edit_tool_granted_outside_is_one_shot(tmp_path: Path) -> None:
+    # D-032 的越界写审批也覆盖 edit：批准后这一次 edit 必须真的能写。
+    outside = tmp_path.parent / f"{tmp_path.name}-edit-grant.txt"
+    outside.write_text("old\n", encoding="utf-8")
+    tool = EditTool(tmp_path)
+    with granted_outside_write():
+        result = tool.execute(
+            {"path": str(outside), "old_string": "old", "new_string": "new"}
+        )
+    assert result.ok, result.content
+    assert outside.read_text(encoding="utf-8") == "new\n"
+    # 授权退出后同一条越界路径重新被拒绝。
+    assert not tool.execute(
+        {"path": str(outside), "old_string": "new", "new_string": "again"}
+    ).ok
+    outside.unlink()
+
+
 def test_write_tool_full_access_allows_outside(tmp_path: Path) -> None:
     outside = tmp_path.parent / f"{tmp_path.name}-outside.txt"
     tool = WriteFileTool(tmp_path, allow_outside=True)

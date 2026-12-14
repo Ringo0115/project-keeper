@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import math
 import shlex
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
+from keeper.sandbox import SandboxUnavailable, env_allow_from_env, run_sandboxed
 from keeper.tools.base import Tool, ToolResult, error
 
 ALLOWED_COMMANDS = (
@@ -44,7 +44,18 @@ class ShellTool(Tool):
     snippet: ClassVar[str] = "在项目根目录执行一条受限命令（argv 数组）"
     guidelines: ClassVar[tuple[str, ...]] = (
         "shell 不支持管道、重定向和 shell 语法；复杂操作拆成多条简单命令。",
-        "命令必须在白名单内，执行前需要用户确认。",
+        "命令必须在白名单内；项目内写模式下每次执行都会请求用户确认。",
+        "git config / git -c / --exec-path / --template / git lfs install 等"
+        "会持久化配置或替换执行程序的命令会被直接拒绝。",
+        "git -C / --git-dir / --work-tree 只能指向项目根内部；指向项目外"
+        "另一个仓库会被直接拒绝。",
+        "git clone / init / worktree / submodule add 的目标路径必须落在"
+        "项目根内；指向项目外会被直接拒绝（clone / submodule 的源仓库"
+        "不受限）。",
+        "git submodule 与 --recurse-submodules 命令会校验 .gitmodules 里"
+        "的 path；path 指向项目外会被直接拒绝。",
+        "命令在独立进程组中运行，超时会终止整棵进程树；子进程只继承最小"
+        "环境变量，API Key 等凭据不会传入。",
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -94,37 +105,35 @@ class ShellTool(Tool):
             spawn_argv[0] = sys.executable
 
         try:
-            completed = subprocess.run(
+            result = run_sandboxed(
                 spawn_argv,
                 cwd=self.root,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
                 timeout=timeout,
-                shell=False,
+                env_allow=env_allow_from_env(),
             )
-        except subprocess.TimeoutExpired as exc:
-            partial = _combine_streams(exc.stdout, exc.stderr)
+        except FileNotFoundError:
+            return error(f"command not found: {argv[0]}")
+        except SandboxUnavailable as exc:
+            return error(f"SANDBOX_UNAVAILABLE: {exc}")
+        except (OSError, ValueError) as exc:
+            return error(f"cannot run {shlex.join(argv)}: {exc}")
+
+        if result.timed_out:
+            partial = _combine_streams(result.stdout, result.stderr)
             message = f"command timed out after {timeout:g}s: {shlex.join(argv)}"
             if partial:
                 message += f"\n[partial output]\n{_truncate(partial)}"
             return error(message)
-        except FileNotFoundError:
-            return error(f"command not found: {argv[0]}")
-        except (OSError, ValueError) as exc:
-            return error(f"cannot run {shlex.join(argv)}: {exc}")
 
-        stdout = completed.stdout or ""
-        stderr = completed.stderr or ""
-        header = f"$ {shlex.join(argv)} (exit {completed.returncode})"
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        header = f"$ {shlex.join(argv)} (exit {result.returncode})"
         body = _combine_streams(stdout, stderr) or "(no output)"
 
-        if completed.returncode == 0:
+        if result.returncode == 0:
             return ToolResult(ok=True, content=f"{header}\n{body}")
         return error(
-            f"command exited with code {completed.returncode}: {shlex.join(argv)}\n{body}"
+            f"command exited with code {result.returncode}: {shlex.join(argv)}\n{body}"
         )
 
 
