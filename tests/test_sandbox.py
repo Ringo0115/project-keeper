@@ -140,9 +140,10 @@ def test_normal_exit_kills_descendant_process(tmp_path: Path) -> None:
     time.sleep(0.8)
     second = marker.read_text(encoding="utf-8") if marker.exists() else None
     assert first == second, "descendant process survived a normal exit"
-    # 兜底：作业对象分配失败时，测试结束也把可能的逃逸进程清掉。
+    # 兜底：Windows 上作业对象分配失败时，测试结束也把可能的逃逸进程清掉。
+    # POSIX 由 killpg 清理，没有 taskkill 命令。
     lines = (result.stdout or "").strip().splitlines()
-    if lines and lines[-1].isdigit():
+    if sys.platform == "win32" and lines and lines[-1].isdigit():
         subprocess.run(
             ["taskkill", "/F", "/T", "/PID", lines[-1]],
             capture_output=True,
