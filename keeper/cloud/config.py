@@ -21,6 +21,8 @@ DEFAULT_RESULT_BRANCH_PREFIX = "keeper/"
 DEFAULT_MULTI_USER = False
 DEFAULT_DOCKER_BIN = "docker"
 DEFAULT_TASK_IMAGE = "keeper-cloud-worker:latest"
+DEFAULT_DOCKER_NETWORK = "bridge"
+DEFAULT_KEEP_FAILED_WORKSPACES = False
 DEFAULT_REAP_INTERVAL_SECONDS = 30
 
 
@@ -44,6 +46,10 @@ class CloudConfig:
     multi_user: bool = DEFAULT_MULTI_USER
     docker_bin: str = DEFAULT_DOCKER_BIN
     task_image: str = DEFAULT_TASK_IMAGE
+    # docker run --network 的值；生产可用 none 或只连受控代理网络。
+    docker_network: str = DEFAULT_DOCKER_NETWORK
+    # 失败时保留宿主工作区目录（容器仍会删除）；默认只留快照。
+    keep_failed_workspaces: bool = DEFAULT_KEEP_FAILED_WORKSPACES
     reap_interval_seconds: int = DEFAULT_REAP_INTERVAL_SECONDS
 
 
@@ -89,6 +95,14 @@ def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
         multi_user=_bool_env(source, "KEEPER_CLOUD_MULTI_USER", DEFAULT_MULTI_USER),
         docker_bin=source.get("KEEPER_CLOUD_DOCKER_BIN", DEFAULT_DOCKER_BIN),
         task_image=source.get("KEEPER_CLOUD_TASK_IMAGE", DEFAULT_TASK_IMAGE),
+        docker_network=source.get(
+            "KEEPER_CLOUD_DOCKER_NETWORK", DEFAULT_DOCKER_NETWORK
+        ),
+        keep_failed_workspaces=_bool_env(
+            source,
+            "KEEPER_CLOUD_KEEP_FAILED_WORKSPACES",
+            DEFAULT_KEEP_FAILED_WORKSPACES,
+        ),
         reap_interval_seconds=_int_env(
             source, "KEEPER_CLOUD_REAP_INTERVAL", DEFAULT_REAP_INTERVAL_SECONDS
         ),

@@ -60,6 +60,7 @@ Compose 会启动：
 | `KEEPER_CLOUD_REAP_INTERVAL` | `30` | Beat 巡检间隔 |
 | `KEEPER_CLOUD_WORKSPACE_ROOT` | `/tmp/keeper-cloud` | 任务工作区根目录（生产用同路径 bind mount） |
 | `KEEPER_CLOUD_TASK_IMAGE` | `keeper-cloud-worker:latest` | 每个任务使用的镜像 |
+| `KEEPER_CLOUD_DOCKER_NETWORK` | `bridge` | `docker run --network` 的值。生产建议用 `--internal` 网络 + 出口代理，或 `none` 完全断网 |
 | `KEEPER_CLOUD_DOCKER_BIN` | `docker` | Worker 内 Docker CLI 路径 |
 | `KEEPER_CLOUD_MULTI_USER` | `false` | 开启后分支为 `<user>/keeper/<slug>-<id6>` |
 | `KEEPER_CLOUD_WORKER_CONCURRENCY` | `2` | Celery Worker 并发数 |
@@ -80,6 +81,24 @@ export KEEPER_CONTEXT_WINDOW=65536
 ```
 
 也可写进 `deploy/cloud/.env` 后 `docker compose up -d`。已验证的 OpenAI 兼容 / Anthropic 兼容端点均可按 `KEEPER_PROVIDER` 切换。
+
+### 3.2 容器网络与出口
+
+`DockerRunner` 把 `KEEPER_CLOUD_DOCKER_NETWORK` 原样传给 `docker run --network`：
+
+- `bridge`（默认）：保持原行为，容器可直连外网，只适合内网或联调。
+- `none`：完全断网；clone 和模型调用都会失败，只适合仓库与产物由外部预置的任务。
+- 生产推荐：创建 `--internal` 网络，让出口代理同时接入该网络和外部网络，任务容器只加入 internal 网络：
+
+```bash
+docker network create --internal keeper-egress
+# proxy 容器同时 join keeper-egress 与外部网络，并按域名白名单转发
+export KEEPER_CLOUD_DOCKER_NETWORK=keeper-egress
+export HTTP_PROXY=http://proxy:3128
+export HTTPS_PROXY=http://proxy:3128
+```
+
+任务容器没有默认路由，唯一出口是代理；白名单和鉴权头注入放在代理侧。容器内进程即使拿到本地文件，也只能发往被允许的域名。
 
 ## 4. 本地 keeper 配置
 

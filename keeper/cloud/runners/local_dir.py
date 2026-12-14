@@ -186,8 +186,8 @@ class LocalDirRunner(SandboxRunner):
 
     # ------------------------------------------------------------------ cleanup
 
-    def cleanup(self, workspace: Workspace | None) -> None:
-        if workspace is None or not workspace.root.exists():
+    def cleanup(self, workspace: Workspace | None, *, keep: bool = False) -> None:
+        if workspace is None or keep or not workspace.root.exists():
             return
         try:
             shutil.rmtree(workspace.root, onerror=_force_remove)

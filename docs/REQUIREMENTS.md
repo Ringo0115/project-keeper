@@ -89,7 +89,7 @@ keeper 是本地项目的「长期在岗」上下文层与 AI 管家。它以项
 - 云端事件触发器（webhook）与来源接入（飞书 / GitHub / 日历）；M6 不做来源，`keeper watch` 也不在 M6。M5.1b 的整理 pass 仍只在 keeper 自身命令边界触发。
 - 多 transport 抽象（SDK / ACP / PTY / app-server）；M6 只做一种子进程适配 + 各 CLI 的参数配置。
 - Skills 系统。
-- OS 沙箱。
+- ~~OS 沙箱~~（D-072 起 Windows 本地 shell 用受限令牌做写边界；Linux / macOS 的 OS 级后端仍待办）。
 - RAG / 向量库。
 - 分支摘要、插件钩子、TUI 流式。
 - 多 provider 适配层。保留 OpenAI 兼容接口；内置 worker 默认 DeepSeek，外部 worker 由各自 CLI 配置。

@@ -695,14 +695,18 @@ def create_app() -> FastAPI:
     # gate instead of the project list.
     @app.get("/api/v2/platform/status")
     async def platform_status():
+        windows = os.name == "nt"
         return {
             "status": "ready",
             "platform": "windows",
-            "isolation_method": "none",
+            # 本地写边界：Windows 用受限令牌；读和进程可见性仍不受限。
+            "isolation_method": (
+                "windows-restricted-token" if windows else "none"
+            ),
             "setup_complete": True,
             "setup_issues": [],
             "supports_network_restriction": False,
-            "supports_folder_access": False,
+            "supports_folder_access": windows,
             "sandbox_username": None,
         }
 

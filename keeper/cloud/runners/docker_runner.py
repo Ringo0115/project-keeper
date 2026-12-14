@@ -27,6 +27,7 @@ from keeper.cloud.runners.base import (
 CONTAINER_PREFIX = "keeper-cloud-task-"
 CONTAINER_ROOT = "/workspace"
 CONTAINER_REPO = "/workspace/repo"
+SNAPSHOT_LIMIT = 1_000_000
 
 # The Agent runs inside the task container. These are the keeper/model
 # settings it needs; deliberately excludes the control-plane token, database
@@ -81,11 +82,15 @@ class DockerRunner(SandboxRunner):
         image: str = "keeper-cloud-worker:latest",
         docker_bin: str = "docker",
         clone_timeout_seconds: float = 600,
+        network: str = "bridge",
     ):
         self.workspace_root = Path(workspace_root)
         self.image = image
         self.docker_bin = docker_bin
         self.clone_timeout_seconds = clone_timeout_seconds
+        # 容器网络策略：Docker 层面能给的断网/隔离入口。``none`` 完全断网，
+        # 也可以指向只连受控出口代理的 Docker network。
+        self.network = network
 
     # ------------------------------------------------------------------ prepare
 
@@ -168,6 +173,8 @@ class DockerRunner(SandboxRunner):
                 "run",
                 "-d",
                 "--init",
+                "--network",
+                self.network,
                 "--name",
                 workspace.container,
                 "--label",
@@ -277,17 +284,42 @@ class DockerRunner(SandboxRunner):
 
     # ------------------------------------------------------------------ cleanup
 
-    def cleanup(self, workspace: Workspace | None) -> None:
+    def cleanup(self, workspace: Workspace | None, *, keep: bool = False) -> None:
         if workspace is None:
             return
         if workspace.container:
             self._docker(["rm", "-f", workspace.container])
-        if not workspace.root.exists():
+        if keep or not workspace.root.exists():
             return
         try:
             shutil.rmtree(workspace.root, onerror=_force_remove)
         except OSError:
             pass
+
+    def snapshot(self, workspace: Workspace, *, label: str) -> list[Path]:
+        """失败现场：diff + 未跟踪文件清单，存到工作区外的 snapshots 目录。"""
+        safe = "".join(
+            char if char.isalnum() or char in "._-" else "_" for char in label
+        )
+        directory = self.workspace_root / "_snapshots"
+        directory.mkdir(parents=True, exist_ok=True)
+        saved: list[Path] = []
+        commands = (
+            (".patch", ["git", "-C", CONTAINER_REPO, "diff", "--binary", "--no-color"]),
+            (".status", ["git", "-C", CONTAINER_REPO, "status", "--porcelain"]),
+        )
+        for suffix, command in commands:
+            try:
+                result = self.run_command(workspace, command, timeout_seconds=120)
+            except RunnerError:
+                continue
+            text = result.stdout or ""
+            if len(text) > SNAPSHOT_LIMIT:
+                text = text[:SNAPSHOT_LIMIT] + "\n[snapshot truncated]\n"
+            path = directory / f"{safe}{suffix}"
+            path.write_text(text, encoding="utf-8")
+            saved.append(path)
+        return saved
 
     # ------------------------------------------------------------------ helpers
 
