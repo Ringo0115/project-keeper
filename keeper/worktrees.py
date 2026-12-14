@@ -403,6 +403,7 @@ def create_worktree(
         "branch": branch,
         "keeper": True,
         "base": base,
+        "repo": info.toplevel,
     }
     if base_branch:
         meta["base_branch"] = base_branch
@@ -518,3 +519,69 @@ def remove_worktree(meta: dict) -> str:
     if isinstance(branch, str) and branch.startswith(BRANCH_PREFIX):
         run_git(anchor, "branch", "-d", branch)
     return "removed"
+
+
+def _worktree_anchor(meta: dict) -> str | None:
+    """能执行 ``git worktree`` 的主仓库目录。"""
+    repo = meta.get("repo")
+    if isinstance(repo, str) and repo and os.path.isdir(repo):
+        return repo
+    path = meta.get("path")
+    if not isinstance(path, str) or not os.path.isdir(path):
+        return None
+    common = (
+        _out(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        or ""
+    ).strip()
+    if not common:
+        return None
+    anchor = (
+        os.path.dirname(common)
+        if os.path.basename(common) == ".git" else common
+    )
+    return anchor if os.path.isdir(anchor) else None
+
+
+def _drop_branch(anchor: str | None, branch: object) -> None:
+    if (
+        anchor
+        and isinstance(branch, str)
+        and branch.startswith(BRANCH_PREFIX)
+    ):
+        run_git(anchor, "branch", "-D", branch)
+
+
+def discard_worktree(meta: dict) -> str:
+    """状态还原：强制丢弃 keeper 建的 worktree（删目录 + 它自己的分支）。
+
+    与 :func:`remove_worktree` 不同，这里**故意不要** clean/merged 检查：
+    调用方是在“放弃这次运行”的明确动作里。主工作区不受影响。只接受
+    ``keeper: true`` 的记录，避免误删用户自己的 checkout。
+    """
+    if not isinstance(meta, dict) or meta.get("keeper") is not True:
+        return "not_keeper"
+    path = meta.get("path")
+    if not isinstance(path, str) or not path.strip():
+        return "missing"
+    path = os.path.abspath(path)
+    anchor = _worktree_anchor(meta)
+    if not os.path.isdir(path):
+        if anchor:
+            run_git(anchor, "worktree", "prune")
+        _drop_branch(anchor, meta.get("branch"))
+        return "missing"
+    removed = False
+    if anchor:
+        result = run_git(
+            anchor, "worktree", "remove", "--force", path, timeout=ADD_TIMEOUT
+        )
+        removed = result is not None and result.returncode == 0
+    if not removed:
+        shutil.rmtree(path, ignore_errors=True)
+        removed = not os.path.exists(path)
+        if anchor:
+            run_git(anchor, "worktree", "prune")
+    if not removed:
+        return "failed"
+    _drop_branch(anchor, meta.get("branch"))
+    return "discarded"

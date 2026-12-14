@@ -84,6 +84,7 @@
 | D-071 | 2026-12-14 | 校验 .gitmodules 里的 path（含递归嵌套） | accepted |
 | D-072 | 2026-12-14 | Windows 本地 shell 接入受限令牌写边界 | accepted |
 | D-073 | 2026-12-14 | Windows 作业对象补内存 / 进程数 / CPU 限额 | accepted |
+| D-074 | 2026-12-14 | worktree 状态还原：显式丢弃会话 worktree | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1450,3 +1451,19 @@
 - 已知限制：CPU 限额按单进程用户态时间计，不是整个作业；内存限额按提交量计；超限时进程被内核终止，退出码因场景不同（测试只看非零/耗时）。
 - 取代：无。
 - 链接：[sandbox.py](../keeper/sandbox.py) · [test_sandbox.py](../tests/test_sandbox.py)
+
+## D-074 worktree 状态还原：显式丢弃会话 worktree
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：agent 会话可以选择在独立 worktree 里工作（D-061），但失败后没有“回到运行前”的动作；`remove_worktree` 为了保护工作会拒绝删除 dirty / unmerged 的 worktree。状态还原需要的是一个显式的“放弃这次运行”入口。
+- 结论：
+  1. `worktrees.discard_worktree(meta)`：只接受 `keeper: true` 的记录，`git worktree remove --force` + `git branch -D`，路径不存在时 prune 并删分支；主工作区不受影响。
+  2. `POST /api/v2/agents/{project_id}/sessions/{session_id}/worktree/restore`：会话空闲、worktree 未被其它会话占用时丢弃，并把会话 meta 的 worktree 清空、重建 registry，会话回到项目目录；广播 `workbench.changed`。
+  3. `keeper worktree restore [--session <id>] [--root <dir>]`：默认最近一个会话；找不到 keeper worktree 时返回错误，不误删用户自己的 checkout。
+  4. `create_worktree` 的 meta 增加 `repo`，路径丢失后仍能找到主仓库做 prune / 删分支。
+- 理由：worktree 会话的失败状态本来就不在真实工作区；“还原” = 丢弃 worktree，不需要复制、diff 回滚或 FS 快照。与 `remove_worktree` 的保守规则分开：日常清理仍拒绝丢失工作，显式还原才 force。
+- 影响：`keeper/worktrees.py`、`keeper/session.py`（meta 保留 `repo`）、`keeper/web/app.py`、`keeper/cli.py`、`tests/test_worktrees.py`。
+- 已知限制：只适用于 git 项目且会话本身用了 keeper worktree（worktree 目前仍是会话创建时的可选工作目录，不是默认）；Web 前端按钮尚未接入，目前通过 API / CLI 调用；丢弃后会话历史仍在，但文件改动已不存在。
+- 取代：无。
+- 链接：[worktrees.py](../keeper/worktrees.py) · [app.py](../keeper/web/app.py) · [cli.py](../keeper/cli.py) · [test_worktrees.py](../tests/test_worktrees.py)

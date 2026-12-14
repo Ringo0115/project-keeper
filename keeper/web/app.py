@@ -1412,6 +1412,54 @@ def create_app() -> FastAPI:
                                exc_info=True)
         return {"status": "deleted", "session_id": deleted}
 
+    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/worktree/restore")
+    async def restore_session_worktree(project_id: str, session_id: str):
+        """状态还原：丢弃会话的 keeper worktree，会话回到项目目录。
+
+        这是显式的“放弃这次运行”：不检查 dirty/unmerged，直接删 worktree
+        和它自己的分支；主工作区从头到尾没被改过。
+        """
+        project = _project(project_id)
+        runtime = runtimes.get_session(project_id, session_id)
+        if _session_is_running(runtime):
+            raise HTTPException(status_code=409, detail="session_running")
+        project_root = Path(project.root)
+        worktree = await asyncio.to_thread(
+            _session_worktree, project_root, session_id)
+        if not isinstance(worktree, dict) or worktree.get("keeper") is not True:
+            raise HTTPException(
+                status_code=422, detail="no keeper worktree for this session")
+        path = worktree.get("path")
+        if isinstance(path, str) and _worktree_path_in_use(
+            project_root, path, except_session=session_id
+        ):
+            raise HTTPException(status_code=409, detail="worktree_in_use")
+        status = await asyncio.to_thread(
+            worktrees.discard_worktree, worktree)
+        if status != "discarded":
+            raise HTTPException(status_code=409, detail=f"worktree_{status}")
+
+        def clear_meta() -> None:
+            if runtime is not None:
+                runtime.session.set_worktree(None)
+                runtime._rebuild_registry()
+                return
+            session = Session.load(
+                project_root / SESSIONS_DIR / f"{session_id}.jsonl",
+                project_root,
+            )
+            try:
+                session.set_worktree(None)
+            finally:
+                session.close()
+
+        await asyncio.to_thread(clear_meta)
+        ws_manager.broadcast(project_id, {
+            "type": "workbench.changed",
+            "project_id": project_id,
+        })
+        return {"status": "restored", "session_id": session_id}
+
     @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/fork")
     async def fork_session(project_id: str, session_id: str, request: Request):
         """Copy history before an edited row (default) or through any message."""

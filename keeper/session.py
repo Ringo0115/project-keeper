@@ -193,7 +193,7 @@ def _clean_worktree(value: Any) -> dict[str, Any] | None:
         "branch": branch.strip() if isinstance(branch, str) and branch.strip() else None,
         "keeper": value.get("keeper") is True,
     }
-    for key in ("base", "base_branch"):
+    for key in ("base", "base_branch", "repo"):
         item = value.get(key)
         if isinstance(item, str) and item.strip():
             result[key] = item.strip()

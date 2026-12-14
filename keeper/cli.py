@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from keeper import __version__
+from keeper import worktrees
 from keeper.approval import StdioApprover, SyncApproverAdapter
 from keeper.permissions import (
     DEFAULT_PERMISSION_MODE,
@@ -56,7 +57,7 @@ from keeper.projects import (
 from keeper.prompts import manager_system_prompt
 from keeper.sub_agent_config import SubAgentConfigError, SubAgentConfigStore
 from keeper.workers import WorkerError, default_workers, roster_for
-from keeper.session import Session
+from keeper.session import SESSIONS_DIR, Session
 from keeper.task_runner import (
     TaskRunError,
     prepare_task_run,
@@ -1131,6 +1132,60 @@ def _agent_main(argv: list[str]) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _worktree_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="keeper worktree", description="会话级 git worktree")
+    sub = parser.add_subparsers(dest="action", required=True)
+    restore = sub.add_parser(
+        "restore", help="丢弃会话的 worktree，会话回到项目目录")
+    restore.add_argument("--session", help="会话 id；默认最近一个会话")
+    restore.add_argument("--root", type=Path, default=None, help="项目根目录")
+    args = parser.parse_args(argv)
+
+    root = _resolve_root(args.root)
+    sessions = Path(root) / SESSIONS_DIR
+    session_id = args.session
+    if not session_id:
+        try:
+            files = sorted(
+                sessions.glob("*.jsonl"),
+                key=lambda item: item.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            files = []
+        if not files:
+            print("error: no session found", file=sys.stderr)
+            return 2
+        session_id = files[0].stem
+    path = sessions / f"{session_id}.jsonl"
+    if not path.is_file():
+        print(f"error: session not found: {session_id}", file=sys.stderr)
+        return 2
+
+    session = Session.load(path, root)
+    try:
+        worktree = session.worktree
+        if not isinstance(worktree, dict) or worktree.get("keeper") is not True:
+            print(
+                "error: this session has no keeper worktree",
+                file=sys.stderr,
+            )
+            return 1
+        verdict = worktrees.discard_worktree(worktree)
+        if verdict not in {"discarded", "missing"}:
+            print(
+                f"error: cannot discard worktree: {verdict}",
+                file=sys.stderr,
+            )
+            return 1
+        session.set_worktree(None)
+        print(f"restored session {session_id} to the project folder")
+        return 0
+    finally:
+        session.close()
+
+
 def _memory_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="keeper memory", description="项目记忆治理（M5）"
@@ -1445,6 +1500,16 @@ def main(argv: list[str] | None = None) -> int:
             return _manager_main(raw[1:])
         except KeyboardInterrupt:
             print("\ninterrupted; manager session saved.", file=sys.stderr)
+            return 130
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    if raw and raw[0] == "worktree":
+        try:
+            return _worktree_main(raw[1:])
+        except KeyboardInterrupt:
+            print("\ninterrupted.", file=sys.stderr)
             return 130
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)
