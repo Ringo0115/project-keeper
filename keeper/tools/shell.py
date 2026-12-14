@@ -15,6 +15,7 @@ import sys
 from pathlib import Path
 from typing import Any, ClassVar
 
+from keeper.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from keeper.sandbox import SandboxUnavailable, env_allow_from_env, run_sandboxed
 from keeper.tools.base import Tool, ToolResult, error
 
@@ -56,6 +57,8 @@ class ShellTool(Tool):
         "的 path；path 指向项目外会被直接拒绝。",
         "命令在独立进程组中运行，超时会终止整棵进程树；子进程只继承最小"
         "环境变量，API Key 等凭据不会传入。",
+        "Windows 上 read-only / workspace-write 还会套受限令牌："
+        "workspace-write 只能写工作区，read-only 完全不能写。",
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -77,8 +80,14 @@ class ShellTool(Tool):
     }
     danger: ClassVar[str] = "exec"
 
-    def __init__(self, root: Path) -> None:
+    def __init__(
+        self,
+        root: Path,
+        *,
+        permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE,
+    ) -> None:
         self.root = Path(root).resolve()
+        self.permission_mode = permission_mode
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
         argv = args.get("argv")
@@ -110,6 +119,8 @@ class ShellTool(Tool):
                 cwd=self.root,
                 timeout=timeout,
                 env_allow=env_allow_from_env(),
+                mode=self.permission_mode,
+                workspace=self.root,
             )
         except FileNotFoundError:
             return error(f"command not found: {argv[0]}")

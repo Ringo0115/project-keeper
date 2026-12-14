@@ -13,11 +13,15 @@
 - 终止先温和（POSIX ``SIGTERM`` / Windows ``taskkill /T``），宽限期后
   才强杀（``SIGKILL`` / ``taskkill /F /T``）；
 - 环境变量按白名单构造，API Key / Token / 密码不会进入子进程；
+- Windows 上 ``read-only`` / ``workspace-write`` 再套一层受限令牌
+  （``keeper.sandbox_win_acl``）：工作区加写 SID，越界写在 OS 层被拒绝；
 - 沙箱无法建立时抛 ``SandboxUnavailable``，调用方必须拒绝执行
   （Fail-Closed），绝不回退成裸跑。
 
-文件系统边界与网络隔离不在这一层：Windows 上没有轻量的 OS 级方案，
-需要那两项能力时应使用云端 ``DockerRunner`` 的每任务容器。
+Windows 受限令牌只限制写，读和进程可见性不受影响（这是该机制的边界）；
+Linux / macOS 的 OS 级后端（bwrap / Landlock / Seatbelt）还没接，那两
+个平台目前只有进程组 + 环境变量边界。网络隔离不在这一层，见远端
+``DockerRunner`` 的 ``--network``。
 """
 
 from __future__ import annotations
@@ -41,63 +45,12 @@ DEFAULT_GRACE_S = 2.0
 
 # Windows 作业对象：句柄关闭时把作业里剩下的所有进程一起杀掉。
 # 子进程创建出的后代默认继承作业归属，所以这是 Windows 上最接近
-# ``--die-with-parent`` 的原语。
-_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
-_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x0000_2000
-
-if _WINDOWS:
-    import ctypes
-
-    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", ctypes.c_longlong),
-            ("PerJobUserTimeLimit", ctypes.c_longlong),
-            ("LimitFlags", ctypes.c_ulong),
-            ("MinimumWorkingSetSize", ctypes.c_size_t),
-            ("MaximumWorkingSetSize", ctypes.c_size_t),
-            ("ActiveProcessLimit", ctypes.c_ulong),
-            ("Affinity", ctypes.c_size_t),
-            ("PriorityClass", ctypes.c_ulong),
-            ("SchedulingClass", ctypes.c_ulong),
-        ]
-
-    class _IO_COUNTERS(ctypes.Structure):
-        _fields_ = [
-            ("ReadOperationCount", ctypes.c_ulonglong),
-            ("WriteOperationCount", ctypes.c_ulonglong),
-            ("OtherOperationCount", ctypes.c_ulonglong),
-            ("ReadTransferCount", ctypes.c_ulonglong),
-            ("WriteTransferCount", ctypes.c_ulonglong),
-            ("OtherTransferCount", ctypes.c_ulonglong),
-        ]
-
-    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
-            ("IoInfo", _IO_COUNTERS),
-            ("ProcessMemoryLimit", ctypes.c_size_t),
-            ("JobMemoryLimit", ctypes.c_size_t),
-            ("PeakProcessMemoryUsed", ctypes.c_size_t),
-            ("PeakJobMemoryUsed", ctypes.c_size_t),
-        ]
-
-    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    _KERNEL32.CreateJobObjectW.restype = ctypes.c_void_p
-    _KERNEL32.CreateJobObjectW.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
-    _KERNEL32.SetInformationJobObject.restype = ctypes.c_int
-    _KERNEL32.SetInformationJobObject.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_int,
-        ctypes.c_void_p,
-        ctypes.c_ulong,
-    ]
-    _KERNEL32.AssignProcessToJobObject.restype = ctypes.c_int
-    _KERNEL32.AssignProcessToJobObject.argtypes = [
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-    ]
-    _KERNEL32.CloseHandle.restype = ctypes.c_int
-    _KERNEL32.CloseHandle.argtypes = [ctypes.c_void_p]
+# ``--die-with-parent`` 的原语；同时用它设内存 / 进程数 / CPU 时间上限。
+# 默认限额：够跑常规构建，又能拦住死循环 / 内存炸弹 / 进程炸弹。
+_DEFAULT_PROCESS_MEMORY_MB = 4096
+_DEFAULT_JOB_MEMORY_MB = 8192
+_DEFAULT_MAX_PROCESSES = 128
+_DEFAULT_CPU_SECONDS = 600
 
 # 运行命令真正需要的变量。这不是一份"安全清单"，而是一份功能清单：
 # 缺了它们，git / pip / pytest 会在 Windows 上找不到 DLL 或配置。
@@ -193,18 +146,55 @@ def run_sandboxed(
     timeout: float,
     env_allow: Iterable[str] = (),
     grace: float = DEFAULT_GRACE_S,
+    mode: object = "workspace-write",
+    workspace: str | Path | None = None,
 ) -> SandboxResult:
     """在独立进程组里执行 ``argv``，超时后终止整棵进程树。
+
+    Windows 上如果给了 ``workspace`` 且模式是 ``read-only`` /
+    ``workspace-write``，命令会先套一层受限令牌 runner：只允许写工作区，
+    越界写在 OS 层被拒绝。runner 起不来时按 Fail-Closed 抛
+    ``SandboxUnavailable``，不会回退成裸跑。
 
     找不到可执行文件时原样抛 ``FileNotFoundError``；其他启动失败包成
     ``SandboxUnavailable``，由调用方返回错误而不是继续执行。
     """
+    mode_name = getattr(mode, "value", mode)
+    workspace_path = Path(workspace).resolve() if workspace is not None else None
+    confined = (
+        _WINDOWS
+        and workspace_path is not None
+        and mode_name in {"read-only", "workspace-write"}
+    )
+
+    env = build_env(env_allow)
+    spawn_argv = list(argv)
+    spawn_cwd = Path(cwd)
+    if confined:
+        assert workspace_path is not None
+        temp_dir = workspace_path / ".keeper-tmp"
+        try:
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(temp_dir)
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
+        runner = Path(__file__).with_name("sandbox_win_acl.py")
+        spawn_argv = [
+            sys.executable,
+            str(runner),
+            str(mode_name),
+            str(workspace_path),
+            "--",
+            *spawn_argv,
+        ]
+
     kwargs: dict[str, object] = {
-        "cwd": str(cwd),
+        "cwd": str(spawn_cwd),
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.PIPE,
-        "env": build_env(env_allow),
+        "env": env,
         "shell": False,
         "text": True,
         "encoding": "utf-8",
@@ -220,10 +210,12 @@ def run_sandboxed(
         # 新会话 = 新进程组，pgid 等于子进程 pid，整组信号不会误伤自己。
         kwargs["start_new_session"] = True
 
-    job: int | None = _create_kill_on_close_job() if _WINDOWS else None
+    job = _create_kill_on_close_job() if _WINDOWS else None
+    if confined and _WINDOWS and job is None:
+        raise SandboxUnavailable("cannot create the sandbox job object")
     try:
         try:
-            proc = subprocess.Popen(list(argv), **kwargs)  # type: ignore[arg-type]
+            proc = subprocess.Popen(spawn_argv, **kwargs)  # type: ignore[arg-type]
         except FileNotFoundError:
             raise
         except OSError as exc:
@@ -232,16 +224,28 @@ def run_sandboxed(
             ) from exc
 
         if job is not None and not _assign_to_job(job, proc):
-            # 作业归属失败时退回到超时 taskkill 的旧路径；至少不要漏关句柄。
+            # 受限命令必须进作业对象；否则进程树/资源限额都靠不住。
             _close_job(job)
             job = None
+            if confined:
+                proc.kill()
+                raise SandboxUnavailable(
+                    "cannot assign the sandboxed process to its job object"
+                )
 
         try:
-            return _run_and_collect(proc, timeout=timeout, grace=grace)
+            result = _run_and_collect(proc, timeout=timeout, grace=grace)
         finally:
             # 正常退出也要清掉命令留下的后代进程（后台常驻脚本、脱离的
             # 守护进程）。Windows 走作业对象，POSIX 走进程组。
             _reap_survivors(proc, job)
+        if (
+            confined
+            and result.returncode == 125
+            and "SANDBOX_UNAVAILABLE:" in (result.stderr or "")
+        ):
+            raise SandboxUnavailable(result.stderr.strip())
+        return result
     finally:
         if job is not None:
             _close_job(job)
@@ -282,63 +286,99 @@ def _run_and_collect(
     )
 
 
-def _create_kill_on_close_job() -> int | None:
+def _int_env(name: str, default: int) -> int:
+    raw = os.getenv(name)
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return max(0, value)
+
+
+def _create_kill_on_close_job():
     """Windows: 一个句柄关闭时会杀死全部成员的作业对象。
 
-    任何一步失败都返回 ``None``，调用方继续走原有的超时终止路径。
+    同时设置内存 / 进程数 / CPU 时间上限；环境变量可覆盖。任何一步失败
+    都返回 ``None``，调用方继续走原有的超时终止路径。
     """
     if not _WINDOWS:
         return None
     try:
-        handle = _KERNEL32.CreateJobObjectW(None, None)
-        if not handle:
-            return None
-        info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-        info.BasicLimitInformation.LimitFlags = (
-            _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        import win32job
+
+        job = win32job.CreateJobObject(None, "")
+        info = win32job.QueryInformationJobObject(
+            job, win32job.JobObjectExtendedLimitInformation
         )
-        ok = _KERNEL32.SetInformationJobObject(
-            ctypes.c_void_p(handle),
-            _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION,
-            ctypes.byref(info),
-            ctypes.sizeof(info),
+        basic = info["BasicLimitInformation"]
+        flags = win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+
+        process_memory_mb = _int_env(
+            "KEEPER_SANDBOX_PROCESS_MEMORY_MB", _DEFAULT_PROCESS_MEMORY_MB
         )
-        if not ok:
-            _KERNEL32.CloseHandle(ctypes.c_void_p(handle))
-            return None
-        return int(handle)
+        if process_memory_mb:
+            info["ProcessMemoryLimit"] = process_memory_mb * 1024 * 1024
+            flags |= win32job.JOB_OBJECT_LIMIT_PROCESS_MEMORY
+        job_memory_mb = _int_env(
+            "KEEPER_SANDBOX_JOB_MEMORY_MB", _DEFAULT_JOB_MEMORY_MB
+        )
+        if job_memory_mb:
+            info["JobMemoryLimit"] = job_memory_mb * 1024 * 1024
+            flags |= win32job.JOB_OBJECT_LIMIT_JOB_MEMORY
+        max_processes = _int_env(
+            "KEEPER_SANDBOX_MAX_PROCESSES", _DEFAULT_MAX_PROCESSES
+        )
+        if max_processes:
+            basic["ActiveProcessLimit"] = max_processes
+            flags |= win32job.JOB_OBJECT_LIMIT_ACTIVE_PROCESS
+        cpu_seconds = _int_env(
+            "KEEPER_SANDBOX_CPU_SECONDS", _DEFAULT_CPU_SECONDS
+        )
+        if cpu_seconds:
+            # FILETIME 单位是 100ns。
+            basic["PerProcessUserTimeLimit"] = cpu_seconds * 10_000_000
+            flags |= win32job.JOB_OBJECT_LIMIT_PROCESS_TIME
+
+        basic["LimitFlags"] = flags
+        win32job.SetInformationJobObject(
+            job, win32job.JobObjectExtendedLimitInformation, info
+        )
+        return job
     except Exception:
         return None
 
 
-def _assign_to_job(job: int, proc: subprocess.Popen) -> bool:
+def _assign_to_job(job, proc: subprocess.Popen) -> bool:
     """把刚创建的进程放进作业；失败时返回 False。"""
-    if not _WINDOWS:
+    if not _WINDOWS or job is None:
         return False
     handle = getattr(proc, "_handle", None)
     if handle is None:
         return False
     try:
-        return bool(
-            _KERNEL32.AssignProcessToJobObject(
-                ctypes.c_void_p(job), ctypes.c_void_p(int(handle))
-            )
-        )
+        import win32job
+
+        # 传裸 handle 整数；pywin32 对 PyHANDLE 包装的进程句柄会把它当成
+        # 需要托管/关闭的对象，子进程反而会挂住。
+        win32job.AssignProcessToJobObject(job, int(handle))
+        return True
     except Exception:
         return False
 
 
-def _close_job(job: int) -> None:
+def _close_job(job) -> None:
     """关闭作业句柄；KILL_ON_JOB_CLOSE 会顺手清掉剩余成员。"""
-    if not _WINDOWS:
+    if job is None:
         return
     try:
-        _KERNEL32.CloseHandle(ctypes.c_void_p(job))
+        job.Close()
     except Exception:
         pass
 
 
-def _reap_survivors(proc: subprocess.Popen, job: int | None) -> None:
+def _reap_survivors(proc: subprocess.Popen, job) -> None:
     """命令结束后清掉它留下的后代进程；best-effort，不抛异常。
 
     Windows 有作业对象时由调用方关闭句柄完成清理；没有作业时退回到

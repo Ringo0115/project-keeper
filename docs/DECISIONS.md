@@ -82,6 +82,8 @@
 | D-069 | 2026-12-14 | 校验 git clone / init / worktree 的写目标路径 | accepted |
 | D-070 | 2026-12-14 | 校验 git submodule add 的子模块路径 | accepted |
 | D-071 | 2026-12-14 | 校验 .gitmodules 里的 path（含递归嵌套） | accepted |
+| D-072 | 2026-12-14 | Windows 本地 shell 接入受限令牌写边界 | accepted |
+| D-073 | 2026-12-14 | Windows 作业对象补内存 / 进程数 / CPU 限额 | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1414,3 +1416,37 @@
 - 已知限制：`git clone --recurse-submodules` 拉下来的远端 `.gitmodules` 在执行前不可见，无法预校验（依赖 git 自身的 index 路径限制和逐次审批）；未初始化的子模块目录里没有 `.gitmodules`，递归检查看不到；`path` 值里若含转义引号等特殊 git config 语法，解析可能与 git 有差异，方向上偏 fail-closed。
 - 取代：D-070 的"`.gitmodules` path 未校验"这条已知限制（其余不变）。
 - 链接：[PERMISSION_MODES.md](PERMISSION_MODES.md) · [approval.py](../keeper/approval.py) · [test_approval.py](../tests/test_approval.py)
+
+## D-072 Windows 本地 shell 接入受限令牌写边界
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：D-065 之后 shell 逐次审批，但 `python -c` 仍能在审批后写项目外——应用层路径检查管不住命令内部。文档第 2 条要求 OS 级写边界；Windows 上对应 dsh 的受限令牌 + ACL 方案。
+- 选项：
+  1. 保持应用层审批，不做 OS 级。
+  2. Windows 上用 `CreateRestrictedToken(WRITE_RESTRICTED)`：工作区加写 SID 的继承 ACE，restricting SID 列表包含该写 SID；`read-only` 不含写 SID（采用）。
+  3. 引入 AppContainer 或完整移植 dsh 的 ACL runner。
+- 结论：
+  1. 新增 `keeper/sandbox_win_acl.py`：按工作区路径派生稳定写 SID，给工作区加可继承 ACE，再创建受限令牌并 `CreateProcessAsUser` 执行命令；工作区设 `.keeper-tmp` 作为 TEMP/TMP。
+  2. `keeper/sandbox.py` 在 Windows + `read-only`/`workspace-write` 时自动套这层 runner；runner 准备失败以 `SANDBOX_UNAVAILABLE` 退出，`run_sandboxed` 转成 `SandboxUnavailable`，fail-closed。
+  3. `full-access` 不套；Windows 之外保持原有进程组 + 环境变量边界。
+- 理由：这层直接复用操作系统检查，越界写在 `open()`/`CreateFile` 处就失败，不依赖命令白名单或路径字符串。写 SID 按工作区派生，ACE 可复用，不会每执行一次就新增一条。
+- 影响：`keeper/sandbox_win_acl.py`（新）、`keeper/sandbox.py`、`keeper/tools/shell.py`、`keeper/cli.py`、`pyproject.toml`（Windows 依赖 pywin32）、`docs/PERMISSION_MODES.md`、`docs/REQUIREMENTS.md`、`tests/test_sandbox.py`。
+- 已知限制：受限令牌只限制写，读和进程可见性不受影响；ACE 是持久修改，工作区会留下该写 SID 的 ACE（与 dsh 的 standing workspace grant 一致）；Linux/macOS 的 bwrap/Landlock/Seatbelt 后端尚未接入；网络仍归远端 DockerRunner。
+- 取代：无。
+- 链接：[sandbox_win_acl.py](../keeper/sandbox_win_acl.py) · [sandbox.py](../keeper/sandbox.py) · [test_sandbox.py](../tests/test_sandbox.py)
+
+## D-073 Windows 作业对象补内存 / 进程数 / CPU 限额
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：D-072 的受限令牌解决了写边界，但文档第 3 条还要求限制资源；原作业对象只设了 `KILL_ON_JOB_CLOSE`，死循环 / 内存炸弹 / 进程炸弹仍能拖垮机器。
+- 结论：
+  1. `_create_kill_on_close_job` 在同一个作业对象上设置 `PROCESS_MEMORY` / `JOB_MEMORY` / `ACTIVE_PROCESS` / `PROCESS_TIME` 四类限制。
+  2. 默认值：每进程 4 GiB、作业 8 GiB、最多 128 个进程、单进程 CPU 600s；环境变量 `KEEPER_SANDBOX_PROCESS_MEMORY_MB` / `JOB_MEMORY_MB` / `MAX_PROCESSES` / `CPU_SECONDS` 覆盖，设 `0` 关闭。
+  3. 实现改用 pywin32 的 `win32job`（ctypes 结构在设置 `ProcessMemoryLimit` 时返回 `ERROR_INVALID_PARAMETER`）；进程句柄以裸整数传给 `AssignProcessToJobObject`，包成 PyHANDLE 会让子进程挂住。
+- 理由：作业对象是 Windows 已有的内核资源控制入口，不需要额外的服务或驱动；限额和 kill-on-close 在同一个对象上，超时、正常退出、资源超限三条路径共用一套清理。
+- 影响：`keeper/sandbox.py`、`tests/test_sandbox.py`、`docs/PERMISSION_MODES.md`。Linux / macOS 仍没有等价的 rlimit / cgroup 接入。
+- 已知限制：CPU 限额按单进程用户态时间计，不是整个作业；内存限额按提交量计；超限时进程被内核终止，退出码因场景不同（测试只看非零/耗时）。
+- 取代：无。
+- 链接：[sandbox.py](../keeper/sandbox.py) · [test_sandbox.py](../tests/test_sandbox.py)

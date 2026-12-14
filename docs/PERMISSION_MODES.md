@@ -59,6 +59,13 @@ shell 也走同一套「逐次审批」：白名单只保证命令可执行，�
   递归时检查，path 相对子模块目录解析、边界仍是项目根。
 - 受保护目录不可写：`.git`、`.agent`、`keeper/`（即使 `full-access`，
   根内的这三个目录仍拒绝写入）。
+- Windows 上 shell 走受限令牌：`workspace-write` 只能写工作区和
+  `.keeper-tmp`，`read-only` 完全不能写；越界写在 OS 层拒绝。受限令牌
+  只限制写，读和进程可见性不受影响（这是该机制的边界）。
+- Windows 作业对象限制资源：默认每进程 4 GiB、整个作业 8 GiB、最多
+  128 个进程、单进程 CPU 600s。`KEEPER_SANDBOX_PROCESS_MEMORY_MB` /
+  `KEEPER_SANDBOX_JOB_MEMORY_MB` / `KEEPER_SANDBOX_MAX_PROCESSES` /
+  `KEEPER_SANDBOX_CPU_SECONDS` 可调，设 `0` 关闭对应限制。
 - 未知危险等级 fail-closed：`review()` 没有匹配到任何规则时返回拒绝。
 
 ## 4. 配置优先级

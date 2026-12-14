@@ -371,6 +371,26 @@ def test_start_container_forwards_agent_env_but_not_control_plane_secrets(
     assert "KEEPER_API_KEY=sk-test-agent-key" in run_command
     assert "KEEPER_MODEL=deepseek-v4.1-flash" in run_command
     assert not any("KEEPER_CLOUD_TOKEN" in part for part in run_command)
+    assert "--network" in run_command
+    assert run_command[run_command.index("--network") + 1] == "bridge"
+
+
+def test_start_container_honours_network_policy(cloud):
+    task_id = "net-1111-2222-3333-444444444444"
+    root = cloud.workspaces / f"task-{task_id}"
+    root.mkdir(parents=True)
+    workspace = Workspace(
+        root=root, repo=root / "repo", container=container_name(task_id)
+    )
+    runner = DockerRunner(
+        cloud.workspaces, image="keeper-cloud-worker:test", network="none"
+    )
+    runner._start_container(workspace, task_id)
+
+    run_command = next(
+        command for command in cloud.fake.commands if command[:2] == ["docker", "run"]
+    )
+    assert run_command[run_command.index("--network") + 1] == "none"
 
 
 def test_docker_runner_timeout_kills_container(cloud, repo):
@@ -397,4 +417,7 @@ def test_docker_runner_timeout_kills_container(cloud, repo):
     assert _snapshot(cloud, task.id).error_code == "TASK_TIMEOUT"
     assert container_name(task.id) in cloud.fake.killed
     assert cloud.fake.containers == {}
-    assert list(cloud.workspaces.iterdir()) == []
+    # 工作区目录已清理；失败现场留在 _snapshots 里。
+    assert not (cloud.workspaces / f"task-{task.id}").exists()
+    snapshots = list((cloud.workspaces / "_snapshots").iterdir())
+    assert snapshots and all(path.suffix in {".patch", ".status"} for path in snapshots)

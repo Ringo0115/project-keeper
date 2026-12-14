@@ -225,8 +225,12 @@ class SandboxRunner(ABC):
         """在仓库内跑 git；失败抛 ``RunnerError``，成功返回 ``CommandResult``。"""
 
     @abstractmethod
-    def cleanup(self, workspace: Workspace | None) -> None:
-        """删除工作区与容器；必须可重复调用。"""
+    def cleanup(self, workspace: Workspace | None, *, keep: bool = False) -> None:
+        """删除工作区与容器；``keep`` 只保留宿主工作区目录（失败现场）。"""
+
+    def snapshot(self, workspace: Workspace, *, label: str) -> list[Path]:
+        """失败现场快照（补丁 / 状态）；默认不产生，远端 Runner 覆盖。"""
+        return []
 
 
 def agent_env_for(workspace: Workspace) -> dict[str, str]:

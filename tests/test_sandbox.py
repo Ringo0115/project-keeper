@@ -17,6 +17,7 @@ from keeper.sandbox import (
     env_allow_from_env,
     run_sandboxed,
 )
+from keeper.permissions import PermissionMode
 from keeper.tools.shell import ShellTool
 
 
@@ -225,3 +226,81 @@ def test_shell_strips_secrets_from_child(monkeypatch, tmp_path: Path) -> None:
     )
     assert result.ok
     assert "MISSING" in result.content
+
+
+# ---------------------------------------------------------------- OS 级写边界
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACL backend")
+def test_workspace_write_confines_writes_to_the_workspace(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-blocked.txt"
+    tool = ShellTool(tmp_path, permission_mode=PermissionMode.WORKSPACE_WRITE)
+
+    inside = tool.execute(
+        {
+            "argv": [
+                "python",
+                "-c",
+                f"open({str(tmp_path / 'ok.txt')!r}, 'w').write('ok')",
+            ]
+        }
+    )
+    assert inside.ok, inside.content
+    assert (tmp_path / "ok.txt").exists()
+
+    blocked = tool.execute(
+        {
+            "argv": [
+                "python",
+                "-c",
+                f"open({str(outside)!r}, 'w').write('bad')",
+            ]
+        }
+    )
+    assert not blocked.ok
+    assert not outside.exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACL backend")
+def test_read_only_confines_all_writes(tmp_path: Path) -> None:
+    tool = ShellTool(tmp_path, permission_mode=PermissionMode.READ_ONLY)
+    result = tool.execute(
+        {
+            "argv": [
+                "python",
+                "-c",
+                f"open({str(tmp_path / 'x.txt')!r}, 'w').write('x')",
+            ]
+        }
+    )
+    assert not result.ok
+    assert not (tmp_path / "x.txt").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job limits")
+def test_job_memory_limit_is_enforced(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("KEEPER_SANDBOX_PROCESS_MEMORY_MB", "64")
+    result = run_sandboxed(
+        [
+            sys.executable,
+            "-c",
+            "bytearray(300 * 1024 * 1024)",
+        ],
+        cwd=tmp_path,
+        timeout=20,
+    )
+    assert not result.timed_out
+    assert result.returncode != 0
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows job limits")
+def test_job_cpu_limit_is_enforced(monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("KEEPER_SANDBOX_CPU_SECONDS", "1")
+    start = time.monotonic()
+    result = run_sandboxed(
+        [sys.executable, "-c", "while True: pass"],
+        cwd=tmp_path,
+        timeout=20,
+    )
+    assert not result.timed_out
+    assert time.monotonic() - start < 10

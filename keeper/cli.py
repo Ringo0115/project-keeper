@@ -257,7 +257,7 @@ def _build_registry(
         # 项目记忆 / 任务 / 会话列表都在项目根，不在 worktree 里。
         UpdateMemoryTool(root),
         RequestCheckpointTool(root),
-        ShellTool(work),
+        ShellTool(work, permission_mode=mode),
         *tools_for_root(root),
     ]
     # 跨会话检索：只有知道“当前会话是谁”时才注册，避免把调用者自己也搜进来
@@ -315,7 +315,8 @@ def _manager_main(argv: list[str]) -> int:
              SearchTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              GlobTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
              EditTool(root, allow_outside=allow_outside, extra_roots=extra_roots),
-             UpdateMemoryTool(root), RequestCheckpointTool(root), ShellTool(root),
+             UpdateMemoryTool(root), RequestCheckpointTool(root),
+             ShellTool(root, permission_mode=config.permission_mode),
              *_mcp_tools(root),
              *manager_dispatch_tools(
                  project,

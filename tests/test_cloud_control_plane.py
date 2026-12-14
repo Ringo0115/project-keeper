@@ -382,6 +382,14 @@ def test_config_multi_user_flag():
     assert load_cloud_config({"KEEPER_CLOUD_MULTI_USER": "false"}).multi_user is False
 
 
+def test_config_docker_network():
+    assert load_cloud_config({}).docker_network == "bridge"
+    assert (
+        load_cloud_config({"KEEPER_CLOUD_DOCKER_NETWORK": "none"}).docker_network
+        == "none"
+    )
+
+
 # ---------------------------------------------------------------- service API
 
 

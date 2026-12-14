@@ -663,9 +663,26 @@ def run_cloud_task(
     finally:
         heartbeat.stop()
         if workspace is not None:
-            logs.system("cleaning workspace")
+            failed = locals().get("final") == TaskStatus.FAILED
+            if failed:
+                try:
+                    snapshots = runner.snapshot(
+                        workspace,
+                        label=f"{context.task_id}-attempt-{context.attempt_no}",
+                    )
+                    if snapshots:
+                        logs.system(
+                            "failure snapshot saved: "
+                            + ", ".join(str(path) for path in snapshots)
+                        )
+                except Exception as exc:  # 快照失败不能掩盖任务终态
+                    logs.system(
+                        f"failure snapshot failed: {type(exc).__name__}: {exc}"
+                    )
+            keep = failed and config.keep_failed_workspaces
+            logs.system("keeping failed workspace" if keep else "cleaning workspace")
             logs.flush()
-            runner.cleanup(workspace)
+            runner.cleanup(workspace, keep=keep)
         logs.close()
 
 
@@ -680,6 +697,7 @@ def build_runner(worker_type: str, config: CloudConfig) -> SandboxRunner:
             config.workspace_root,
             image=config.task_image,
             docker_bin=config.docker_bin,
+            network=config.docker_network,
         )
     raise RunnerError(f"unsupported worker_type: {worker_type!r}")
 
