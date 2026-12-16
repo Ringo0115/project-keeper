@@ -63,9 +63,14 @@ _CLI_DEFAULTS = {
 CONFIG_FILE = "sub_agent_config.json"
 
 
-def _config_store() -> SubAgentConfigStore | None:
+def _config_store(env: dict[str, str] | None = None) -> SubAgentConfigStore | None:
     """读 per-agent 配置；文件不存在时返回 None，接入前行为保持不变。"""
-    path = keeper_home() / CONFIG_FILE
+    if env is None:
+        path = keeper_home() / CONFIG_FILE
+    else:
+        raw = env.get("KEEPER_HOME")
+        home = Path(raw).expanduser() if raw and raw.strip() else Path.home() / ".keeper"
+        path = home / CONFIG_FILE
     if not path.exists():
         return None
     return SubAgentConfigStore(str(path))
@@ -81,7 +86,7 @@ def _prepend_path(path_prepend: list[str], base: str | None = None) -> str:
     return os.pathsep.join(front + [p for p in existing if p not in front])
 
 
-def _worker_env(slug: str) -> dict[str, str] | None:
+def _worker_env(slug: str, base_env: dict[str, str] | None = None) -> dict[str, str] | None:
     """子进程环境：locate 的 PATH/env 与参数型 env。
 
     合并顺序照搬 upstream agent_os/agents/setup_engine.py:1576-1625：locate
@@ -89,14 +94,14 @@ def _worker_env(slug: str) -> dict[str, str] | None:
     store 的参数型 env 用 ``setdefault``。没有配置文件时返回 None（Popen
     继承父进程环境，行为与接入前一致）。
     """
-    store = _config_store()
+    store = _config_store(base_env)
     if store is None:
         return None
-    env = dict(os.environ)
+    env = dict(os.environ if base_env is None else base_env)
     location = store.get_override(slug)
     if location is not None:
         if location.get("path_prepend"):
-            env["PATH"] = _prepend_path(list(location["path_prepend"]))
+            env["PATH"] = _prepend_path(list(location["path_prepend"]), env.get("PATH"))
         for name, value in (location.get("env") or {}).items():
             if value and name not in env:
                 env[name] = value
@@ -231,9 +236,10 @@ def _transcript_path(root: Path, slug: str) -> Path:
     return path
 
 
-def _cli_argv(slug: str, task: str) -> list[str]:
+def _cli_argv(slug: str, task: str, env: dict[str, str] | None = None) -> list[str]:
+    source = os.environ if env is None else env
     key = f"KEEPER_WORKER_{slug.upper().replace('-', '_')}_ARGV"
-    raw = os.getenv(key)
+    raw = source.get(key)
     if raw:
         value = json.loads(raw)
         if not isinstance(value, list) or not value or not all(isinstance(x, str) for x in value):
@@ -247,7 +253,7 @@ def _cli_argv(slug: str, task: str) -> list[str]:
     # Windows 上 npm 装的是 .CMD 垫片，CreateProcess 只补 .exe 不补 .CMD；
     # 用 which() 解析成真实可执行文件路径，shell=False 才能直接启动。
     name = argv[0]
-    store = _config_store()
+    store = _config_store(env)
     if store is not None:
         # locate 覆盖：用户指定的可执行文件替换 argv[0]，仍走 which() 解析。
         # 照搬 upstream setup_engine.resolve_binary 的策略 0。
@@ -594,7 +600,7 @@ def _read_text(path: str) -> str:
 
 
 def _run_cli(argv: list[str], context: str, root: Path, timeout: float,
-             slug: str) -> tuple[str, str, int]:
+             slug: str, base_env: dict[str, str] | None = None) -> tuple[str, str, int]:
     """跑外部 CLI，stdout/stderr 各自落临时文件，返回 (stdout, stderr, 退出码)。
 
     照 upstream ``proc_runner``：``communicate(timeout=)`` 超时时异常里的
@@ -605,7 +611,9 @@ def _run_cli(argv: list[str], context: str, root: Path, timeout: float,
     """
     out_fd, out_name = tempfile.mkstemp(prefix="keeper-stdout-", suffix=".log")
     err_fd, err_name = tempfile.mkstemp(prefix="keeper-stderr-", suffix=".log")
-    env = _worker_env(slug)
+    env = _worker_env(slug, base_env)
+    if env is None and base_env is not None:
+        env = dict(base_env)
     try:
         timed_out: subprocess.TimeoutExpired | None = None
         with os.fdopen(out_fd, "w", encoding="utf-8", errors="replace") as out_file, \
@@ -685,8 +693,12 @@ def _builtin_dispatch(project: Project, worker: WorkerSpec, brief: WorkerBrief, 
 def _run_one_inner(project: Project, worker: WorkerSpec, brief: WorkerBrief, *, llm: Any,
              max_steps: int, timeout: float, completed: Iterable[CompletionRecord] = (),
              since: str | int | float | None = None,
-             session_path: Path | None = None) -> CompletionRecord:
+             session_path: Path | None = None,
+             env: dict[str, str] | None = None,
+             cancel: threading.Event | None = None) -> CompletionRecord:
     started = _now(); root = Path(project.root).resolve()
+    if cancel is not None and cancel.is_set():
+        return _record(worker.slug, "interrupted", "worker 被中断", started=started)
     try:
         from keeper.context import worker_context
         context = worker_context(root, project, worker, brief, since=since, completed=completed,
@@ -698,7 +710,9 @@ def _run_one_inner(project: Project, worker: WorkerSpec, brief: WorkerBrief, *, 
         snapshot = _snapshot(root)
         before_files = _project_fingerprint(root)
         transcript_path = _transcript_path(root, worker.slug)
-        argv = _cli_argv(worker.slug, context)
+        if cancel is not None and cancel.is_set():
+            return _record(worker.slug, "interrupted", "worker 被中断", started=started)
+        argv = _cli_argv(worker.slug, context, env=env)
         # A user-supplied argv override means "run this command, not the
         # agent's own session protocol"; keep it on the one-shot CLI path.
         override_key = (
@@ -706,9 +720,10 @@ def _run_one_inner(project: Project, worker: WorkerSpec, brief: WorkerBrief, *, 
             + worker.slug.upper().replace("-", "_")
             + "_ARGV"
         )
+        source_env = os.environ if env is None else env
         try:
             if (worker.slug in ("claude-code", "codex")
-                    and not os.getenv(override_key)):
+                    and not source_env.get(override_key)):
                 try:
                     stdout, stderr_text, return_code = _transport_run(
                         argv, context, root, timeout, worker.slug)
@@ -717,10 +732,10 @@ def _run_one_inner(project: Project, worker: WorkerSpec, brief: WorkerBrief, *, 
                         "%s transport unavailable before dispatch; falling "
                         "back to one-shot CLI: %s", worker.slug, exc)
                     stdout, stderr_text, return_code = _run_cli(
-                        argv, context, root, timeout, worker.slug)
+                        argv, context, root, timeout, worker.slug, base_env=env)
             else:
                 stdout, stderr_text, return_code = _run_cli(
-                    argv, context, root, timeout, worker.slug)
+                    argv, context, root, timeout, worker.slug, base_env=env)
             reply = stdout.strip()
             stderr = stderr_text.strip()[:2000]
             with transcript_path.open("w", encoding="utf-8") as fh:
@@ -816,9 +831,14 @@ def dispatch_fanout(project: Project, briefs: Iterable[WorkerBrief], workers: It
     except OSError:
         batch = None  # 批次记录落盘失败不阻断派发，只是事后查不到这一批
     results: list[CompletionRecord | None] = [None] * len(typed)
+    # 快照派发时的环境：线程可能在调用方（或测试 monkeypatch）撤掉
+    # KEEPER_WORKER_*_ARGV 之后才真正启动，不能那时再读 os.environ。
+    dispatch_env = dict(os.environ)
+    cancel = threading.Event()
     pool = ThreadPoolExecutor(max_workers=len(typed), thread_name_prefix="keeper-worker")
     futures = {pool.submit(_run_one, project, spec, job, batch=batch, llm=llm,
-                           max_steps=max_steps, timeout=timeout): i
+                           max_steps=max_steps, timeout=timeout,
+                           env=dispatch_env, cancel=cancel): i
                for i, (spec, job) in enumerate(typed)}
     try:
         for future in as_completed(futures):
@@ -826,7 +846,11 @@ def dispatch_fanout(project: Project, briefs: Iterable[WorkerBrief], workers: It
             try: results[i] = future.result()
             except BaseException as exc: results[i] = _record(typed[i][0].slug, "failed", f"worker crashed: {exc}")
     except BaseException:
-        # 中断：先杀掉还在跑的子进程树，再把整批收尾落盘，最后照旧往外抛
+        # 中断：先置取消标记并撤掉未开始的任务，再杀掉还在跑的子进程树，
+        # 然后把整批收尾落盘，最后照旧往外抛
+        cancel.set()
+        for future in futures:
+            future.cancel()
         kill_live_workers()
         if batch is not None:
             try: batch.resolve("interrupted")

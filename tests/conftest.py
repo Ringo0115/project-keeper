@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -39,3 +41,36 @@ def _isolate_keeper_home(monkeypatch, tmp_path_factory):
     # folder so a developer's own ~/.agents / ~/.claude skills never leak
     # into a test (Orbital's ORBITAL_SKILLS_HOME does the same).
     monkeypatch.setenv("KEEPER_SKILLS_HOME", str(home / "skills-home"))
+
+
+@pytest.fixture(autouse=True)
+def _stub_external_workers(monkeypatch, request):
+    """Never launch a real claude/codex/pi CLI from the default test run.
+
+    Even if a test forgets an override (or a worker thread outlives the test
+    and sees the override torn down), resolving an argv that points at the
+    real agent binary substitutes an inert Python stub. Overrides pointing
+    at ``sys.executable`` (the tests' own fake workers) and live opt-in
+    tests are left untouched.
+    """
+    if os.environ.get("KEEPER_LIVE_DAEMON_TESTS") == "1":
+        return
+    if request.node.get_closest_marker("live_daemon") is not None:
+        return
+    import keeper.dispatch as dispatch_mod
+
+    original = dispatch_mod._cli_argv
+    python = Path(sys.executable).resolve()
+    stub_prefix = [sys.executable, "-c", "import sys; sys.exit(0)"]
+
+    def safe_cli_argv(slug: str, task: str, env: dict[str, str] | None = None) -> list[str]:
+        argv = original(slug, task, env=env)
+        try:
+            resolved = Path(argv[0]).resolve()
+        except OSError:
+            return argv
+        if slug in {"codex", "claude-code", "pi"} and resolved != python:
+            return [part.replace("{input}", task) for part in stub_prefix] + [task]
+        return argv
+
+    monkeypatch.setattr(dispatch_mod, "_cli_argv", safe_cli_argv)
