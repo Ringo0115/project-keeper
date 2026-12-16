@@ -19,6 +19,49 @@ export interface CloudTestResult {
   message: string;
 }
 
+export type CloudProvider =
+  | 'openai'
+  | 'openai-responses'
+  | 'anthropic'
+  | 'gemini';
+
+export type CloudReasoningEffort = 'off' | 'low' | 'medium' | 'high';
+
+export interface CloudModelConfig {
+  provider: CloudProvider | string;
+  base_url: string;
+  model: string;
+  max_tokens: number;
+  max_steps: number;
+  context_window: number;
+  reasoning_effort: CloudReasoningEffort | string;
+  api_key_set: boolean;
+  api_key_hint: string;
+  configured: boolean;
+  source: 'saved' | 'env' | string;
+  updated_at: string | null;
+}
+
+export interface CloudModelConfigPatch {
+  provider?: string;
+  base_url?: string;
+  model?: string;
+  api_key?: string;
+  max_tokens?: number;
+  max_steps?: number;
+  context_window?: number;
+  reasoning_effort?: string;
+}
+
+export interface CloudModelConfigTestResult {
+  ok: boolean;
+  code?: string | null;
+  message: string;
+  provider?: string;
+  model?: string;
+  latency_ms?: number | null;
+}
+
 export interface CloudBlocker {
   code: string;
   message: string;
@@ -191,6 +234,25 @@ export function saveCloudSettings(patch: {
 
 export function testCloudConnection(): Promise<CloudTestResult> {
   return api<CloudTestResult>('/api/v2/cloud/test', { method: 'POST' });
+}
+
+export function getCloudModelConfig(): Promise<{ config: CloudModelConfig }> {
+  return api<{ config: CloudModelConfig }>('/api/v2/cloud/model-config');
+}
+
+export function saveCloudModelConfig(
+  patch: CloudModelConfigPatch,
+): Promise<{ config: CloudModelConfig }> {
+  return api<{ config: CloudModelConfig }>('/api/v2/cloud/model-config', {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function testCloudModelConfig(): Promise<CloudModelConfigTestResult> {
+  return api<CloudModelConfigTestResult>('/api/v2/cloud/model-config/test', {
+    method: 'POST',
+  });
 }
 
 export function getCloudPreflight(

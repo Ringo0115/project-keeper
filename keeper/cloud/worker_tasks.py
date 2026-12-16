@@ -24,6 +24,8 @@ from keeper.cloud import service
 from keeper.cloud.celery_app import TASK_EXECUTE_CLOUD_TASK, TASK_REAP_STALE_TASKS, app
 from keeper.cloud.config import CloudConfig, load_cloud_config
 from keeper.cloud.db import create_db_engine, create_session_factory, session_scope
+from keeper.cloud.model_config import agent_env as model_agent_env
+from keeper.cloud.model_config import effective_model_config
 from keeper.cloud.models import (
     CloudTask,
     CloudTaskAttempt,
@@ -429,7 +431,15 @@ def run_cloud_task(
     if context is None:
         return outcome
 
-    redact = Redactor()
+    # 任务开始时读一次生效的模型配置；之后改配置只影响新任务。
+    with session_scope(session_factory) as session:
+        model_config = effective_model_config(session)
+    redact = Redactor(
+        extra_secrets=[model_config.api_key] if model_config.api_key else None
+    )
+    model_env = model_agent_env(
+        model_config, include_credentials=not config.llm_proxy_url
+    )
     logs = TaskLogWriter(session_factory, task_id, context.attempt_no, redact=redact)
     heartbeat = _Heartbeat(
         session_factory,
@@ -500,11 +510,17 @@ def run_cloud_task(
             if agent_command_builder is not None
             else runner.build_agent_command(workspace, prompt)
         )
+        logs.system(
+            f"model: {model_config.provider}/{model_config.model or '(unset)'} "
+            f"effort={model_config.reasoning_effort}"
+        )
         logs.system("agent started")
+        agent_run_env = dict(runner.agent_env(workspace))
+        agent_run_env.update(model_env)
         result: CommandResult = runner.run_command(
             workspace,
             command,
-            env=runner.agent_env(workspace),
+            env=agent_run_env,
             timeout_seconds=max(1.0, remaining()),
             on_output=logs.write,
             should_stop=lambda: _is_cancelled(session_factory, task_id),

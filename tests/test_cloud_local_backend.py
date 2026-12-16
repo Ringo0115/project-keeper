@@ -352,6 +352,69 @@ def test_proxy_masks_task_credentials(repo, monkeypatch):
     assert response.json()["task"]["repo_url"].startswith("https://***@")
 
 
+def test_proxy_model_config_round_trip(monkeypatch):
+    calls = []
+
+    class FakeModelCloud:
+        def get_model_config(self):
+            calls.append(("get",))
+            return {
+                "provider": "anthropic",
+                "base_url": "https://up.example/api",
+                "model": "deepseek-v4.1-flash",
+                "api_key_set": True,
+                "api_key_hint": "••••a1b2",
+            }
+
+        def put_model_config(self, patch):
+            calls.append(("put", patch))
+            return {
+                "provider": patch.get("provider", "anthropic"),
+                "model": patch.get("model", "deepseek-v4.1-flash"),
+                "api_key_set": True,
+                "api_key_hint": "••••a1b2",
+            }
+
+        def test_model_config(self):
+            calls.append(("test",))
+            return {
+                "ok": True,
+                "code": None,
+                "message": "model call succeeded",
+                "provider": "anthropic",
+                "model": "deepseek-v4.1-flash",
+                "latency_ms": 12,
+            }
+
+    monkeypatch.setattr(cloud_routes, "_cloud_client", lambda: FakeModelCloud())
+    client = _client()
+    got = client.get("/api/v2/cloud/model-config")
+    assert got.status_code == 200
+    assert got.json()["config"]["api_key_set"] is True
+    assert "api_key\"" not in got.text
+
+    put = client.put(
+        "/api/v2/cloud/model-config",
+        json={"model": "new-model", "reasoning_effort": "high"},
+    )
+    assert put.status_code == 200
+    assert put.json()["config"]["model"] == "new-model"
+
+    tested = client.post("/api/v2/cloud/model-config/test")
+    assert tested.status_code == 200
+    assert tested.json()["ok"] is True
+    assert ("put", {"model": "new-model", "reasoning_effort": "high"}) in calls
+    assert ("test",) in calls
+
+
+def test_model_config_requires_cloud_connection():
+    client = _client()
+    response = client.get("/api/v2/cloud/model-config")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "CLOUD_NOT_CONFIGURED"
+    assert client.post("/api/v2/cloud/model-config/test").status_code == 409
+
+
 def test_proxy_maps_cloud_task_not_found(repo, monkeypatch):
     register_project(repo.project, project_id=_project_id())
 

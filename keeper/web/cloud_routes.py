@@ -491,6 +491,38 @@ def register_cloud_routes(app: FastAPI) -> None:
             }
         return await _call_client(client.check)
 
+    @router.get("/model-config")
+    async def get_cloud_model_config() -> dict:
+        client = _cloud_client()
+        try:
+            config = await _call_client(client.get_model_config)
+        except CloudClientError as exc:
+            _raise_cloud_error(exc)
+        return {"config": config}
+
+    @router.put("/model-config")
+    async def put_cloud_model_config(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="invalid JSON body")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        client = _cloud_client()
+        try:
+            config = await _call_client(client.put_model_config, body)
+        except CloudClientError as exc:
+            _raise_cloud_error(exc)
+        return {"config": config}
+
+    @router.post("/model-config/test")
+    async def test_cloud_model_config() -> dict:
+        client = _cloud_client()
+        try:
+            return await _call_client(client.test_model_config)
+        except CloudClientError as exc:
+            _raise_cloud_error(exc)
+
     @router.get("/preflight")
     async def cloud_preflight(
         project_id: str, base_branch: str | None = None

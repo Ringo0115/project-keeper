@@ -561,6 +561,7 @@ def _make_llm(config: Config) -> ChatClient:
             config.supports_explicit_prompt_cache_mode
         ),
         session_affinity_format=config.session_affinity_format,
+        reasoning_effort=config.reasoning_effort,
     )
     # Cost probe attribution: compaction usage events need the provider/model
     # that actually served the call. Dynamic attribute; fake/test clients and

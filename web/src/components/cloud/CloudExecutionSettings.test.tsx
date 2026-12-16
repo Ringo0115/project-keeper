@@ -15,6 +15,21 @@ function json(body: unknown, status = 200): Response {
   } as Response;
 }
 
+const MODEL_CONFIG = {
+  provider: 'anthropic',
+  base_url: 'https://opencode.ai/inference/go/anthropic',
+  model: 'deepseek-v4.1-flash',
+  max_tokens: 8192,
+  max_steps: 30,
+  context_window: 65536,
+  reasoning_effort: 'off',
+  api_key_set: true,
+  api_key_hint: '••••a1b2',
+  configured: true,
+  source: 'saved',
+  updated_at: '2026-12-16T05:00:00Z',
+};
+
 function mockFetch(handler: (url: string, init?: RequestInit) => Response) {
   const fn = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input.toString();
@@ -49,6 +64,9 @@ describe('CloudExecutionSettings', () => {
       if (url.includes('/api/v2/cloud/test')) {
         return json({ ok: true, stage: 'auth', code: null, message: 'ok' });
       }
+      if (url.includes('/api/v2/cloud/model-config')) {
+        return json({ config: MODEL_CONFIG });
+      }
       return json({}, 404);
     });
 
@@ -82,6 +100,9 @@ describe('CloudExecutionSettings', () => {
       if (url.includes('/api/v2/cloud/settings')) {
         return json({ base_url: 'https://cloud.example.com', token_set: true, configured: true });
       }
+      if (url.includes('/api/v2/cloud/model-config')) {
+        return json({ config: MODEL_CONFIG });
+      }
       return json({
         ok: false,
         stage: 'auth',
@@ -95,6 +116,88 @@ describe('CloudExecutionSettings', () => {
     fireEvent.click(screen.getByTestId('cloud-test'));
     expect(
       await screen.findByText(/invalid bearer token/),
+    ).toBeInTheDocument();
+  });
+
+  it('loads, saves and tests the cloud model configuration', async () => {
+    const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/api/v2/cloud/settings')) {
+        return json({
+          base_url: 'https://cloud.example.com',
+          token_set: true,
+          configured: true,
+        });
+      }
+      if (url.endsWith('/api/v2/cloud/model-config/test')) {
+        return json({
+          ok: true,
+          code: null,
+          message: 'model call succeeded',
+          provider: 'anthropic',
+          model: 'claude-sonnet-4-5',
+          latency_ms: 840,
+        });
+      }
+      if (url.includes('/api/v2/cloud/model-config')) {
+        if (init?.method === 'PUT') {
+          const patch = JSON.parse(String(init.body));
+          return json({
+            config: {
+              ...MODEL_CONFIG,
+              ...patch,
+              api_key_set: Boolean(patch.api_key) || MODEL_CONFIG.api_key_set,
+              api_key_hint: '••••new4',
+              source: 'saved',
+            },
+          });
+        }
+        return json({ config: MODEL_CONFIG });
+      }
+      return json({}, 404);
+    });
+
+    render(<CloudExecutionSettings />);
+    const provider = await screen.findByTestId('cloud-model-provider');
+    expect(provider).toHaveValue('anthropic');
+    expect(screen.getByTestId('cloud-model-name')).toHaveValue(
+      'deepseek-v4.1-flash',
+    );
+    expect(screen.getByTestId('cloud-model-api-key')).toHaveAttribute(
+      'placeholder',
+      expect.stringContaining('••••a1b2'),
+    );
+
+    fireEvent.change(screen.getByTestId('cloud-model-name'), {
+      target: { value: 'claude-sonnet-4-5' },
+    });
+    fireEvent.change(screen.getByTestId('cloud-reasoning-effort'), {
+      target: { value: 'high' },
+    });
+    fireEvent.change(screen.getByTestId('cloud-model-api-key'), {
+      target: { value: 'sk-new-key' },
+    });
+    fireEvent.click(screen.getByTestId('cloud-model-save'));
+
+    await waitFor(() => {
+      const put = fetchMock.mock.calls.find(
+        ([url, init]) =>
+          String(url).includes('/api/v2/cloud/model-config') &&
+          (init as RequestInit | undefined)?.method === 'PUT',
+      );
+      expect(put).toBeTruthy();
+      expect(JSON.parse(String((put![1] as RequestInit).body))).toMatchObject({
+        provider: 'anthropic',
+        model: 'claude-sonnet-4-5',
+        reasoning_effort: 'high',
+        api_key: 'sk-new-key',
+      });
+    });
+    expect(await screen.findByText('Model configuration saved')).toBeInTheDocument();
+    expect(screen.getByTestId('cloud-model-api-key')).toHaveValue('');
+
+    fireEvent.click(screen.getByTestId('cloud-model-test'));
+    expect(
+      await screen.findByText(/Model call succeeded: claude-sonnet-4-5 \(840 ms\)/),
     ).toBeInTheDocument();
   });
 });

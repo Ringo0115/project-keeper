@@ -81,7 +81,10 @@ Compose 会启动：
 
 ### 3.1 Worker 的模型配置与密钥隔离
 
-任务 Agent 在 Worker（Docker 模式则在任务容器）里运行，需要模型 Provider 配置。Compose 从宿主环境读取以下变量：
+任务 Agent 在 Worker（Docker 模式则在任务容器）里运行，需要模型 Provider 配置。现在有**两层来源**：
+
+1. **云端模型配置（推荐，运行时改）**：保存在控制面数据库 `cloud_model_config`，在本地 keeper「设置 → 可用能力 → 云端执行 → 云端模型配置」里修改（见 §4）。保存后即生效：Worker 在每个新任务开始时读取配置；`llm-proxy` 每次请求读取配置（5 秒短缓存）。**不用重启容器、不用 SSH**。不是每个任务/项目单独配置，整套云端共用一份。
+2. **环境变量（初始值 / 回落）**：数据库里某字段为空时回落到下面的环境变量，所以已有部署不保存也能继续跑。
 
 ```bash
 export KEEPER_PROVIDER=anthropic
@@ -91,11 +94,16 @@ export KEEPER_MODEL=deepseek-v4.1-flash
 export KEEPER_MAX_TOKENS=8192
 export KEEPER_MAX_STEPS=30
 export KEEPER_CONTEXT_WINDOW=65536
+export KEEPER_REASONING_EFFORT=off   # off / low / medium / high
 ```
 
-`KEEPER_BASE_URL` / `KEEPER_API_KEY` 只传给 `llm-proxy`；Worker 拿到 `KEEPER_CLOUD_LLM_PROXY_URL` 后，启动任务容器时只注入代理地址和占位 Key（`keeper-proxy-placeholder`），不会把真 Key 放进容器。代理会删掉客户端带来的鉴权头，按 `KEEPER_PROVIDER` 换成真实鉴权后再转发，并且只允许模型接口路径。需要自定义鉴权头时设 `KEEPER_CLOUD_LLM_PROXY_AUTH_HEADER` / `KEEPER_CLOUD_LLM_PROXY_AUTH_SCHEME`；允许的路径前缀可用 `KEEPER_CLOUD_LLM_PROXY_ALLOWED_PATHS` 覆盖。
+`KEEPER_REASONING_EFFORT`（思考强度）在各协议上的映射：`openai` 传 `reasoning_effort`；`openai-responses` 传 `reasoning.effort`；`anthropic` 启用扩展思考 `thinking.budget_tokens`（low 2048 / medium 8192 / high 16384，且不超过 `max_tokens - 1024`）；`gemini` 传 `thinking_config.thinking_budget`（low 1024 / medium 4096 / high 16384）。`off` 不发送任何推理参数。
+
+`KEEPER_BASE_URL` / `KEEPER_API_KEY` 只传给 `llm-proxy`（以及控制面用于配置展示和「测试模型调用」）；Worker 拿到 `KEEPER_CLOUD_LLM_PROXY_URL` 后，启动任务容器时只注入代理地址和占位 Key（`keeper-proxy-placeholder`），不会把真 Key 放进容器。代理会删掉客户端带来的鉴权头，按 `KEEPER_PROVIDER` 换成真实鉴权后再转发，并且只允许模型接口路径。需要自定义鉴权头时设 `KEEPER_CLOUD_LLM_PROXY_AUTH_HEADER` / `KEEPER_CLOUD_LLM_PROXY_AUTH_SCHEME`；允许的路径前缀可用 `KEEPER_CLOUD_LLM_PROXY_ALLOWED_PATHS` 覆盖。
 
 也可写进 `deploy/cloud/.env` 后 `docker compose up -d`。已验证的 OpenAI 兼容 / Anthropic 兼容端点均可按 `KEEPER_PROVIDER` 切换。
+
+> 在界面保存的 `KEEPER_API_KEY` 存在云端控制面数据库里（与 `cloud_tasks.repo_url` 同级敏感，靠限制数据库访问保护）；接口永不返回明文，只返回 `api_key_set` 和末 4 位提示。任务 Agent 仍只通过 `llm-proxy` 拿 Key。
 
 ### 3.2 容器网络与出口
 
@@ -126,12 +134,31 @@ export KEEPER_CONTEXT_WINDOW=65536
 
 ## 4. 本地 keeper 配置
 
+### 4.1 连接控制面
+
 1. 启动本地 keeper Web 服务。
 2. 打开 **设置 → 可用能力 → 云端执行**。
 3. 填写控制面地址（如 `https://cloud.example.com`）和 `KEEPER_CLOUD_TOKEN`，保存。
 4. 点「测试连接」：地址可达且 Token 有效才算通过。
 
 Token 只保存在本机 `~/.keeper/cloud.json`（POSIX 下 0600），接口只返回 `token_set`，不会把明文回传给页面。
+
+### 4.2 云端模型配置
+
+在同一页面的「云端模型配置」里填写（保存到云端控制面，所有云端任务共用）：
+
+| 字段 | 说明 |
+| :--- | :--- |
+| 服务商协议 | `openai` / `openai-responses` / `anthropic` / `gemini` |
+| 上游地址 | 模型服务地址（如 `https://opencode.ai/inference/go/anthropic`） |
+| 服务商 API Key | 只写不读；已保存时占位符显示末 4 位，留空表示不修改 |
+| 模型 | 模型名（如 `deepseek-v4.1-flash`） |
+| 思考强度 | `off` / `low` / `medium` / `high` |
+| 高级 | 单次输出上限（`max_tokens`）、最大步数（`max_steps`）、上下文窗口（`context_window`） |
+
+保存后新任务立即使用新配置，**不需要重启任何容器**；点「测试模型调用」会用已保存的配置发一条最小请求，用来验证地址、Key 和模型名。
+
+对应的控制面接口（`KEEPER_CLOUD_TOKEN` 鉴权）：`GET /api/v1/config`、`PUT /api/v1/config`、`POST /api/v1/config/test`；本地 keeper 代理为 `/api/v2/cloud/model-config` 与 `/api/v2/cloud/model-config/test`。
 
 ## 5. 使用流程
 

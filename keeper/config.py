@@ -28,6 +28,8 @@ DEFAULT_APPROVAL_TIMEOUT = 60.0
 DEFAULT_CONTEXT_WINDOW = 65536
 DEFAULT_RESERVE_TOKENS = 16384
 DEFAULT_KEEP_TOKENS = 20000
+DEFAULT_REASONING_EFFORT = "off"
+REASONING_EFFORTS = {"off", "low", "medium", "high"}
 
 
 @dataclass(frozen=True)
@@ -43,6 +45,7 @@ class Config:
     context_window: int = DEFAULT_CONTEXT_WINDOW
     reserve_tokens: int = DEFAULT_RESERVE_TOKENS
     keep_tokens: int = DEFAULT_KEEP_TOKENS
+    reasoning_effort: str = DEFAULT_REASONING_EFFORT
     memory_auto: bool = True
     cache_retention: str = "short"
     prompt_cache_key_mode: str = "auto"
@@ -156,6 +159,9 @@ def load_config(
     )
     reserve_tokens = _int_env("KEEPER_RESERVE_TOKENS", DEFAULT_RESERVE_TOKENS)
     keep_tokens = _int_env("KEEPER_KEEP_TOKENS", DEFAULT_KEEP_TOKENS)
+    reasoning_effort = _choice_env(
+        "KEEPER_REASONING_EFFORT", REASONING_EFFORTS, DEFAULT_REASONING_EFFORT
+    )
     memory_auto = _bool_env("KEEPER_MEMORY_AUTO", True)
     cache_retention = _choice_env(
         "KEEPER_CACHE_RETENTION", {"none", "short", "long"}, "short"
@@ -200,6 +206,7 @@ def load_config(
         context_window=max(context_window, 1),
         reserve_tokens=max(reserve_tokens, 0),
         keep_tokens=max(keep_tokens, 1),
+        reasoning_effort=reasoning_effort,
         memory_auto=memory_auto,
         cache_retention=cache_retention,
         prompt_cache_key_mode=prompt_cache_key_mode,

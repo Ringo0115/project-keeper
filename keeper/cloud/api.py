@@ -23,6 +23,12 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from keeper.cloud import service
 from keeper.cloud.config import CloudConfig, load_cloud_config
 from keeper.cloud.db import create_db_engine, create_session_factory, init_db
+from keeper.cloud.model_config import (
+    effective_model_config,
+    public_model_config,
+    test_model_config,
+    update_model_config,
+)
 from keeper.cloud.schemas import (
     LogEntryResponse,
     LogsResponse,
@@ -176,6 +182,29 @@ def create_app(
         session: Session = Depends(get_session),
     ) -> TaskDetailResponse:
         return _task_detail(service.cancel_task(session, task_id))
+
+    # ----------------------------------------------------------- model config
+
+    @router.get("/config")
+    def get_config(
+        request: Request,
+        session: Session = Depends(get_session),
+    ) -> dict:
+        return {"config": public_model_config(effective_model_config(session))}
+
+    @router.put("/config")
+    def put_config(
+        payload: dict,
+        session: Session = Depends(get_session),
+    ) -> dict:
+        config = update_model_config(session, payload)
+        return {"config": public_model_config(config)}
+
+    @router.post("/config/test")
+    async def test_config(
+        session: Session = Depends(get_session),
+    ) -> dict:
+        return await test_model_config(effective_model_config(session))
 
     app.include_router(router)
 
