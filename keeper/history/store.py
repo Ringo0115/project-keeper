@@ -102,6 +102,7 @@ class HistoryStore:
             self._current.clear()
             self._by_id.clear()
             self._next_v = 1
+            duplicates = False
             if self.index_path.is_file():
                 with self.index_path.open("r", encoding="utf-8") as handle:
                     for line in handle:
@@ -113,8 +114,15 @@ class HistoryStore:
                         except json.JSONDecodeError:
                             continue
                         if isinstance(record, dict):
+                            v = record.get("v")
+                            if isinstance(v, int) and v in self._by_id:
+                                duplicates = True
                             self._ingest(record)
             self._measure()
+            # A corrupted/duplicated append-only log must not stay bloated on
+            # disk: compact it back to the deduplicated record set once.
+            if duplicates:
+                self._rewrite_index()
 
     def _ingest(self, record: dict[str, Any]) -> None:
         v = record.get("v")
