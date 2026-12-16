@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import os
 import shutil
+import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from keeper.subprocess_flags import hidden_window_kwargs
 from keeper.cloud.runners.base import (
     CommandResult,
     OutputCallback,
@@ -21,7 +24,9 @@ from keeper.cloud.runners.base import (
     SandboxRunner,
     StopCheck,
     Workspace,
+    git_auth_env,
     run_process,
+    split_http_credentials,
 )
 
 CONTAINER_PREFIX = "keeper-cloud-task-"
@@ -72,6 +77,44 @@ def _force_remove(func, path, _exc_info) -> None:
         pass
 
 
+def _parse_user_ids(user: str) -> tuple[int, int] | None:
+    """Numeric ``uid[:gid]`` of a container user; None for names/empty."""
+    raw = (user or "").strip()
+    if not raw:
+        return None
+    uid_part, _, gid_part = raw.partition(":")
+    try:
+        uid = int(uid_part)
+        gid = int(gid_part) if gid_part else uid
+    except ValueError:
+        return None
+    return uid, gid
+
+
+def _prepare_workspace_ownership(root: Path, user: str) -> None:
+    """Make the per-task workspace writable by the non-root container user.
+
+    The Worker normally runs as root (it owns docker.sock), so the directories
+    it creates are root-owned. A task container running as UID 1000 could not
+    clone into them without this hand-off. Best-effort outside root Workers;
+    when the Worker is root a failure is a real setup error and fails closed.
+    """
+    ids = _parse_user_ids(user)
+    if ids is None or not hasattr(os, "chown"):
+        return
+    uid, gid = ids
+    home = root / "keeper-home"
+    try:
+        (home / ".cache").mkdir(parents=True, exist_ok=True)
+        for path in (root, home, home / ".cache"):
+            os.chown(path, uid, gid)
+    except OSError as exc:
+        if hasattr(os, "geteuid") and os.geteuid() == 0:
+            raise RunnerError(
+                f"cannot chown workspace to container user {user}: {exc}"
+            ) from exc
+
+
 class DockerRunner(SandboxRunner):
     name = "docker"
 
@@ -83,6 +126,13 @@ class DockerRunner(SandboxRunner):
         docker_bin: str = "docker",
         clone_timeout_seconds: float = 600,
         network: str = "bridge",
+        user: str = "1000:1000",
+        read_only_rootfs: bool = True,
+        memory: str = "4g",
+        cpus: str = "2",
+        pids_limit: int = 512,
+        llm_proxy_url: str = "",
+        egress_proxy_url: str = "",
     ):
         self.workspace_root = Path(workspace_root)
         self.image = image
@@ -91,6 +141,16 @@ class DockerRunner(SandboxRunner):
         # 容器网络策略：Docker 层面能给的断网/隔离入口。``none`` 完全断网，
         # 也可以指向只连受控出口代理的 Docker network。
         self.network = network
+        # 容器加固：默认普通账号；空 user 表示跟 Worker 同 UID。
+        self.user = user
+        self.read_only_rootfs = read_only_rootfs
+        self.memory = memory
+        self.cpus = cpus
+        self.pids_limit = pids_limit
+        # 设置后不把真 KEEPER_API_KEY 传进容器，只传代理地址和假 Key。
+        self.llm_proxy_url = llm_proxy_url.rstrip("/")
+        # 设置后任务容器走出口代理；网络必须是 internal，否则拒绝启动。
+        self.egress_proxy_url = egress_proxy_url.rstrip("/")
 
     # ------------------------------------------------------------------ prepare
 
@@ -107,13 +167,20 @@ class DockerRunner(SandboxRunner):
         if root.exists():
             shutil.rmtree(root, onerror=_force_remove)
         root.mkdir(parents=True, exist_ok=True)
-        workspace = Workspace(root=root, repo=root / "repo", container=container_name(task_id))
+        clean_url, auth_header = split_http_credentials(repo_url)
+        workspace = Workspace(
+            root=root,
+            repo=root / "repo",
+            container=container_name(task_id),
+            auth_header=auth_header,
+        )
         clone_timeout = self.clone_timeout_seconds
         if timeout_seconds is not None:
             clone_timeout = max(1.0, min(clone_timeout, timeout_seconds))
 
         # 同名容器可能来自上次崩溃；先清掉再起新的。
         try:
+            _prepare_workspace_ownership(root, self._container_user())
             self._start_container(workspace, task_id)
             clone = self.run_command(
                 workspace,
@@ -126,9 +193,10 @@ class DockerRunner(SandboxRunner):
                     "--branch",
                     base_branch,
                     "--",
-                    repo_url,
+                    clean_url,
                     CONTAINER_REPO,
                 ],
+                env=git_auth_env(auth_header),
                 timeout_seconds=clone_timeout,
             )
             if not clone.ok:
@@ -160,13 +228,96 @@ class DockerRunner(SandboxRunner):
 
     # ---------------------------------------------------------------- container
 
+    def _container_user(self) -> str:
+        user = self.user
+        if not user and hasattr(os, "getuid"):
+            user = f"{os.getuid()}:{os.getgid()}"
+        return user
+
+    def _no_proxy(self) -> str:
+        hosts = ["llm-proxy", "localhost", "127.0.0.1", "::1"]
+        if self.llm_proxy_url:
+            hostname = urlsplit(self.llm_proxy_url).hostname
+            if hostname and hostname not in hosts:
+                hosts.insert(0, hostname)
+        return ",".join(hosts)
+
     def _start_container(self, workspace: Workspace, task_id: str) -> None:
+        if self.egress_proxy_url:
+            network = self._docker(
+                ["network", "inspect", "--format", "{{.Internal}}", self.network]
+            )
+            if (
+                network is None
+                or not network.ok
+                or (network.stdout or "").strip().lower() != "true"
+            ):
+                raise RunnerError(
+                    f"network {self.network!r} must be an internal Docker network "
+                    "when the egress proxy is enabled"
+                )
         self._docker(["rm", "-f", workspace.container])
         env_args: list[str] = []
+        proxy_keys = {
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "NO_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "no_proxy",
+        }
         for name in AGENT_ENV_KEYS:
+            if self.llm_proxy_url and name in ("KEEPER_BASE_URL", "KEEPER_API_KEY"):
+                continue
+            if self.egress_proxy_url and name in proxy_keys:
+                continue
             value = os.environ.get(name)
             if value:
                 env_args += ["-e", f"{name}={value}"]
+        if self.llm_proxy_url:
+            env_args += [
+                "-e",
+                f"KEEPER_BASE_URL={self.llm_proxy_url}",
+                "-e",
+                "KEEPER_API_KEY=keeper-proxy-placeholder",
+            ]
+        if self.egress_proxy_url:
+            no_proxy = self._no_proxy()
+            for name in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
+                env_args += ["-e", f"{name}={self.egress_proxy_url}"]
+            for name in ("NO_PROXY", "no_proxy"):
+                env_args += ["-e", f"{name}={no_proxy}"]
+        env_args += [
+            "-e",
+            f"HOME={CONTAINER_ROOT}/keeper-home",
+            "-e",
+            f"XDG_CACHE_HOME={CONTAINER_ROOT}/keeper-home/.cache",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+        ]
+
+        hardening: list[str] = [
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+        ]
+        user = self._container_user()
+        if user:
+            hardening += ["--user", user]
+        if self.read_only_rootfs:
+            hardening += [
+                "--read-only",
+                "--tmpfs",
+                "/tmp:rw,nosuid,noexec,size=1g",
+            ]
+        if self.memory:
+            hardening += ["--memory", self.memory, "--memory-swap", self.memory]
+        if self.cpus:
+            hardening += ["--cpus", self.cpus]
+        if self.pids_limit > 0:
+            hardening += ["--pids-limit", str(self.pids_limit)]
+
         result = run_process(
             [
                 self.docker_bin,
@@ -175,6 +326,7 @@ class DockerRunner(SandboxRunner):
                 "--init",
                 "--network",
                 self.network,
+                *hardening,
                 "--name",
                 workspace.container,
                 "--label",
@@ -223,6 +375,11 @@ class DockerRunner(SandboxRunner):
             "KEEPER_FILE_HISTORY": "0",
             "KEEPER_MEMORY_AUTO": "0",
             "GIT_TERMINAL_PROMPT": "0",
+            # 只读根文件系统下，把 HOME / 缓存放到工作区，pip --user、
+            # git 读取 ~/.gitconfig 之类都还能用。
+            "HOME": home,
+            "XDG_CACHE_HOME": f"{home}/.cache",
+            "PYTHONDONTWRITEBYTECODE": "1",
         }
 
     # ------------------------------------------------------------------ command
@@ -267,10 +424,13 @@ class DockerRunner(SandboxRunner):
         self, workspace: Workspace, args: list[str], *, timeout_seconds: float = 300
     ) -> CommandResult:
         command = ["git", "-C", CONTAINER_REPO, *args]
+        env = {"GIT_TERMINAL_PROMPT": "0"}
+        if args and args[0] == "push" and workspace.auth_header:
+            env.update(git_auth_env(workspace.auth_header))
         result = self.run_command(
             workspace,
             command,
-            env={"GIT_TERMINAL_PROMPT": "0"},
+            env=env,
             timeout_seconds=timeout_seconds,
         )
         if not result.ok:
@@ -297,21 +457,28 @@ class DockerRunner(SandboxRunner):
             pass
 
     def snapshot(self, workspace: Workspace, *, label: str) -> list[Path]:
-        """失败现场：diff + 未跟踪文件清单，存到工作区外的 snapshots 目录。"""
+        """失败现场：补丁（含新建文件内容）+ 文件清单，存到工作区外的 snapshots 目录。
+
+        直接读宿主机上的任务工作区（它就是容器的 bind mount），所以即使
+        超时/取消时容器已经被杀、``docker exec`` 进不去，现场也能保存。
+        """
         safe = "".join(
             char if char.isalnum() or char in "._-" else "_" for char in label
         )
         directory = self.workspace_root / "_snapshots"
         directory.mkdir(parents=True, exist_ok=True)
+        if not workspace.repo.exists():
+            return []
         saved: list[Path] = []
+        # 标记未跟踪文件为 intent-to-add，让 git diff 把新文件内容也带进补丁。
+        self._host_git(workspace, ["add", "-N", "--", "."])
         commands = (
-            (".patch", ["git", "-C", CONTAINER_REPO, "diff", "--binary", "--no-color"]),
-            (".status", ["git", "-C", CONTAINER_REPO, "status", "--porcelain"]),
+            (".patch", ["diff", "--binary", "--no-color"]),
+            (".status", ["status", "--porcelain"]),
         )
-        for suffix, command in commands:
-            try:
-                result = self.run_command(workspace, command, timeout_seconds=120)
-            except RunnerError:
+        for suffix, args in commands:
+            result = self._host_git(workspace, args)
+            if result is None:
                 continue
             text = result.stdout or ""
             if len(text) > SNAPSHOT_LIMIT:
@@ -320,6 +487,33 @@ class DockerRunner(SandboxRunner):
             path.write_text(text, encoding="utf-8")
             saved.append(path)
         return saved
+
+    def _host_git(
+        self, workspace: Workspace, args: list[str], *, timeout_seconds: float = 120
+    ) -> subprocess.CompletedProcess[str] | None:
+        """在宿主机上直接对任务工作区跑 git（不经容器）。"""
+        command = [
+            "git",
+            "-c",
+            "safe.directory=*",
+            "-C",
+            str(workspace.repo),
+            *args,
+        ]
+        try:
+            return subprocess.run(
+                command,
+                cwd=str(workspace.repo),
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout_seconds,
+                **hidden_window_kwargs(),
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
 
     # ------------------------------------------------------------------ helpers
 

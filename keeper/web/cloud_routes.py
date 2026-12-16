@@ -521,8 +521,11 @@ def register_cloud_routes(app: FastAPI) -> None:
         ):
             raise HTTPException(status_code=400, detail="acceptance_criteria must be a list of strings")
         worker_type = body.get("worker_type") or "docker"
-        if worker_type not in ("docker", "local_dir"):
-            raise HTTPException(status_code=400, detail="invalid worker_type")
+        if worker_type != "docker":
+            raise HTTPException(
+                status_code=400,
+                detail="only docker worker_type is supported",
+            )
         title = body.get("title") or ""
         if not isinstance(title, str):
             raise HTTPException(status_code=400, detail="title must be a string")

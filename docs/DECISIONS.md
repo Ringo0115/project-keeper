@@ -85,6 +85,7 @@
 | D-072 | 2026-12-14 | Windows 本地 shell 接入受限令牌写边界 | accepted |
 | D-073 | 2026-12-14 | Windows 作业对象补内存 / 进程数 / CPU 限额 | accepted |
 | D-074 | 2026-12-14 | worktree 状态还原：显式丢弃会话 worktree | accepted |
+| D-075 | 2026-12-14 | 云端任务容器加固与资源上限 | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1467,3 +1468,19 @@
 - 已知限制：只适用于 git 项目且会话本身用了 keeper worktree（worktree 目前仍是会话创建时的可选工作目录，不是默认）；Web 前端按钮尚未接入，目前通过 API / CLI 调用；丢弃后会话历史仍在，但文件改动已不存在。
 - 取代：无。
 - 链接：[worktrees.py](../keeper/worktrees.py) · [app.py](../keeper/web/app.py) · [cli.py](../keeper/cli.py) · [test_worktrees.py](../tests/test_worktrees.py)
+
+## D-075 云端任务容器加固与资源上限
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：云端任务容器此前是默认 `docker run`：root、根文件系统可写、没有 CPU / 内存 / 进程数上限，一个任务能拖垮 Worker 宿主机。文档第 2、3 条在远端需要这些显式配置。
+- 结论：
+  1. `DockerRunner` 默认加 `--cap-drop ALL`、`--security-opt no-new-privileges`、`--user 1000:1000`（普通账号）、`--read-only` 根文件系统 + `/tmp` tmpfs。
+  2. 默认资源上限：`--memory 4g` / `--memory-swap 4g`、`--cpus 2`、`--pids-limit 512`；`KEEPER_CLOUD_DOCKER_*` 环境变量可覆盖。
+  3. 只读根文件系统下，Agent 的 `HOME` / `XDG_CACHE_HOME` 指到 `/workspace/keeper-home`，`PYTHONDONTWRITEBYTECODE=1`。
+  4. `KEEPER_CLOUD_DOCKER_USER` 默认 `1000:1000`；Worker 在 prepare 阶段把任务工作区与 `keeper-home` 改属主给该用户（Worker 为 root 时失败即任务失败）。显式设为空才退回 Worker 自己的 UID。
+- 理由：这些是 Docker 原生能力，不需要改 agent 或镜像；默认开启才能让“云端任务”本身是安全的，而不是依赖部署方记得加参数。
+- 影响：`keeper/cloud/config.py`、`keeper/cloud/runners/docker_runner.py`、`keeper/cloud/worker_tasks.py`、`docs/CLOUD_EXECUTION.md`、`tests/test_cloud_control_plane.py`、`tests/test_cloud_docker_runner.py`。
+- 已知限制：没有开 user namespace（Docker daemon 级配置，且会改变 bind mount 属主）；只读根文件系统会挡住往 site-packages 的 `pip install`，需要 `--user` 安装或关闭只读；没有自定义 seccomp 策略；网络仍由 `KEEPER_CLOUD_DOCKER_NETWORK` 决定，默认 `bridge` 仍是通的。
+- 取代：无。
+- 链接：[docker_runner.py](../keeper/cloud/runners/docker_runner.py) · [config.py](../keeper/cloud/config.py) · [CLOUD_EXECUTION.md](CLOUD_EXECUTION.md)

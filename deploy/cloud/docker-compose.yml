@@ -18,15 +18,24 @@ x-cloud-env: &cloud-env
   KEEPER_CLOUD_WORKSPACE_ROOT: ${KEEPER_CLOUD_WORKSPACE_DIR:-/srv/keeper-cloud/workspaces}
   KEEPER_CLOUD_WORKER_TYPE: ${KEEPER_CLOUD_WORKER_TYPE:-docker}
   KEEPER_CLOUD_TASK_IMAGE: ${KEEPER_CLOUD_TASK_IMAGE:-keeper-cloud-worker:latest}
+  # 任务容器以普通账号运行（Worker 以 root 建好工作区后会改属主）。
+  KEEPER_CLOUD_DOCKER_USER: ${KEEPER_CLOUD_DOCKER_USER:-1000:1000}
+  # 任务容器只连任务网络，模型请求经 llm-proxy 转发（真 Key 不在 Worker / 容器里）。
+  KEEPER_CLOUD_DOCKER_NETWORK: ${KEEPER_CLOUD_DOCKER_NETWORK:-keeper-task-net}
+  KEEPER_CLOUD_LLM_PROXY_URL: ${KEEPER_CLOUD_LLM_PROXY_URL:-http://llm-proxy:8787}
+  KEEPER_CLOUD_EGRESS_PROXY_URL: ${KEEPER_CLOUD_EGRESS_PROXY_URL:-http://egress-proxy:8888}
   # Agent / model settings. The worker forwards this whitelist into each task
   # container; control-plane secrets (token, DB, broker) are NOT forwarded.
   KEEPER_PROVIDER: ${KEEPER_PROVIDER:-}
-  KEEPER_BASE_URL: ${KEEPER_BASE_URL:-}
-  KEEPER_API_KEY: ${KEEPER_API_KEY:-}
   KEEPER_MODEL: ${KEEPER_MODEL:-}
   KEEPER_MAX_TOKENS: ${KEEPER_MAX_TOKENS:-8192}
   KEEPER_MAX_STEPS: ${KEEPER_MAX_STEPS:-30}
   KEEPER_CONTEXT_WINDOW: ${KEEPER_CONTEXT_WINDOW:-65536}
+
+x-llm-proxy-env: &llm-proxy-env
+  KEEPER_PROVIDER: ${KEEPER_PROVIDER:-}
+  KEEPER_BASE_URL: ${KEEPER_BASE_URL:-}
+  KEEPER_API_KEY: ${KEEPER_API_KEY:-}
 
 services:
   postgres:
@@ -75,6 +84,41 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
+  llm-proxy:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile.api
+    command:
+      - uvicorn
+      - keeper.cloud.llm_proxy:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8787"
+    environment:
+      <<: *llm-proxy-env
+    networks:
+      default: {}
+      task: {}
+    restart: unless-stopped
+
+  egress-proxy:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile.api
+    command:
+      - python
+      - -m
+      - keeper.cloud.egress_proxy
+    environment:
+      KEEPER_CLOUD_EGRESS_ALLOWED_HOSTS: ${KEEPER_CLOUD_EGRESS_ALLOWED_HOSTS:-}
+      KEEPER_CLOUD_EGRESS_ALLOWED_PORTS: ${KEEPER_CLOUD_EGRESS_ALLOWED_PORTS:-80,443}
+    networks:
+      default: {}
+      task: {}
+    restart: unless-stopped
+
   celery-worker:
     build:
       context: ../..
@@ -119,6 +163,13 @@ services:
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
+
+networks:
+  # 任务容器只加入这个内部网络：没有直连外网的路，只能访问同网络的
+  # llm-proxy / egress-proxy，也碰不到 default 网络里的 postgres / rabbitmq / cloud-api。
+  task:
+    name: keeper-task-net
+    internal: true
 
 volumes:
   pgdata:

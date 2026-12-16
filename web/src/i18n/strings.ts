@@ -1927,6 +1927,7 @@ export const STRINGS = {
   "global.permissionMode.description": { en: "How much the agent may do without asking. Higher modes widen the file-system boundary; the dangerous-command blocklist stays in force.", zh: "Agent 可以不经询问做多少事。更高权限只放宽文件访问范围，危险命令黑名单始终生效。" },
   "global.permissionMode.readOnly": { en: "Read-only", zh: "只读" },
   "global.permissionMode.workspaceWrite": { en: "Project write", zh: "项目内写" },
+  "global.permissionMode.workspaceWriteWorktree": { en: "Project write (worktree)", zh: "项目内写（启用 worktree）" },
   "global.permissionMode.fullAccess": { en: "Full access", zh: "完全访问" },
   "appearance.title": { en: "Appearance", zh: "外观" },
   "appearance.option.system": { en: "System", zh: "跟随系统" },

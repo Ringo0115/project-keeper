@@ -10,6 +10,7 @@ M3 的 ``LocalDirRunner`` 用宿主机临时目录；M4 的 ``DockerRunner`` 每
 
 from __future__ import annotations
 
+import base64
 import queue
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from keeper.process_kill import kill_process_tree
 from keeper.subprocess_flags import hidden_window_kwargs
@@ -41,6 +43,8 @@ class Workspace:
     repo: Path
     base_sha: str = ""
     container: str = ""
+    # Only kept in Worker memory; injected into git only for clone/push.
+    auth_header: str = field(default="", repr=False)
 
 
 @dataclass
@@ -56,6 +60,40 @@ class CommandResult:
     @property
     def ok(self) -> bool:
         return self.exit_code == 0 and not self.timed_out and not self.cancelled
+
+
+def split_http_credentials(url: str) -> tuple[str, str]:
+    """Split ``user:token@`` out of an HTTP(S) URL into a clean URL + Basic header.
+
+    Non-HTTP URLs (local paths, file://, ssh) are returned unchanged.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url, ""
+    if parts.scheme.lower() not in {"http", "https"} or parts.username is None:
+        return url, ""
+    username = unquote(parts.username or "")
+    password = unquote(parts.password or "")
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = f"{host}:{parts.port}" if parts.port else host
+    clean = urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+    token = base64.b64encode(f"{username}:{password}".encode("utf-8")).decode("ascii")
+    return clean, f"Authorization: Basic {token}"
+
+
+def git_auth_env(auth_header: str) -> dict[str, str]:
+    """Temporary git config env for one command (never written to .git/config)."""
+    if not auth_header:
+        return {}
+    return {
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.extraHeader",
+        "GIT_CONFIG_VALUE_0": auth_header,
+    }
 
 
 class RunnerError(Exception):
@@ -254,5 +292,7 @@ __all__ = [
     "StopCheck",
     "Workspace",
     "agent_env_for",
+    "git_auth_env",
     "run_process",
+    "split_http_credentials",
 ]

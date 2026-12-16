@@ -22,6 +22,13 @@ DEFAULT_MULTI_USER = False
 DEFAULT_DOCKER_BIN = "docker"
 DEFAULT_TASK_IMAGE = "keeper-cloud-worker:latest"
 DEFAULT_DOCKER_NETWORK = "bridge"
+DEFAULT_DOCKER_USER = "1000:1000"  # 普通账号；空 = 跟 Worker 同 UID
+DEFAULT_DOCKER_READ_ONLY = True
+DEFAULT_DOCKER_MEMORY = "4g"
+DEFAULT_DOCKER_CPUS = "2"
+DEFAULT_DOCKER_PIDS_LIMIT = 512
+DEFAULT_LLM_PROXY_URL = ""
+DEFAULT_EGRESS_PROXY_URL = ""
 DEFAULT_KEEP_FAILED_WORKSPACES = False
 DEFAULT_REAP_INTERVAL_SECONDS = 30
 
@@ -48,6 +55,16 @@ class CloudConfig:
     task_image: str = DEFAULT_TASK_IMAGE
     # docker run --network 的值；生产可用 none 或只连受控代理网络。
     docker_network: str = DEFAULT_DOCKER_NETWORK
+    # 容器加固：非 root、只读根文件系统、资源上限。
+    docker_user: str = DEFAULT_DOCKER_USER
+    docker_read_only: bool = DEFAULT_DOCKER_READ_ONLY
+    docker_memory: str = DEFAULT_DOCKER_MEMORY
+    docker_cpus: str = DEFAULT_DOCKER_CPUS
+    docker_pids_limit: int = DEFAULT_DOCKER_PIDS_LIMIT
+    # 模型出口代理地址；设置后任务容器只拿代理地址和假 Key。
+    llm_proxy_url: str = DEFAULT_LLM_PROXY_URL
+    # 通用出口代理地址；设置后任务容器只许经代理访问白名单域名，且网络必须 internal。
+    egress_proxy_url: str = DEFAULT_EGRESS_PROXY_URL
     # 失败时保留宿主工作区目录（容器仍会删除）；默认只留快照。
     keep_failed_workspaces: bool = DEFAULT_KEEP_FAILED_WORKSPACES
     reap_interval_seconds: int = DEFAULT_REAP_INTERVAL_SECONDS
@@ -98,6 +115,27 @@ def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
         docker_network=source.get(
             "KEEPER_CLOUD_DOCKER_NETWORK", DEFAULT_DOCKER_NETWORK
         ),
+        docker_user=source.get("KEEPER_CLOUD_DOCKER_USER", DEFAULT_DOCKER_USER),
+        docker_read_only=_bool_env(
+            source,
+            "KEEPER_CLOUD_DOCKER_READ_ONLY",
+            DEFAULT_DOCKER_READ_ONLY,
+        ),
+        docker_memory=source.get(
+            "KEEPER_CLOUD_DOCKER_MEMORY", DEFAULT_DOCKER_MEMORY
+        ),
+        docker_cpus=source.get("KEEPER_CLOUD_DOCKER_CPUS", DEFAULT_DOCKER_CPUS),
+        docker_pids_limit=_int_env(
+            source,
+            "KEEPER_CLOUD_DOCKER_PIDS_LIMIT",
+            DEFAULT_DOCKER_PIDS_LIMIT,
+        ),
+        llm_proxy_url=source.get(
+            "KEEPER_CLOUD_LLM_PROXY_URL", DEFAULT_LLM_PROXY_URL
+        ).rstrip("/"),
+        egress_proxy_url=source.get(
+            "KEEPER_CLOUD_EGRESS_PROXY_URL", DEFAULT_EGRESS_PROXY_URL
+        ).rstrip("/"),
         keep_failed_workspaces=_bool_env(
             source,
             "KEEPER_CLOUD_KEEP_FAILED_WORKSPACES",

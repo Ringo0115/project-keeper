@@ -122,7 +122,7 @@ export interface DispatchPayload {
   title: string;
   prompt: string;
   acceptance_criteria: string[];
-  worker_type?: 'docker' | 'local_dir';
+  worker_type?: 'docker';
   base_branch?: string;
 }
 

@@ -284,6 +284,24 @@ def test_dispatch_sends_metadata_and_masks_response(repo, monkeypatch):
     assert payload["worker_type"] == "docker"
 
 
+def test_dispatch_rejects_local_dir_worker_type(repo, monkeypatch):
+    project = register_project(repo.project, project_id=_project_id())
+    fake = FakeCloud()
+    monkeypatch.setattr(cloud_routes, "_cloud_client", lambda: fake)
+
+    response = _client().post(
+        "/api/v2/cloud/tasks",
+        json={
+            "project_id": project.id,
+            "client_request_id": "r1",
+            "prompt": "fix",
+            "worker_type": "local_dir",
+        },
+    )
+    assert response.status_code == 400
+    assert fake.calls == []
+
+
 def test_dispatch_allows_dirty_worktree_with_warning(repo, monkeypatch):
     project = register_project(repo.project, project_id=_project_id())
     (repo.project / "dirty.txt").write_text("dirty\n", encoding="utf-8")

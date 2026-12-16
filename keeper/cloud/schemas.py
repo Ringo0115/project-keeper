@@ -11,7 +11,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-WorkerType = Literal["docker", "local_dir"]
+WorkerType = Literal["docker"]
 
 
 class TaskCreateRequest(BaseModel):

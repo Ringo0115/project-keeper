@@ -34,7 +34,6 @@ from keeper.cloud.models import (
 )
 from keeper.cloud.runners.base import CommandResult, RunnerError, SandboxRunner, Workspace
 from keeper.cloud.runners.docker_runner import DockerRunner
-from keeper.cloud.runners.local_dir import LocalDirRunner
 
 HEARTBEAT_INTERVAL_SECONDS = 15
 ACTIVE_ATTEMPT_STATUSES = (
@@ -690,14 +689,19 @@ def run_cloud_task(
 
 
 def build_runner(worker_type: str, config: CloudConfig) -> SandboxRunner:
-    if worker_type == "local_dir":
-        return LocalDirRunner(config.workspace_root)
     if worker_type == "docker":
         return DockerRunner(
             config.workspace_root,
             image=config.task_image,
             docker_bin=config.docker_bin,
             network=config.docker_network,
+            user=config.docker_user,
+            read_only_rootfs=config.docker_read_only,
+            memory=config.docker_memory,
+            cpus=config.docker_cpus,
+            pids_limit=config.docker_pids_limit,
+            llm_proxy_url=config.llm_proxy_url,
+            egress_proxy_url=config.egress_proxy_url,
         )
     raise RunnerError(f"unsupported worker_type: {worker_type!r}")
 

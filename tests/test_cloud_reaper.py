@@ -43,7 +43,7 @@ def cloud(tmp_path):
     engine.dispose()
 
 
-def _create(cloud, *, worker_type="local_dir"):
+def _create(cloud, *, worker_type="docker"):
     request = TaskCreateRequest(
         client_request_id=uuid.uuid4().hex,
         repo_url="https://example.com/a/b.git",
@@ -151,7 +151,7 @@ def test_late_finish_does_not_overwrite_worker_lost(cloud):
         task_id=task_id,
         attempt_id=attempt_id,
         attempt_no=1,
-        worker_type="local_dir",
+        worker_type="docker",
         repo_url="https://example.com/a/b.git",
         base_branch="main",
         target_branch="keeper/task-123456",

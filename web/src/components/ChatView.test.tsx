@@ -105,6 +105,9 @@ let runStatusTerminalEvent: unknown = null;
 // a test can answer only for the session it scopes to). Default: none pending.
 let pendingApprovalResponder: (path: string) => unknown = () => ({ pending: false });
 
+// Session worktree: GET /projects/{pid}/worktrees. Default unavailable.
+let worktreeOptionsResponse: unknown = { available: false };
+
 // Spec 138: GET /projects/{pid}/left-off.
 let leftOffResponse: unknown = { last_time: null, unfinished: [] };
 // Spec 153: GET /projects/{pid}/imported-notes.
@@ -200,6 +203,9 @@ vi.mock('../config', () => ({
     }
     if (!opts?.method && path === '/api/v2/settings/sub-agents') return subAgentSettingsResponse;
     if (!opts?.method && path === '/api/v2/settings') return settingsResponse;
+    if (!opts?.method && /\/projects\/[^/]+\/worktrees$/.test(path)) {
+      return worktreeOptionsResponse;
+    }
     if (!opts?.method && path.endsWith('/context')) return contextResponse;
     if (!opts?.method && path.endsWith('/stats')) return statsResponse;
     // M6 cloud execution proxies.
@@ -427,6 +433,7 @@ vi.mock('./StreamingMessage', async (importOriginal) => {
 
 import { __resetFileHistoryStores } from '../hooks/useFileHistory';
 import { __resetConversationModels } from '../hooks/useConversationModels';
+import { __resetPermissionModeForTests } from '../hooks/usePermissionMode';
 import { setAgentAvailability } from '../hooks/useAgentAvailability';
 import ChatView, {
   appendLiveReasoning,
@@ -490,6 +497,7 @@ beforeEach(() => {
   runStatusHolder = null;
   runStatusTerminalEvent = null;
   pendingApprovalResponder = () => ({ pending: false });
+  worktreeOptionsResponse = { available: false };
   leftOffResponse = { last_time: null, unfinished: [] };
   importedNotesResponse = { agent: 'claude-code', count: 0, folded: false, index_path: 'keeper/imported/claude-code/INDEX.md' };
   sessionsListResponse = [];
@@ -508,6 +516,7 @@ beforeEach(() => {
   contextResponse = [];
   statsResponse = null;
   __resetConversationModels();
+  __resetPermissionModeForTests();
   __resetForkSendsForTests();
   __resetFileHistoryStores();
   __clearSkillCatalogCacheForTests();
@@ -7623,6 +7632,33 @@ describe('Layout 2b composer', () => {
       { path: '/api/v2/settings', body: { permission_mode: 'full-access' } },
     ]);
     expect(access().getAttribute('data-level')).toBe('full-access');
+  });
+
+  it('splits project write into project folder and worktree for a new session', async () => {
+    worktreeOptionsResponse = { available: true, can_create: true, worktrees: [] };
+    await renderChat({ sessionId: 's1', agents: WORKERS });
+    await flushEffects();
+    const access = () => container.querySelector('[data-testid="composer-access"]') as HTMLButtonElement;
+    const items = () => Array.from(container.querySelectorAll('[role="menuitemradio"]')) as HTMLButtonElement[];
+    expect(access().getAttribute('data-level')).toBe('workspace-write');
+    await act(async () => { access().click(); });
+    expect(items().map((i) => i.textContent)).toEqual([
+      'Read-only',
+      'Project write',
+      'Project write (worktree)',
+      'Full access',
+    ]);
+    await act(async () => { items()[2].click(); });
+    await flushEffects();
+    expect(access().getAttribute('data-level')).toBe('workspace-write-worktree');
+    expect(settingsPutCalls).toEqual([]);
+    expect(container.querySelector('[data-testid="composer-folder"]')?.getAttribute('data-kind')).toBe('new');
+    await act(async () => { access().click(); });
+    const plain = items().find((i) => i.textContent === 'Project write') as HTMLButtonElement;
+    await act(async () => { plain.click(); });
+    await flushEffects();
+    expect(access().getAttribute('data-level')).toBe('workspace-write');
+    expect(container.querySelector('[data-testid="composer-folder"]')?.getAttribute('data-kind')).toBe('project');
   });
 
   it('no workers installed: no agent picker, the rest of the row stays', async () => {

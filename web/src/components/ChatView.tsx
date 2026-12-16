@@ -80,7 +80,7 @@ import { useSessions } from '../hooks/useSessions';
 import { effectiveChecked, markChecked } from '../hooks/useSeenReplies';
 import { seenKey } from '../utils/sessionUnread';
 import SessionStatsBar from './SessionStatsBar';
-import AccessLevelSelect from './AccessLevelSelect';
+import AccessLevelSelect, { type AccessLevel } from './AccessLevelSelect';
 import {
   setPermissionMode,
   usePermissionMode,
@@ -1834,6 +1834,28 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   }, [sessionId]);
   const canPickFolder = !sessionHasMessages && !worktree && !worktreeFixed;
   const worktreeOptions = useWorktreeOptions(projectId, canPickFolder);
+  // Project write comes in two flavours for a new session: the project
+  // folder itself, or a fresh keeper worktree. The permission mode stays
+  // workspace-write; the worktree choice rides on the first send.
+  const showWorktreeSplit = canPickFolder && worktreeOptions?.can_create === true;
+  const accessValue: AccessLevel =
+    showWorktreeSplit && permissionMode === 'workspace-write'
+      && worktreeChoice.kind !== 'project'
+      ? 'workspace-write-worktree'
+      : permissionMode;
+  const handleAccessChange = useCallback(async (next: AccessLevel) => {
+    if (next === 'workspace-write-worktree') {
+      setWorktreeChoice({ kind: 'new' });
+      if (permissionMode === 'workspace-write') return true;
+      return handlePermissionChange('workspace-write');
+    }
+    if (next === 'workspace-write') {
+      if (canPickFolder) setWorktreeChoice({ kind: 'project' });
+      if (permissionMode === 'workspace-write') return true;
+      return handlePermissionChange('workspace-write');
+    }
+    return handlePermissionChange(next);
+  }, [permissionMode, canPickFolder, handlePermissionChange]);
 
   // Queue-active gating: when the queue is running (actively dispatching a
   // task), the chat composer is replaced by ComposerDisabledPrompt — the user
@@ -6304,7 +6326,11 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             )}
             {!bareAsk && worktree && <BranchMark worktree={worktree} />}
             {!bareAsk && cloudMode === 'local' && !pinnedTarget && (
-              <AccessLevelSelect value={permissionMode} onChange={handlePermissionChange} />
+              <AccessLevelSelect
+                value={accessValue}
+                onChange={handleAccessChange}
+                showWorktree={showWorktreeSplit}
+              />
             )}
             <span className="min-w-1 flex-1" aria-hidden />
             {!bareAsk && cloudMode === 'local' && (
