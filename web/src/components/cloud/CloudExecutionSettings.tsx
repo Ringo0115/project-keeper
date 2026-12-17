@@ -2,17 +2,21 @@
 // Copyright (C) 2026 keeper contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ChangeEvent } from 'react';
 import { CheckCircle2, CloudOff } from 'lucide-react';
 import { useT } from '../../i18n/useT';
 import {
   cloudErrorInfo,
+  getCloudDeployJob,
   getCloudModelConfig,
   getCloudSettings,
   saveCloudModelConfig,
   saveCloudSettings,
+  startCloudDeploy,
   testCloudConnection,
   testCloudModelConfig,
+  type CloudDeployJob,
+  type CloudDeployPayload,
   type CloudModelConfig,
   type CloudModelConfigPatch,
   type CloudModelConfigTestResult,
@@ -65,6 +69,19 @@ export default function CloudExecutionSettings() {
     useState<CloudModelConfigTestResult | null>(null);
   const [modelError, setModelError] = useState('');
 
+  const [deployHost, setDeployHost] = useState('');
+  const [deployPort, setDeployPort] = useState('22');
+  const [deployUser, setDeployUser] = useState('ubuntu');
+  const [deployApiPort, setDeployApiPort] = useState('80');
+  const [deployRepoUrl, setDeployRepoUrl] = useState('');
+  const [deployBranch, setDeployBranch] = useState('');
+  const [deployPypiIndex, setDeployPypiIndex] = useState('');
+  const [deployKeyName, setDeployKeyName] = useState('');
+  const [deployKeyText, setDeployKeyText] = useState('');
+  const [deployStarting, setDeployStarting] = useState(false);
+  const [deployJob, setDeployJob] = useState<CloudDeployJob | null>(null);
+  const [deployError, setDeployError] = useState('');
+
   function applyModelConfig(value: CloudModelConfig) {
     setModelConfig(value);
     setProvider(value.provider || 'openai');
@@ -110,6 +127,89 @@ export default function CloudExecutionSettings() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!deployJob || deployJob.state !== 'running') return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      getCloudDeployJob(deployJob.id)
+        .then((body) => {
+          if (!cancelled) setDeployJob(body.job);
+        })
+        .catch((err: unknown) => {
+          if (!cancelled) setDeployError(cloudErrorInfo(err).message);
+        });
+    }, 1500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [deployJob]);
+
+  useEffect(() => {
+    if (deployJob?.state !== 'succeeded') return;
+    let cancelled = false;
+    setDeployKeyText('');
+    setDeployKeyName('');
+    getCloudSettings()
+      .then((value) => {
+        if (cancelled) return;
+        setSettings(value);
+        setBaseUrl(value.base_url);
+        setToken('');
+        if (value.configured) {
+          void loadModelConfig();
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deployJob?.state]);
+
+  async function onPickDeployKey(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) {
+      setDeployKeyName('');
+      setDeployKeyText('');
+      return;
+    }
+    try {
+      const text = await file.text();
+      setDeployKeyText(text);
+      setDeployKeyName(file.name);
+      setDeployError('');
+    } catch (err: unknown) {
+      setDeployKeyText('');
+      setDeployKeyName('');
+      setDeployError(cloudErrorInfo(err).message);
+    }
+  }
+
+  async function startDeploy() {
+    setDeployStarting(true);
+    setDeployError('');
+    setDeployJob(null);
+    try {
+      const payload: CloudDeployPayload = {
+        host: deployHost.trim(),
+        port: Number(deployPort || '22'),
+        user: deployUser.trim() || 'ubuntu',
+        api_port: Number(deployApiPort || '80'),
+      };
+      if (deployKeyText.trim()) payload.private_key = deployKeyText;
+      if (deployRepoUrl.trim()) payload.repo_url = deployRepoUrl.trim();
+      if (deployBranch.trim()) payload.branch = deployBranch.trim();
+      if (deployPypiIndex.trim()) payload.pypi_index = deployPypiIndex.trim();
+      const body = await startCloudDeploy(payload);
+      setDeployJob(body.job);
+    } catch (err: unknown) {
+      setDeployError(cloudErrorInfo(err).message);
+    } finally {
+      setDeployStarting(false);
+    }
+  }
 
   async function save() {
     setSaving(true);
@@ -575,6 +675,212 @@ export default function CloudExecutionSettings() {
             {modelError}
           </p>
         )}
+      </section>
+
+      <section
+        className="rounded-lg border border-border"
+        data-testid="cloud-deploy-section"
+      >
+        <details open={!cloudReady} className="p-4">
+          <summary className="cursor-pointer select-none text-body font-medium text-primary">
+            {t('cloud.deploy.title')}
+          </summary>
+          <p className="mt-1 text-caption text-secondary">
+            {t('cloud.deploy.hint')}
+          </p>
+
+          <div className="mt-3 space-y-3">
+            <div>
+              <label
+                htmlFor="cloud-deploy-host"
+                className="mb-1.5 block text-body font-medium text-primary"
+              >
+                {t('cloud.deploy.host')}
+              </label>
+              <input
+                id="cloud-deploy-host"
+                type="text"
+                value={deployHost}
+                onChange={(event) => {
+                  setDeployHost(event.target.value);
+                  setDeployError('');
+                }}
+                placeholder={t('cloud.deploy.hostPlaceholder')}
+                className={`${FIELD} font-mono`}
+                data-testid="cloud-deploy-host"
+              />
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="cloud-deploy-port"
+                  className="mb-1.5 block text-body font-medium text-primary"
+                >
+                  {t('cloud.deploy.port')}
+                </label>
+                <input
+                  id="cloud-deploy-port"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={deployPort}
+                  onChange={(event) => setDeployPort(event.target.value)}
+                  className={FIELD}
+                  data-testid="cloud-deploy-port"
+                />
+              </div>
+              <div>
+                <label
+                  htmlFor="cloud-deploy-user"
+                  className="mb-1.5 block text-body font-medium text-primary"
+                >
+                  {t('cloud.deploy.user')}
+                </label>
+                <input
+                  id="cloud-deploy-user"
+                  type="text"
+                  value={deployUser}
+                  onChange={(event) => setDeployUser(event.target.value)}
+                  className={`${FIELD} font-mono`}
+                  data-testid="cloud-deploy-user"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="cloud-deploy-key"
+                className="mb-1.5 block text-body font-medium text-primary"
+              >
+                {t('cloud.deploy.key')}
+              </label>
+              <input
+                id="cloud-deploy-key"
+                type="file"
+                accept=".pem,.key,.ppk,text/plain"
+                onChange={(event) => void onPickDeployKey(event)}
+                className="block w-full text-caption text-secondary file:mr-3 file:rounded-lg file:border file:border-border file:bg-sidebar file:px-3 file:py-1.5 file:text-body file:text-primary"
+                data-testid="cloud-deploy-key"
+              />
+              <p className="mt-1.5 text-caption text-secondary">
+                {deployKeyName || t('cloud.deploy.keyNone')}
+              </p>
+              <p className="mt-1 text-caption text-secondary">
+                {t('cloud.deploy.keyHint')}
+              </p>
+            </div>
+
+            <details className="text-caption text-secondary">
+              <summary className="cursor-pointer select-none text-body text-primary">
+                {t('cloud.deploy.advanced')}
+              </summary>
+              <div className="mt-3 space-y-3">
+                <label className="block">
+                  <span className="mb-1 block text-caption text-secondary">
+                    {t('cloud.deploy.apiPort')}
+                  </span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={65535}
+                    value={deployApiPort}
+                    onChange={(event) => setDeployApiPort(event.target.value)}
+                    className={FIELD}
+                    data-testid="cloud-deploy-api-port"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-caption text-secondary">
+                    {t('cloud.deploy.repoUrl')}
+                  </span>
+                  <input
+                    type="text"
+                    value={deployRepoUrl}
+                    onChange={(event) => setDeployRepoUrl(event.target.value)}
+                    className={`${FIELD} font-mono`}
+                    data-testid="cloud-deploy-repo-url"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-caption text-secondary">
+                    {t('cloud.deploy.branch')}
+                  </span>
+                  <input
+                    type="text"
+                    value={deployBranch}
+                    onChange={(event) => setDeployBranch(event.target.value)}
+                    className={`${FIELD} font-mono`}
+                    data-testid="cloud-deploy-branch"
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-caption text-secondary">
+                    {t('cloud.deploy.pypiIndex')}
+                  </span>
+                  <input
+                    type="text"
+                    value={deployPypiIndex}
+                    onChange={(event) => setDeployPypiIndex(event.target.value)}
+                    className={`${FIELD} font-mono`}
+                    data-testid="cloud-deploy-pypi-index"
+                  />
+                </label>
+              </div>
+            </details>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void startDeploy()}
+                disabled={deployStarting || deployJob?.state === 'running'}
+                className="rounded-lg bg-accent px-3 py-1.5 text-body font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                data-testid="cloud-deploy-start"
+              >
+                {deployStarting
+                  ? t('cloud.deploy.starting')
+                  : t('cloud.deploy.start')}
+              </button>
+              {deployJob?.state === 'running' && (
+                <span className="text-caption text-secondary" role="status">
+                  {t('cloud.deploy.running')}
+                </span>
+              )}
+            </div>
+
+            {deployJob?.state === 'succeeded' && (
+              <p
+                role="status"
+                data-testid="cloud-deploy-success"
+                className="flex items-start gap-1.5 text-caption text-success-text"
+              >
+                <CheckCircle2 size={14} className="mt-0.5 shrink-0" aria-hidden="true" />
+                <span>{t('cloud.deploy.succeeded')}</span>
+              </p>
+            )}
+
+            {(deployError || deployJob?.state === 'failed') && (
+              <p className="text-caption text-error" role="alert">
+                {deployError ||
+                  t('cloud.deploy.failed', { message: deployJob?.error || '' })}
+              </p>
+            )}
+
+            {deployJob && deployJob.logs.length > 0 && (
+              <div>
+                <p className="mb-1 text-caption text-secondary">
+                  {t('cloud.deploy.logs')}
+                </p>
+                <pre
+                  data-testid="cloud-deploy-logs"
+                  className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-sidebar p-2 font-mono text-caption text-secondary"
+                >
+                  {deployJob.logs.join('\n')}
+                </pre>
+              </div>
+            )}
+          </div>
+        </details>
       </section>
     </div>
   );

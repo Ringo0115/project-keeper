@@ -52,6 +52,16 @@ Compose 会启动：
 
 > **工作区路径**：`KEEPER_CLOUD_WORKSPACE_DIR` 在宿主机与 Worker 容器内必须是**同一个绝对路径**。Worker 通过宿主 `docker.sock` 启动任务容器，并按这个宿主机路径做 bind mount。
 
+### 2.1 从 keeper 界面一键部署（推荐）
+
+不用手工敲上面的命令：本地 keeper 的 **设置 → 可用能力 → 云端执行** 里展开「部署到我的云服务器」，填：
+
+- 服务器地址（公网 IP）、SSH 端口（默认 22）、SSH 用户名（默认 `ubuntu`）
+- SSH 私钥文件（云控制台下载的 `.pem`；留空则使用本机默认 SSH 密钥）
+- 高级（可选）：云端 API 端口（默认 80）、代码仓库地址、代码分支、PyPI 镜像源
+
+点「开始部署」后，本地 keeper 通过 SSH 在自己的服务器上自动完成：必要时安装 git / Docker（需要服务器支持免密 sudo）、拉取代码到 `/opt/keeper-cloud`（保留已有的 `deploy/cloud/.env`，不会覆盖数据库数据）、首次部署生成 Token 和服务密码、构建镜像并 `docker compose up -d`、探测 `/healthz` 并用 Token 鉴权。成功后云端地址和 Token 会自动写入本地 keeper 设置，页面只显示进度日志，不显示 Token。若提示健康检查失败，请确认云厂商安全组已放行云端 API 端口。
+
 ## 3. 配置项
 
 | 环境变量 | 默认 | 说明 |

@@ -255,6 +255,43 @@ export function testCloudModelConfig(): Promise<CloudModelConfigTestResult> {
   });
 }
 
+export interface CloudDeployPayload {
+  host: string;
+  port?: number;
+  user?: string;
+  api_port?: number;
+  private_key?: string;
+  repo_url?: string;
+  branch?: string;
+  pypi_index?: string;
+}
+
+export interface CloudDeployJob {
+  id: string;
+  state: 'running' | 'succeeded' | 'failed' | string;
+  logs: string[];
+  error: string;
+  error_code: string;
+  base_url: string;
+}
+
+export function startCloudDeploy(
+  payload: CloudDeployPayload,
+): Promise<{ job: CloudDeployJob }> {
+  return api<{ job: CloudDeployJob }>('/api/v2/cloud/deploy', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getCloudDeployJob(
+  jobId: string,
+): Promise<{ job: CloudDeployJob }> {
+  return api<{ job: CloudDeployJob }>(
+    `/api/v2/cloud/deploy/${encodeURIComponent(jobId)}`,
+  );
+}
+
 export function getCloudPreflight(
   projectId: string,
   baseBranch?: string,

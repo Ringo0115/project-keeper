@@ -200,4 +200,90 @@ describe('CloudExecutionSettings', () => {
       await screen.findByText(/Model call succeeded: claude-sonnet-4-5 \(840 ms\)/),
     ).toBeInTheDocument();
   });
+
+  it('deploys to a cloud server and reloads the saved settings', async () => {
+    let settingsCalls = 0;
+    let jobPolls = 0;
+    const fetchMock = mockFetch((url, init) => {
+      if (url.includes('/api/v2/cloud/settings')) {
+        settingsCalls += 1;
+        if (settingsCalls === 1) {
+          return json({ base_url: '', token_set: false, configured: false });
+        }
+        return json({
+          base_url: 'http://203.0.113.10',
+          token_set: true,
+          configured: true,
+        });
+      }
+      if (url.endsWith('/api/v2/cloud/deploy') && init?.method === 'POST') {
+        return json({
+          job: {
+            id: 'job-1',
+            state: 'running',
+            logs: ['connecting...'],
+            error: '',
+            error_code: '',
+            base_url: '',
+          },
+        });
+      }
+      if (url.includes('/api/v2/cloud/deploy/job-1')) {
+        jobPolls += 1;
+        return json({
+          job: {
+            id: 'job-1',
+            state: 'succeeded',
+            logs: [
+              'connecting...',
+              '[deploy] cloud services started',
+              'cloud is ready at http://203.0.113.10',
+            ],
+            error: '',
+            error_code: '',
+            base_url: 'http://203.0.113.10',
+          },
+        });
+      }
+      if (url.includes('/api/v2/cloud/model-config')) {
+        return json({ config: { ...MODEL_CONFIG, source: 'env' } });
+      }
+      return json({}, 404);
+    });
+
+    render(<CloudExecutionSettings />);
+    await screen.findByTestId('cloud-deploy-start');
+    fireEvent.change(screen.getByTestId('cloud-deploy-host'), {
+      target: { value: '203.0.113.10' },
+    });
+    fireEvent.change(screen.getByTestId('cloud-deploy-user'), {
+      target: { value: 'ubuntu' },
+    });
+    fireEvent.click(screen.getByTestId('cloud-deploy-start'));
+
+    expect(
+      await screen.findByTestId('cloud-deploy-success', {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    const post = fetchMock.mock.calls.find(
+      ([url, init]) =>
+        String(url).endsWith('/api/v2/cloud/deploy') &&
+        (init as RequestInit | undefined)?.method === 'POST',
+    );
+    expect(post).toBeTruthy();
+    expect(JSON.parse(String((post![1] as RequestInit).body))).toMatchObject({
+      host: '203.0.113.10',
+      user: 'ubuntu',
+      port: 22,
+      api_port: 80,
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('cloud-base-url')).toHaveValue(
+        'http://203.0.113.10',
+      );
+    });
+    expect(screen.getByTestId('cloud-deploy-logs').textContent).toContain(
+      'cloud services started',
+    );
+    expect(jobPolls).toBeGreaterThanOrEqual(1);
+  });
 });
