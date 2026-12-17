@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from keeper.cloud.models import CloudModelConfig, utcnow
 from keeper.cloud.service import CloudError
 from keeper.llm import LLMError, create_client
+from keeper.model_windows import infer_context_window
 
 PROVIDERS = ("openai", "openai-responses", "anthropic", "gemini")
 REASONING_EFFORTS = ("off", "low", "medium", "high")
@@ -136,13 +137,29 @@ def effective_model_config(
             return raw
         return DEFAULTS[name]
 
+    def stored_or_env(name: str) -> Any:
+        """The explicit value from DB/env, or ``None`` when unset."""
+        if row is not None:
+            stored = getattr(row, name)
+            if stored is not None and stored != "":
+                return stored
+        raw = source_env.get(ENV_KEYS[name])
+        if raw is not None and str(raw).strip() != "":
+            return raw
+        return None
+
     provider = _parse_str(pick("provider"), DEFAULTS["provider"]).lower()
     base_url = _parse_str(pick("base_url"), DEFAULTS["base_url"]).rstrip("/")
     api_key = _parse_str(pick("api_key"), DEFAULTS["api_key"])
     model = _parse_str(pick("model"), DEFAULTS["model"])
     max_tokens = _parse_int(pick("max_tokens"), DEFAULTS["max_tokens"])
     max_steps = _parse_int(pick("max_steps"), DEFAULTS["max_steps"])
-    context_window = _parse_int(pick("context_window"), DEFAULTS["context_window"])
+    explicit_window = _parse_int(stored_or_env("context_window"), 0)
+    context_window = (
+        explicit_window
+        if explicit_window > 0
+        else (infer_context_window(model) or DEFAULTS["context_window"])
+    )
     reasoning_effort = _parse_str(
         pick("reasoning_effort"), DEFAULTS["reasoning_effort"]
     ).lower()

@@ -2032,6 +2032,7 @@ export const STRINGS = {
   "sessionTree.error": { en: "Could not load the session tree", zh: "分支树加载失败" },
   "sessionTree.empty": { en: "No messages yet", zh: "还没有消息" },
   "sessionTree.search": { en: "Filter messages…", zh: "筛选消息…" },
+  "sessionTree.showTools": { en: "Show tool calls and results", zh: "显示工具调用与结果" },
   "sessionTree.current": { en: "Current", zh: "当前" },
   "sessionTree.root": { en: "Start of the conversation", zh: "对话开头" },
   "sessionTree.role.user": { en: "You", zh: "你" },

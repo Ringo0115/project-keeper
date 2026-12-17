@@ -158,6 +158,18 @@ function labelsOf(r: ProviderCheckResult | { models: string[]; model_details?: P
   return out;
 }
 
+function windowsOf(
+  details: ProviderCheckResult['model_details'] | undefined,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const d of details ?? []) {
+    if (typeof d.context_window === 'number' && d.context_window > 0) {
+      out[d.id] = d.context_window;
+    }
+  }
+  return out;
+}
+
 export default function ConnectPanel({
   card, replaceCardId, autoSignIn, onCardStored, onCardRemoved, onDone, footer, embedded = false, initialProvider, onEngage,
 }: ConnectPanelProps) {
@@ -185,6 +197,11 @@ export default function ConnectPanel({
   const [customId, setCustomId] = useState('');
   const [customName, setCustomName] = useState('');
   const [contextWindow, setContextWindow] = useState('');
+  const [modelWindows, setModelWindows] = useState<Record<string, number>>({});
+  /** Last context-window value the picker filled in; user edits are kept. */
+  const autoWindowRef = useRef('');
+  const modelWindowsRef = useRef<Record<string, number>>({});
+  modelWindowsRef.current = modelWindows;
 
   // ---- the model ----
   const [models, setModels] = useState<string[]>([]);
@@ -248,8 +265,8 @@ export default function ConnectPanel({
       setCustomProtocol(card.protocol || 'openai');
       setCustomId(card.provider_id || '');
       setCustomName(card.display_name || '');
-      setContextWindow(card.context_window != null ? String(card.context_window) : '');
     }
+    setContextWindow(card.context_window != null ? String(card.context_window) : '');
     const signinCard = card.auth === 'signin' || pid === CHATGPT;
     setMethod(signinCard ? 'signin' : 'key');
     if (signinCard) {
@@ -284,11 +301,24 @@ export default function ConnectPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog, editing, initialProvider]);
 
+  /** A picked model brings its known window into the blank/auto field. */
+  function applyModelWindow(modelId: string, windows = modelWindowsRef.current) {
+    const known = windows[modelId];
+    if (!known) return;
+    const current = live.current.contextWindow.trim();
+    if (current === '' || current === autoWindowRef.current) {
+      autoWindowRef.current = String(known);
+      live.current = { ...live.current, contextWindow: String(known) };
+      setContextWindow(String(known));
+    }
+  }
+
   /** The saved card's list, without spending a completion call. */
   async function loadCardModels(c: CredentialCard, open: boolean) {
     const token = tokenRef.current;
     let list: string[] = [];
     let names: Record<string, string> = {};
+    let windows: Record<string, number> = {};
     try {
       const res = await api<{ models?: string[]; details?: ProviderCheckResult['model_details'] }>(
         '/api/v2/providers/models',
@@ -296,6 +326,7 @@ export default function ConnectPanel({
       );
       list = res?.models ?? [];
       names = labelsOf({ models: list, model_details: res?.details });
+      windows = windowsOf(res?.details);
     } catch {
       list = [];
     }
@@ -303,6 +334,9 @@ export default function ConnectPanel({
     if (c.model && !list.includes(c.model)) list = [c.model, ...list];
     setModels(list);
     setLabels(names);
+    setModelWindows(windows);
+    modelWindowsRef.current = windows;
+    if (c.context_window == null) applyModelWindow(c.model || model, windows);
     setModelOpen(open);
   }
 
@@ -387,6 +421,12 @@ export default function ConnectPanel({
     setModels([]);
     setLabels({});
     setModel('');
+    setModelWindows({});
+    modelWindowsRef.current = {};
+    if (autoWindowRef.current && live.current.contextWindow.trim() === autoWindowRef.current) {
+      setContextWindow('');
+    }
+    autoWindowRef.current = '';
     setNeedsModel(false);
     setSignin('idle');
     setSigninFailure(null);
@@ -421,7 +461,7 @@ export default function ConnectPanel({
     setModelsLoading(true);
     setSubmitError(null);
     try {
-      const list = await fetchModels({
+      const res = await fetchModels({
         provider: CUSTOM,
         region: s.region,
         apiKey: s.key.trim() || undefined,
@@ -429,12 +469,19 @@ export default function ConnectPanel({
         protocol: s.customProtocol,
         model: s.model.trim() || null,
       });
+      const list = res.models;
+      const windows = windowsOf(res.details);
+      setModelWindows(windows);
+      modelWindowsRef.current = windows;
       setModels(list);
-      setLabels({});
+      setLabels(labelsOf({ models: list, model_details: res.details }));
       if (!list.length) {
         setSubmitError(t('connect.models.empty'));
       } else {
-        if (!s.model.trim()) setModel(list[0]);
+        if (!s.model.trim()) {
+          setModel(list[0]);
+          applyModelWindow(list[0], windows);
+        }
         setModelOpen(true);
       }
     } catch (err) {
@@ -484,9 +531,13 @@ export default function ConnectPanel({
     if (typed && !list.includes(typed)) list = [typed, ...list];
     // A model the user typed because the provider lists none is the one tested.
     const chosen = typed || pickModel(list, s.model || card?.model, res.default_model ?? p.default_model);
+    const windows = windowsOf(res.model_details);
+    setModelWindows(windows);
+    modelWindowsRef.current = windows;
     setModels(list);
     setLabels(labelsOf(res));
     setModel(chosen);
+    applyModelWindow(chosen, windows);
     setKeyStatus('ok');
     if (afterRef.current) {
       afterRef.current = false;
@@ -930,7 +981,7 @@ export default function ConnectPanel({
             open={modelOpen}
             mono={accountMono}
             onToggle={() => setModelOpen((v) => !v)}
-            onChange={(m) => { setModel(m); setModelOpen(false); }}
+            onChange={(m) => { setModel(m); setModelOpen(false); applyModelWindow(m); }}
           />
         </>
       )}
@@ -1020,7 +1071,7 @@ export default function ConnectPanel({
             open={modelOpen}
             mono={false}
             onToggle={() => setModelOpen((v) => !v)}
-            onChange={(m) => { setModel(m); setModelOpen(false); }}
+            onChange={(m) => { setModel(m); setModelOpen(false); applyModelWindow(m); }}
           />
         </div>
       )}

@@ -86,6 +86,7 @@
 | D-073 | 2026-12-14 | Windows 作业对象补内存 / 进程数 / CPU 限额 | accepted |
 | D-074 | 2026-12-14 | worktree 状态还原：显式丢弃会话 worktree | accepted |
 | D-075 | 2026-12-14 | 云端任务容器加固与资源上限 | accepted |
+| D-076 | 2026-12-16 | 模型窗口自动推断；分支树扁平化与去工具噪声 | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1484,3 +1485,17 @@
 - 已知限制：没有开 user namespace（Docker daemon 级配置，且会改变 bind mount 属主）；只读根文件系统会挡住往 site-packages 的 `pip install`，需要 `--user` 安装或关闭只读；没有自定义 seccomp 策略；网络仍由 `KEEPER_CLOUD_DOCKER_NETWORK` 决定，默认 `bridge` 仍是通的。
 - 取代：无。
 - 链接：[docker_runner.py](../keeper/cloud/runners/docker_runner.py) · [config.py](../keeper/cloud/config.py) · [CLOUD_EXECUTION.md](CLOUD_EXECUTION.md)
+
+## D-076 模型窗口自动推断；分支树扁平化与去工具噪声
+
+- 日期：2026-12-16
+- 状态：accepted
+- 背景：D-037 把上下文窗口挂到凭据卡，但选模型不填窗口、老卡 `context_window` 为空时仍回落 65536，1M 模型（如 deepseek-v4.1-flash）再次被按 65k 算；`/tree` 对话框把每条助手/工具消息逐级缩进并默认显示，长会话变成阶梯状噪声。
+- 结论：
+  1. 新增 `keeper/model_windows.py`：按模型 id 精确表 + 家族规则推断窗口（`[1m]` 后缀、deepseek-v4*、gemini-*、claude-*、gpt-*、kimi/glm/qwen 等），未知返回 None。
+  2. 优先级：凭据卡显式窗口 > 显式 `KEEPER_CONTEXT_WINDOW` > 模型推断 > 默认 65536；云端 `effective_model_config` 同样在 DB/env 未显式设置时按模型推断。
+  3. 凭据卡编辑器在选中已知模型且窗口为空/为上次自动填充时自动填窗口（用户手填值不覆盖）；编辑预设提供商卡也回填已存的 `context_window`。
+  4. `/tree` 节点 payload 增加 `tool_only`；对话框默认隐藏工具结果与纯工具调用助手消息（当前 leaf 仍显示），提供「显示工具调用与结果」开关；缩进只在真正分叉（多子节点）处增加，单链保持平级（照 pi tree-selector）。
+- 影响：`keeper/model_windows.py`（新）、`keeper/config.py`、`keeper/cloud/model_config.py`、`keeper/web/provider_routes.py`、`keeper/session_tree.py`、`web/src/components/connect/{ConnectPanel.tsx,connectApi.ts}`、`web/src/components/session-tree/SessionTreeDialog.tsx`、`web/src/i18n/strings.ts`、`tests/test_model_windows.py`（新）、`tests/test_model_service.py`、`tests/test_session_tree.py`、`web/src/components/session-tree/SessionTreeDialog.test.tsx`（新）。
+- 验证：目标 pytest 63+ passed（含新增）；`tsc -b`、`npm run build` 通过；前端新增 4 个树渲染用例通过。ConnectPanel 既有 1 个 region 用例在 HEAD 同因 `models.length > 0` 条件失败（非本改动引入）。
+- 链接：[model_windows.py](../keeper/model_windows.py) · [session_tree.py](../keeper/session_tree.py) · [SessionTreeDialog.tsx](../web/src/components/session-tree/SessionTreeDialog.tsx)

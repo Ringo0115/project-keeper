@@ -130,14 +130,17 @@ export async function checkConnection(
 export async function fetchModels(
   input: CheckInput,
   signal?: AbortSignal,
-): Promise<string[]> {
+): Promise<{ models: string[]; details: ProviderCheckResult['model_details'] }> {
   try {
-    const res = await api<{ models?: string[] }>('/api/v2/providers/models', {
+    const res = await api<{
+      models?: string[];
+      details?: ProviderCheckResult['model_details'];
+    }>('/api/v2/providers/models', {
       method: 'POST',
       body: JSON.stringify(checkBody(input)),
       signal,
     });
-    return res?.models ?? [];
+    return { models: res?.models ?? [], details: res?.details ?? [] };
   } catch (err) {
     throw failureFrom(err);
   }

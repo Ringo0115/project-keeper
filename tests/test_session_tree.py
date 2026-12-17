@@ -250,3 +250,34 @@ def test_tree_from_records_ignores_orphans_and_cycles():
     assert tree.nodes["b"].parent_id == "missing"
     assert set(tree.roots()) == {"a", "b"}
     assert [node.id for node in tree.active_path()] == ["a"]
+
+
+def test_tree_payload_marks_tool_only_nodes(tmp_path):
+    session = Session.create(tmp_path, "m")
+    try:
+        session.append({"role": "user", "content": "查一下"})
+        session.append({
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{
+                "id": "c1",
+                "type": "function",
+                "function": {"name": "read_file", "arguments": "{}"},
+            }],
+        })
+        session.append({"role": "tool", "tool_call_id": "c1", "content": "文件内容"})
+        session.append({"role": "assistant", "content": "看完了"})
+        payload = session.tree_payload()
+        nodes = []
+
+        def walk(items):
+            for item in items:
+                nodes.append(item)
+                walk(item["children"])
+
+        walk(payload["roots"])
+        assert [node["role"] for node in nodes] == [
+            "user", "assistant", "tool", "assistant"]
+        assert [node["tool_only"] for node in nodes] == [False, True, True, False]
+    finally:
+        session.close()

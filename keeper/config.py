@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 
 from keeper import credentials, provider_catalog
+from keeper.model_windows import infer_context_window
 from keeper.permissions import (
     DEFAULT_PERMISSION_MODE,
     PermissionMode,
@@ -152,10 +153,14 @@ def load_config(
     approval_timeout = _float_env(
         "KEEPER_APPROVAL_TIMEOUT", DEFAULT_APPROVAL_TIMEOUT
     )
-    # 上下文窗口按 D-030 的优先级：卡片上的真实窗口 > KEEPER_CONTEXT_WINDOW > 默认。
-    # 卡片是用户为这个模型配置的窗口；没有卡片字段的老数据仍走环境变量。
-    context_window = card_context_window or _int_env(
-        "KEEPER_CONTEXT_WINDOW", DEFAULT_CONTEXT_WINDOW
+    # 上下文窗口按 D-037 / D-076 的优先级：卡片上的真实窗口 > 显式环境变量
+    # > 模型目录推断（例如 deepseek-v4.1-flash 是 1M） > 默认 65536。
+    env_context_window = _int_env("KEEPER_CONTEXT_WINDOW", 0)
+    context_window = (
+        card_context_window
+        or (env_context_window if env_context_window > 0 else None)
+        or infer_context_window(model_name)
+        or DEFAULT_CONTEXT_WINDOW
     )
     reserve_tokens = _int_env("KEEPER_RESERVE_TOKENS", DEFAULT_RESERVE_TOKENS)
     keep_tokens = _int_env("KEEPER_KEEP_TOKENS", DEFAULT_KEEP_TOKENS)
