@@ -4,8 +4,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { ReactNode } from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronUp, FolderInput, GripVertical, LayoutGrid, Loader2, X } from 'lucide-react';
+import ContextMenu from './ContextMenu';
+import { copyPlainText } from '../utils/clipboard';
 import {
   DndContext,
   MouseSensor,
@@ -173,6 +175,9 @@ export default function Sidebar({
   // pressed may unmount before the listener runs.
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const newProjectMenuRef = useRef<HTMLDivElement>(null);
+  // Right-click on a project row: a small menu with "Copy project path".
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; project: Project } | null>(null);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
   useEffect(() => {
     if (!importMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
@@ -259,6 +264,11 @@ export default function Sidebar({
         key={project.project_id}
         data-tour={project.is_scratch ? 'quick-tasks-row' : undefined}
         onClick={() => onSelectProject(project.project_id)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          setContextMenu({ x: e.clientX, y: e.clientY, project });
+        }}
         className={`flex-1 min-w-0 text-left px-3 py-2 rounded-sm flex items-center gap-2.5 transition-all duration-150 max-md:min-h-[44px] ${
           isActive ? 'bg-nav-selected' : 'hover:bg-chrome-chip/60'
         }`}
@@ -371,6 +381,12 @@ export default function Sidebar({
         <button
           type="button"
           onClick={onSelectHome}
+          onContextMenu={(e) => {
+            if (!scratchProject) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setContextMenu({ x: e.clientX, y: e.clientY, project: scratchProject });
+          }}
           data-testid="sidebar-quick-workspace"
           data-tour="quick-tasks-row"
           aria-current={homeCurrent ? 'page' : undefined}
@@ -572,6 +588,25 @@ export default function Sidebar({
           </span>
         </div>
       </div>
+
+      {contextMenu && (
+        <ContextMenu
+          key={contextMenu.project.project_id}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={closeContextMenu}
+          ariaLabel={t('contextMenu.copyProjectPath')}
+          data-testid="project-context-menu"
+          items={[
+            {
+              id: 'copy-path',
+              label: t('contextMenu.copyProjectPath'),
+              successLabel: t('chat.message.copied'),
+              onSelect: () => copyPlainText(contextMenu.project.workspace),
+            },
+          ]}
+        />
+      )}
     </aside>
   );
 }

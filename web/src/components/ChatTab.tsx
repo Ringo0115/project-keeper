@@ -714,12 +714,14 @@ export default function ChatTab({
             // The explorer is moved, not rebuilt (upload + reveal included).
             <FileExplorer
               projectId={projectId}
+              workspace={project.workspace}
               initialPath={panelFile ?? undefined}
               onSelectFile={setPanelFile}
             />
           ) : (
             <FilesView
               projectId={projectId}
+              workspace={project.workspace}
               touched={touched}
               file={panelFile}
               onSelectFile={handlePanelSelectFile}

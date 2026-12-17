@@ -35,9 +35,15 @@ import { useLocale } from '../../i18n/LocaleContext';
 import type { StringKey } from '../../i18n/strings';
 import { relativeTime, type CardTranslate } from '../../utils/cardHealth';
 import FilePreview from '../FilePreview';
+import ContextMenu from '../ContextMenu';
+import { copyPlainText } from '../../utils/clipboard';
+import { absoluteWorkspacePath } from '../../utils/workspacePath';
 
 export interface FilesViewProps {
   projectId: string;
+  /** Absolute workspace root on the daemon machine — right-click "Copy path"
+   *  joins it with the row's workspace-relative path. */
+  workspace?: string;
   touched: TouchedFile[];
   /** Current file in preview state, or null for the tree state. */
   file: string | null;
@@ -122,9 +128,11 @@ const RECENT_VISIBLE = 5;
 function RecentGroup({
   files,
   onSelectFile,
+  onRowContextMenu,
 }: {
   files: RecentFile[];
   onSelectFile: (path: string) => void;
+  onRowContextMenu?: (e: React.MouseEvent, path: string) => void;
 }) {
   const t = useT();
   const { locale } = useLocale();
@@ -164,6 +172,7 @@ function RecentGroup({
                 type="button"
                 title={entry.path}
                 onClick={() => onSelectFile(entry.path)}
+                onContextMenu={(e) => onRowContextMenu?.(e, entry.path)}
                 data-testid="panel-recent-row"
                 className="flex items-center gap-1.5 w-full min-w-0 text-left py-1 px-2 rounded-md text-caption text-primary hover:bg-card-hover transition-colors"
               >
@@ -198,6 +207,7 @@ function RecentGroup({
 
 export default function FilesView({
   projectId,
+  workspace,
   touched,
   file,
   onSelectFile,
@@ -208,6 +218,14 @@ export default function FilesView({
 }: FilesViewProps) {
   const t = useT();
   const { listDirectory, getFileContent, resolvePath, revealPath, openInBrowser } = useFiles();
+  // Right-click on a tree row: "Copy path" with the row's absolute path.
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; path: string } | null>(null);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+  const handleRowContextMenu = useCallback((e: React.MouseEvent, path: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ x: e.clientX, y: e.clientY, path });
+  }, []);
 
   // ── tree state ──────────────────────────────────────────────────────────
   const [dirs, setDirs] = useState<Map<string, FileEntry[]>>(() => new Map());
@@ -600,6 +618,7 @@ ${file}`
             <button
               type="button"
               onClick={() => toggleDir(path)}
+              onContextMenu={(e) => handleRowContextMenu(e, path)}
               aria-expanded={isOpen}
               className="flex items-center gap-1.5 w-full text-left py-1 px-2 rounded-md text-caption text-primary hover:bg-card-hover transition-colors"
               style={{ paddingLeft: `${depth * 14 + 8}px` }}
@@ -622,6 +641,7 @@ ${file}`
           key={path}
           type="button"
           onClick={() => onSelectFile(path)}
+          onContextMenu={(e) => handleRowContextMenu(e, path)}
           className="flex items-center gap-1.5 w-full text-left py-1 px-2 rounded-md text-caption text-primary hover:bg-card-hover transition-colors"
           style={{ paddingLeft: `${depth * 14 + 8}px` }}
         >
@@ -643,8 +663,31 @@ ${file}`
       {/* Spec 187: 最近修改 replaced "Touched this session" here (owner
           decision §10.1). Restoring the old group is this one line:
           <TouchedGroup touched={touched} onSelectFile={onSelectFile} /> */}
-      <RecentGroup key={projectId} files={recent} onSelectFile={onSelectFile} />
+      <RecentGroup
+        key={projectId}
+        files={recent}
+        onSelectFile={onSelectFile}
+        onRowContextMenu={handleRowContextMenu}
+      />
       <div className="flex-1 min-h-0 p-2">{renderDir('', 0)}</div>
+      {contextMenu && (
+        <ContextMenu
+          key={`${contextMenu.x}:${contextMenu.y}:${contextMenu.path}`}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={closeContextMenu}
+          ariaLabel={t('contextMenu.copyPath')}
+          data-testid="file-context-menu"
+          items={[
+            {
+              id: 'copy-path',
+              label: t('contextMenu.copyPath'),
+              successLabel: t('chat.message.copied'),
+              onSelect: () => copyPlainText(absoluteWorkspacePath(workspace, contextMenu.path)),
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }

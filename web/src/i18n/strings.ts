@@ -525,6 +525,8 @@ export const STRINGS = {
   "connectors.project.hint": { en: "Choose which connected services this project's agent can use. Only enabled connectors' tools reach the agent.", zh: "选择该项目的Agent可以使用哪些已连接服务。只有已启用连接器的工具才会提供给Agent。" },
   "connectors.project.toggleAria": { en: "Enable {name} for this project", zh: "为此项目启用 {name}" },
   // --- end connectors ---
+  "contextMenu.copyPath": { en: "Copy path", zh: "复制路径" },
+  "contextMenu.copyProjectPath": { en: "Copy project path", zh: "复制项目路径" },
   "createProject.advanced.label": { en: "Advanced options", zh: "高级选项" },
   "createProject.agentName.hint": { en: "A friendly name for your agent. Defaults to project name.", zh: "给你的Agent起一个名字。" },
   "createProject.agentName.label": { en: "Agent Name", zh: "Agent名称" },

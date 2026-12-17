@@ -271,3 +271,38 @@ describe('FileExplorer — upload is for the phone (relay) only', () => {
     expect(container.querySelector('input[type="file"]')).not.toBeNull();
   });
 });
+
+describe('FileExplorer — right-click copies the absolute path', () => {
+  it('copies the row path joined to the workspace', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window.navigator, 'clipboard', { value: { writeText }, configurable: true });
+    apiMock.mockImplementation((async (url: string) => {
+      if (url.endsWith('/files')) {
+        return { entries: [{ name: 'docs', type: 'directory' }, { name: 'README.md', type: 'file', size: 2 }] };
+      }
+      return { entries: [] };
+    }) as unknown as () => Promise<{ entries: never[] }>);
+    try {
+      await act(async () => {
+        render(<FileExplorer projectId="project-1" workspace={'E:\\repo'} />);
+      });
+      await act(async () => {
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'docs' }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }));
+      });
+      expect(writeText).toHaveBeenCalledWith('E:\\repo\\docs');
+
+      await act(async () => {
+        fireEvent.contextMenu(screen.getByRole('button', { name: 'README.md' }));
+      });
+      await act(async () => {
+        fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }));
+      });
+      expect(writeText).toHaveBeenCalledWith('E:\\repo\\README.md');
+    } finally {
+      delete (window.navigator as unknown as { clipboard?: unknown }).clipboard;
+    }
+  });
+});

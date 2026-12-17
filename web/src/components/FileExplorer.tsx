@@ -18,6 +18,9 @@ import {
 import { api, isRelayMode } from '../config';
 import type { FileEntry, DirectoryListing, FileContent } from '../types';
 import FilePreview from './FilePreview';
+import ContextMenu from './ContextMenu';
+import { copyPlainText } from '../utils/clipboard';
+import { absoluteWorkspacePath } from '../utils/workspacePath';
 import { openInBrowser, revealPath } from '../hooks/useFiles';
 import { useFilesSession } from '../hooks/filesSession';
 import { canRevealInFileManager, revealLabelKey } from '../utils/clientPlatform';
@@ -27,6 +30,9 @@ import { useWorkspaceUpload } from '../hooks/useWorkspaceUpload';
 
 interface FileExplorerProps {
   projectId: string;
+  /** Absolute workspace root on the daemon machine — right-click "Copy path"
+   *  joins it with the row's workspace-relative path. */
+  workspace?: string;
   /**
    * Spec 078 D15: a workspace-relative file to reveal and select on open
    * ("Open in Files" from the workspace panel). Ancestors are expanded,
@@ -56,7 +62,7 @@ interface TreeNode {
   loading: boolean;
 }
 
-export default function FileExplorer({ projectId, initialPath, onSelectFile, onOpenFile }: FileExplorerProps) {
+export default function FileExplorer({ projectId, workspace, initialPath, onSelectFile, onOpenFile }: FileExplorerProps) {
   const t = useT();
   const [rootNodes, setRootNodes] = useState<TreeNode[]>([]);
   const [rootLoading, setRootLoading] = useState(true);
@@ -64,6 +70,14 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
   const [fileContent, setFileContent] = useState<FileContent | null>(null);
   const [contentLoading, setContentLoading] = useState(false);
   const [mobileShowPreview, setMobileShowPreview] = useState(false);
+  // Right-click on a tree row: "Copy path" with the row's absolute path.
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; path: string } | null>(null);
+  const closeContextMenu = useCallback(() => setContextMenu(null), []);
+  const handleRowContextMenu = useCallback((e: React.MouseEvent, path: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ x: e.clientX, y: e.clientY, path });
+  }, []);
   // Session worktree: this panel reads the active session's checkout.
   const sessionId = useFilesSession();
   const withSession = (url: string): string =>
@@ -347,6 +361,7 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
                 onToggle={toggleDirectory}
                 onFileClick={handleFileClick}
                 onReveal={canReveal ? handleReveal : undefined}
+                onRowContextMenu={handleRowContextMenu}
               />
             ))
           )}
@@ -446,6 +461,24 @@ export default function FileExplorer({ projectId, initialPath, onSelectFile, onO
         />
       </div>
       )}
+      {contextMenu && (
+        <ContextMenu
+          key={`${contextMenu.x}:${contextMenu.y}:${contextMenu.path}`}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={closeContextMenu}
+          ariaLabel={t('contextMenu.copyPath')}
+          data-testid="file-context-menu"
+          items={[
+            {
+              id: 'copy-path',
+              label: t('contextMenu.copyPath'),
+              successLabel: t('chat.message.copied'),
+              onSelect: () => copyPlainText(absoluteWorkspacePath(workspace, contextMenu.path)),
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }
@@ -458,9 +491,11 @@ interface TreeItemProps {
   onFileClick: (path: string) => void;
   /** Spec 093 — reveal the row in Finder / File Explorer; absent = no action. */
   onReveal?: (path: string) => void;
+  /** Right-click on the row: the parent pins its copy-path menu there. */
+  onRowContextMenu?: (e: React.MouseEvent, path: string) => void;
 }
 
-function TreeItem({ node, depth, selectedPath, onToggle, onFileClick, onReveal }: TreeItemProps) {
+function TreeItem({ node, depth, selectedPath, onToggle, onFileClick, onReveal, onRowContextMenu }: TreeItemProps) {
   const t = useT();
   const isDirectory = node.entry.type === 'directory';
   const isSelected = node.path === selectedPath;
@@ -483,6 +518,7 @@ function TreeItem({ node, depth, selectedPath, onToggle, onFileClick, onReveal }
         aria-label={node.entry.name}
         aria-expanded={isDirectory ? node.expanded : undefined}
         onClick={handleClick}
+        onContextMenu={onRowContextMenu ? (e) => onRowContextMenu(e, node.path) : undefined}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
           if (e.key === 'Enter' || e.key === ' ') {
@@ -551,6 +587,7 @@ function TreeItem({ node, depth, selectedPath, onToggle, onFileClick, onReveal }
               onToggle={onToggle}
               onFileClick={onFileClick}
               onReveal={onReveal}
+              onRowContextMenu={onRowContextMenu}
             />
           ))}
           {node.children.length === 0 && !node.loading && (
