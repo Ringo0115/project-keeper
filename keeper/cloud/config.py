@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from typing import Mapping
@@ -31,6 +32,9 @@ DEFAULT_LLM_PROXY_URL = ""
 DEFAULT_EGRESS_PROXY_URL = ""
 DEFAULT_KEEP_FAILED_WORKSPACES = False
 DEFAULT_REAP_INTERVAL_SECONDS = 30
+# 验收 Hook：Agent 提交前在任务容器里执行的确定性检查。
+DEFAULT_VERIFY_MAX_RETRIES = 2
+DEFAULT_VERIFY_TIMEOUT_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -68,6 +72,11 @@ class CloudConfig:
     # 失败时保留宿主工作区目录（容器仍会删除）；默认只留快照。
     keep_failed_workspaces: bool = DEFAULT_KEEP_FAILED_WORKSPACES
     reap_interval_seconds: int = DEFAULT_REAP_INTERVAL_SECONDS
+    # 验收 Hook：命令列表（argv 字符串，shlex 切分）。空 = 不启用。
+    verify_commands: tuple[str, ...] = ()
+    # 验收失败后自动回传 Agent 自修的最大轮数；0 = 失败直接挂起转人工。
+    verify_max_retries: int = DEFAULT_VERIFY_MAX_RETRIES
+    verify_timeout_seconds: int = DEFAULT_VERIFY_TIMEOUT_SECONDS
 
 
 def _int_env(env: Mapping[str, str], name: str, default: int) -> int:
@@ -85,6 +94,25 @@ def _bool_env(env: Mapping[str, str], name: str, default: bool) -> bool:
     if raw is None or raw == "":
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _commands_env(raw: str | None) -> tuple[str, ...]:
+    """解析验收命令：JSON 字符串数组优先，其次按行分隔。"""
+    if not raw or not raw.strip():
+        return ()
+    text = raw.strip()
+    items: object = None
+    try:
+        items = json.loads(text)
+    except ValueError:
+        items = None
+    if not isinstance(items, list):
+        items = text.splitlines()
+    commands: list[str] = []
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            commands.append(item.strip())
+    return tuple(commands)
 
 
 def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
@@ -143,5 +171,22 @@ def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
         ),
         reap_interval_seconds=_int_env(
             source, "KEEPER_CLOUD_REAP_INTERVAL", DEFAULT_REAP_INTERVAL_SECONDS
+        ),
+        verify_commands=_commands_env(source.get("KEEPER_CLOUD_VERIFY_COMMANDS")),
+        verify_max_retries=max(
+            0,
+            _int_env(
+                source,
+                "KEEPER_CLOUD_VERIFY_MAX_RETRIES",
+                DEFAULT_VERIFY_MAX_RETRIES,
+            ),
+        ),
+        verify_timeout_seconds=max(
+            1,
+            _int_env(
+                source,
+                "KEEPER_CLOUD_VERIFY_TIMEOUT",
+                DEFAULT_VERIFY_TIMEOUT_SECONDS,
+            ),
         ),
     )

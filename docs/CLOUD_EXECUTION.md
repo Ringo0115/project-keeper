@@ -72,6 +72,9 @@ Compose 会启动：
 | `KEEPER_CLOUD_TASK_TIMEOUT` | `1800` | 单任务总时长（clone + Agent + push） |
 | `KEEPER_CLOUD_HEARTBEAT_TIMEOUT` | `60` | 心跳超时，超过即由巡检标记 `WORKER_LOST` |
 | `KEEPER_CLOUD_REAP_INTERVAL` | `30` | Beat 巡检间隔 |
+| `KEEPER_CLOUD_VERIFY_COMMANDS` | 空（关闭） | 验收 Hook 命令列表：JSON 字符串数组（推荐，如 `'["python -m pytest -q","npm run build"]'`）或按行分隔；每条命令按 POSIX 规则切分 argv，不经过 shell，在任务容器工作区里依次执行 |
+| `KEEPER_CLOUD_VERIFY_MAX_RETRIES` | `2` | 验收失败后把失败输出回传 Agent 自修的最大轮数；`0` = 失败直接挂起转人工 |
+| `KEEPER_CLOUD_VERIFY_TIMEOUT` | `300` | 单条验收命令超时秒数 |
 | `KEEPER_CLOUD_WORKSPACE_ROOT` | `/tmp/keeper-cloud` | 任务工作区根目录（生产用同路径 bind mount） |
 | `KEEPER_CLOUD_TASK_IMAGE` | `keeper-cloud-worker:latest` | 每个任务使用的镜像 |
 | `KEEPER_CLOUD_DOCKER_NETWORK` | `bridge` | `docker run --network` 的值；compose 默认设为 `keeper-task-net`。生产建议用 `--internal` 网络 + 出口代理，或 `none` 完全断网 |
@@ -115,7 +118,21 @@ export KEEPER_REASONING_EFFORT=off   # off / low / medium / high
 
 > 在界面保存的 `KEEPER_API_KEY` 存在云端控制面数据库里（与 `cloud_tasks.repo_url` 同级敏感，靠限制数据库访问保护）；接口永不返回明文，只返回 `api_key_set` 和末 4 位提示。任务 Agent 仍只通过 `llm-proxy` 拿 Key。
 
-### 3.2 容器网络与出口
+### 3.2 验收 Hook（确定性提交门禁）
+
+配置 `KEEPER_CLOUD_VERIFY_COMMANDS` 后，Worker 在 Agent 改完工作区、**commit/push 之前**，在同一个任务容器里依次执行这些验收命令（单测 / Build / Lint）：
+
+1. 全部退出码 `0`：日志记 `verification passed (N command(s))`，照常 commit/push。
+2. 首个失败即停：截取干净的失败输出（优先 `stderr`，去掉 ANSI 控制符，保留尾部最多 4000 字符），写进任务日志，并生成自修提示（含原始任务、验收标准、失败命令 / 退出码 / 失败输出）重新调用 Agent。
+3. 每次自修后重跑全部验收命令；连续失败超过 `KEEPER_CLOUD_VERIFY_MAX_RETRIES` 轮后任务以 `failed` + `error_code=VERIFICATION_FAILED` 收尾（不推送分支），即**熔断转人工**——不会无限烧 Token，用户可在本地重新派发或在原任务上重试。
+
+演示脚本（真实 Git + SQLite + Worker 状态机，假 Agent 故意写错再自修）：
+
+```bash
+python scripts/demo_verification_hook.py
+```
+
+### 3.3 容器网络与出口
 
 `DockerRunner` 把 `KEEPER_CLOUD_DOCKER_NETWORK` 原样传给 `docker run --network`。Compose 默认创建内部网络 `keeper-task-net`（`internal: true`）并把任务容器放进去：
 
