@@ -141,6 +141,7 @@ def test_add_load_roundtrip_keeps_queue_order(tmp_path: Path) -> None:
         "priority",
         "review_before_advance",
         "file_refs",
+        "verify_failures",
     }
     assert raw["worker"] is None
     assert raw["priority"] == 0

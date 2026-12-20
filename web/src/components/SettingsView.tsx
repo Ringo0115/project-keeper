@@ -65,6 +65,7 @@ interface SettingsViewProps {
  */
 export const PROJECT_SETTINGS_SECTIONS: SettingsRailSection[] = [
   { id: 'agent-name', labelKey: 'createProject.agentName.label', groupKey: 'settings.group.project' },
+  { id: 'verify', labelKey: 'settings.verify.label', groupKey: 'settings.group.project' },
   { id: 'sub-agents', labelKey: 'settings.subAgents.label', groupKey: 'settings.group.capabilities' },
   { id: 'skills', labelKey: 'settings.skills.label', groupKey: 'settings.group.capabilities' },
   { id: 'connectors', labelKey: 'settingsRail.connectors', groupKey: 'settings.group.capabilities' },
@@ -131,6 +132,21 @@ export default function SettingsView({
   const [subAgentDeploymentInstructions, setSubAgentDeploymentInstructions] = useState(
     project.sub_agent_deployment_instructions ?? '',
   );
+  const formatVerifyCommands = (commands: string[][] | undefined) =>
+    (commands ?? []).map((cmd) => JSON.stringify(cmd)).join('\n');
+  const [verifyCommandsText, setVerifyCommandsText] = useState(() =>
+    formatVerifyCommands(project.verify_commands),
+  );
+  const [verifyCommandsError, setVerifyCommandsError] = useState('');
+  const [verifyMaxRetries, setVerifyMaxRetries] = useState(
+    String(project.verify_max_retries ?? 2),
+  );
+  const [verifyTimeoutSeconds, setVerifyTimeoutSeconds] = useState(
+    String(project.verify_timeout_seconds ?? 120),
+  );
+  const [verifyDeadlineSeconds, setVerifyDeadlineSeconds] = useState(
+    String(project.verify_deadline_seconds ?? 300),
+  );
 
   // Per-project connector enablement (spec 011 §0.2 — authenticate globally,
   // enable per project). Saved on each flip, like every other project field;
@@ -163,6 +179,10 @@ export default function SettingsView({
           setEnabledConnectors(detail.enabled_connectors);
         }
         setSubAgentDeploymentInstructions(detail.sub_agent_deployment_instructions ?? '');
+        setVerifyCommandsText(formatVerifyCommands(detail.verify_commands));
+        setVerifyMaxRetries(String(detail.verify_max_retries ?? 2));
+        setVerifyTimeoutSeconds(String(detail.verify_timeout_seconds ?? 120));
+        setVerifyDeadlineSeconds(String(detail.verify_deadline_seconds ?? 300));
       })
       .catch(() => {
         // On error, leave textareas with current (likely empty) values
@@ -366,6 +386,111 @@ export default function SettingsView({
 
         {/* Project Goals and Project Instructions were removed: neither was
             consumed by the runtime. Routing rules below are the live field. */}
+
+        <SettingsSection
+          id="verify"
+          title={t('settings.verify.label')}
+          description={t('settings.verify.hint')}
+        >
+          <LabelWithHint
+            htmlFor="verify-commands"
+            hint={t('settings.verify.commands.hint')}
+          >
+            {t('settings.verify.commands.label')}
+          </LabelWithHint>
+          <textarea
+            id="verify-commands"
+            rows={3}
+            value={verifyCommandsText}
+            disabled={loadingDetail}
+            placeholder={loadingDetail
+              ? t('settings.loading')
+              : t('settings.verify.commands.placeholder')}
+            onChange={(e) => {
+              setVerifyCommandsText(e.target.value);
+              setVerifyCommandsError('');
+            }}
+            onBlur={() => {
+              const lines = verifyCommandsText
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .filter(Boolean);
+              const parsed: string[][] = [];
+              for (const line of lines) {
+                try {
+                  const value = JSON.parse(line);
+                  if (
+                    !Array.isArray(value) ||
+                    !value.length ||
+                    !value.every((part) => typeof part === 'string' && part.length > 0)
+                  ) {
+                    throw new Error('argv');
+                  }
+                  parsed.push(value);
+                } catch {
+                  setVerifyCommandsError(t('settings.verify.commands.invalid'));
+                  return;
+                }
+              }
+              setVerifyCommandsError('');
+              saveNow({ verify_commands: parsed });
+            }}
+            className="w-full text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary placeholder:text-muted focus:outline-none focus:border-accent transition-all duration-150 resize-y disabled:opacity-50 font-mono"
+          />
+          {verifyCommandsError && (
+            <p className="text-caption text-error mt-1">{verifyCommandsError}</p>
+          )}
+          <div className="grid grid-cols-3 gap-3 mt-3">
+            <label className="flex flex-col gap-1 text-caption text-secondary">
+              {t('settings.verify.maxRetries.label')}
+              <input
+                type="number"
+                min={0}
+                value={verifyMaxRetries}
+                onChange={(e) => {
+                  setVerifyMaxRetries(e.target.value);
+                  const value = Number(e.target.value);
+                  if (Number.isInteger(value) && value >= 0) {
+                    saveSoon({ verify_max_retries: value });
+                  }
+                }}
+                className="text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary focus:outline-none focus:border-accent"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-caption text-secondary">
+              {t('settings.verify.timeout.label')}
+              <input
+                type="number"
+                min={1}
+                value={verifyTimeoutSeconds}
+                onChange={(e) => {
+                  setVerifyTimeoutSeconds(e.target.value);
+                  const value = Number(e.target.value);
+                  if (Number.isInteger(value) && value >= 1) {
+                    saveSoon({ verify_timeout_seconds: value });
+                  }
+                }}
+                className="text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary focus:outline-none focus:border-accent"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-caption text-secondary">
+              {t('settings.verify.deadline.label')}
+              <input
+                type="number"
+                min={1}
+                value={verifyDeadlineSeconds}
+                onChange={(e) => {
+                  setVerifyDeadlineSeconds(e.target.value);
+                  const value = Number(e.target.value);
+                  if (Number.isInteger(value) && value >= 1) {
+                    saveSoon({ verify_deadline_seconds: value });
+                  }
+                }}
+                className="text-body bg-sidebar border border-border rounded-lg px-3 py-2 text-primary focus:outline-none focus:border-accent"
+              />
+            </label>
+          </div>
+        </SettingsSection>
 
         </SettingsGroup>
 

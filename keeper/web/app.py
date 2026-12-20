@@ -173,6 +173,10 @@ def _project_payload(project) -> dict:
         "available_workers": workers,
         # None = the conventional <workspace>/keeper/ Layer-1 directory.
         "memory_root": project.memory_root,
+        "verify_commands": [list(command) for command in project.verify_commands],
+        "verify_max_retries": project.verify_max_retries,
+        "verify_timeout_seconds": project.verify_timeout_seconds,
+        "verify_deadline_seconds": project.verify_deadline_seconds,
     }
 
 
@@ -550,6 +554,30 @@ def create_app() -> FastAPI:
         agent_name = body.get("agent_name")
         memory_present = "memory_root" in body
         memory_root = body.get("memory_root")
+        verify_commands_present = "verify_commands" in body
+        verify_commands = body.get("verify_commands")
+        verify_max_retries_present = "verify_max_retries" in body
+        verify_max_retries = body.get("verify_max_retries")
+        verify_timeout_present = "verify_timeout_seconds" in body
+        verify_timeout = body.get("verify_timeout_seconds")
+        verify_deadline_present = "verify_deadline_seconds" in body
+        verify_deadline = body.get("verify_deadline_seconds")
+        if verify_commands_present and not isinstance(verify_commands, list):
+            raise HTTPException(
+                status_code=400,
+                detail="verify_commands must be a list of argv arrays",
+            )
+        for field_name, present, value in (
+            ("verify_max_retries", verify_max_retries_present, verify_max_retries),
+            ("verify_timeout_seconds", verify_timeout_present, verify_timeout),
+            ("verify_deadline_seconds", verify_deadline_present, verify_deadline),
+        ):
+            if present and (
+                isinstance(value, bool) or not isinstance(value, int)
+            ):
+                raise HTTPException(
+                    status_code=400, detail=f"{field_name} must be an integer"
+                )
         if agent_present and agent_name is not None and not isinstance(agent_name, str):
             raise HTTPException(
                 status_code=400, detail="agent_name must be a string or null"
@@ -614,6 +642,10 @@ def create_app() -> FastAPI:
             or pin_present
             or agent_present
             or memory_present
+            or verify_commands_present
+            or verify_max_retries_present
+            or verify_timeout_present
+            or verify_deadline_present
         ):
             try:
                 updated = set_project(
@@ -641,6 +673,20 @@ def create_app() -> FastAPI:
                         else (None if agent_present else UNSET)
                     ),
                     memory_root=memory_root if memory_present else UNSET,
+                    verify_commands=(
+                        verify_commands if verify_commands_present else None
+                    ),
+                    verify_max_retries=(
+                        verify_max_retries
+                        if verify_max_retries_present
+                        else None
+                    ),
+                    verify_timeout_seconds=(
+                        verify_timeout if verify_timeout_present else None
+                    ),
+                    verify_deadline_seconds=(
+                        verify_deadline if verify_deadline_present else None
+                    ),
                 )
             except RegistryError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc

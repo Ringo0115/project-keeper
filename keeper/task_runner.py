@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import AsyncGenerator, Callable, Iterator
 
@@ -28,13 +28,22 @@ from keeper.events import Event, FinalAnswer, TaskEvent, ToolResultEvent
 from keeper.loop import AgentLoop, ChatLLM
 from keeper.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from keeper.prompts import TaskContext
-from keeper.projects import Project, is_scratch_root
-from keeper.session import SESSIONS_DIR, SESSION_TITLE_MAX_CHARS, Session
+from keeper.projects import Project, is_scratch_root, project_for_root
+from keeper.session import (
+    SESSIONS_DIR,
+    SESSION_TITLE_MAX_CHARS,
+    Session,
+    read_session_meta,
+)
 from keeper.tasks import Task, TaskStore, TaskStoreError
 from keeper.tools.fs import ListDirTool, ReadFileTool, SearchTool
 from keeper.tools.glob import GlobTool
 from keeper.tools.registry import Registry
 from keeper.tools.tasks import BlockTaskTool, CompleteTaskTool
+from keeper.verification import (
+    build_fix_prompt,
+    evaluate_task_verification,
+)
 
 
 class TaskRunError(RuntimeError):
@@ -88,6 +97,43 @@ def _attached_files_block(file_refs: list[str], root: Path) -> str:
             lines.append(f"- {ref}")
     lines.append("</attached_files>")
     return "\n".join(lines) + "\n\n"
+
+
+def _worktree_root_from_meta(root: Path, meta: object) -> Path:
+    """从会话 meta 的 worktree 记录解析实际工作目录；不可用时回落 root。"""
+    resolved = Path(root).resolve()
+    if isinstance(meta, dict):
+        worktree = meta.get("worktree")
+    else:
+        worktree = None
+    path = worktree.get("path") if isinstance(worktree, dict) else None
+    if isinstance(path, str) and path:
+        try:
+            candidate = Path(path).resolve()
+        except OSError:
+            candidate = None
+        if candidate is not None and candidate.is_dir():
+            return candidate
+    return resolved
+
+
+def session_working_root(root: Path, session: Session | None) -> Path:
+    """会话级 git worktree 下返回 worktree 路径，否则项目根。"""
+    if session is None:
+        return Path(root).resolve()
+    return _worktree_root_from_meta(
+        root, {"worktree": getattr(session, "worktree", None)}
+    )
+
+
+def _working_root_for_session_file(root: Path, session_path: Path | None) -> Path:
+    if session_path is None:
+        return Path(root).resolve()
+    try:
+        meta = read_session_meta(Path(session_path))
+    except Exception:
+        return Path(root).resolve()
+    return _worktree_root_from_meta(root, meta)
 
 
 def _task_session_name(title: str) -> str:
@@ -245,9 +291,18 @@ def run_task_once(
     tools = [registry.get(name) for name in registry.names()]
     # 管理者自己跑完时也留下日志路径，供下一次交接引用（只引用，不复制）。
     transcript = str(prepared.session.path)
+    project = project_for_root(prepared.root)
+    working_root = session_working_root(prepared.root, prepared.session)
     tools.extend(
         [
-            CompleteTaskTool(store, task.id, transcript=transcript),
+            CompleteTaskTool(
+                store,
+                task.id,
+                transcript=transcript,
+                project=project,
+                working_root=working_root,
+                permission_mode=permission_mode,
+            ),
             BlockTaskTool(store, task.id, transcript=transcript),
         ]
     )
@@ -271,6 +326,7 @@ def run_task_once(
             attempt_number=prepared.attempt_number,
             session_id=prepared.session.session_id,
         ),
+        working_root=working_root,
     )
 
     yield TaskEvent(
@@ -449,13 +505,23 @@ def run_manager_verdict(
     if task is None:
         raise TaskRunError(f"任务不存在: {task_id}")
     root = Path(project.root).resolve()
+    working_root = _working_root_for_session_file(
+        root, _previous_session_path(task, root)
+    )
     session = Session.create(root, model)
     tools = [
         ReadFileTool(root),
         ListDirTool(root),
         SearchTool(root),
         GlobTool(root),
-        CompleteTaskTool(store, task.id, transcript=record.transcript),
+        CompleteTaskTool(
+            store,
+            task.id,
+            transcript=record.transcript,
+            project=project,
+            working_root=working_root,
+            permission_mode=permission_mode,
+        ),
         BlockTaskTool(store, task.id, transcript=record.transcript),
     ]
     loop = AgentLoop(
@@ -519,6 +585,99 @@ def run_manager_verdict(
         raise TaskRunError(f"管理者复核失败: {error}") from error
 
 
+def _append_note(summary: str, note: str) -> str:
+    summary = (summary or "").rstrip()
+    if not note:
+        return summary
+    if not summary:
+        return note
+    if note in summary:
+        return summary
+    return f"{summary}；{note}"
+
+
+def _verify_worker_completion(
+    project: Project,
+    store: TaskStore,
+    task_id: str,
+    record: CompletionRecord,
+    worker_slug: str,
+    brief: WorkerBrief,
+    *,
+    approver: Approver | None,
+    llm: ChatLLM | None,
+    max_steps: int,
+    timeout: float,
+    completed: list[CompletionRecord],
+    since: str | None,
+    session_path: Path | None,
+    permission_mode: PermissionMode,
+    working_root: Path,
+) -> tuple[CompletionRecord, bool]:
+    """外部 worker 完成后的验收 + 失败重派闭环。
+
+    返回 ``(record, blocked_by_verification)``。验收失败时递增
+    ``Task.verify_failures``（跨进程持久化），并把干净的失败输出拼进
+    下一次派发的上下文前缀；超过 ``verify_max_retries`` 或配置错误时
+    返回 blocked 记录。重复派发复用第一次派发的审批（派发即审批）。
+    """
+    if not getattr(project, "verify_commands", ()) or record.result != "done":
+        return record, False
+
+    current = record
+    while True:
+        decision = evaluate_task_verification(
+            project,
+            store,
+            task_id,
+            working_root=working_root,
+            permission_mode=permission_mode,
+        )
+        if decision.action == "pass":
+            return current, False
+        if decision.action == "skip":
+            if decision.note:
+                current = replace(
+                    current,
+                    summary=_append_note(current.summary, decision.note),
+                )
+            return current, False
+        if decision.action == "block":
+            reason = decision.block_reason or decision.message
+            return (
+                replace(current, result="blocked", summary=reason),
+                True,
+            )
+
+        assert decision.outcome is not None
+        fix_prompt = build_fix_prompt(
+            task_prompt=brief.task,
+            acceptance_criteria=(),
+            failure_number=decision.failure_number,
+            max_retries=decision.max_retries,
+            outcome=decision.outcome,
+            closing_note=(
+                "注意：只修复上面报告的问题，修好后停止；不要修改 .agent/ 目录。"
+            ),
+        )
+        current = dispatch_one(
+            project,
+            brief,
+            worker_slug,
+            approver,
+            llm=llm,
+            max_steps=max_steps,
+            timeout=timeout,
+            completed=completed,
+            since=since,
+            session_path=session_path,
+            context_prefix=fix_prompt,
+            skip_approval=True,
+        )
+        if current.result != "done":
+            return current, False
+
+
 def run_task_worker(
     project: Project,
     store: TaskStore,
@@ -532,6 +691,7 @@ def run_task_worker(
     timeout: float = DEFAULT_TIMEOUT,
     review: bool = False,
     verdict: Callable[[CompletionRecord], None] | None = None,
+    permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE,
 ) -> CompletionRecord:
     """把一条队列项交给指定 worker，在新会话里跑一次并记录 attempt。
 
@@ -552,6 +712,9 @@ def run_task_worker(
         attempt = store.start_attempt(task_id, None, worker=worker_slug)
 
     brief = WorkerBrief(label=f"task {task.id}", task=task.title)
+    working_root = _working_root_for_session_file(
+        Path(project.root), session_path
+    )
     record = dispatch_one(
         project,
         brief,
@@ -564,11 +727,32 @@ def run_task_worker(
         since=since,
         session_path=session_path,
     )
+    record, blocked_by_verification = _verify_worker_completion(
+        project,
+        store,
+        task_id,
+        record,
+        worker_slug,
+        brief,
+        approver=approver,
+        llm=llm,
+        max_steps=max_steps,
+        timeout=timeout,
+        completed=completed,
+        since=since,
+        session_path=session_path,
+        permission_mode=permission_mode,
+        working_root=working_root,
+    )
     resolved_session = attempt.session_id
     if resolved_session is None and record.transcript:
         candidate = Path(record.transcript)
         if candidate.parent == Path(project.root).resolve() / SESSIONS_DIR:
             resolved_session = candidate.stem
+    if blocked_by_verification:
+        # 验收重试耗尽 / 配置错误：直接转人工，不再让管理者复核改写终态。
+        _finish_from_record(store, task_id, record, session_id=resolved_session)
+        return record
     if review:
         if verdict is None:
             raise TaskRunError(

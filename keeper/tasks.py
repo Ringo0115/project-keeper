@@ -150,6 +150,9 @@ class Task:
     # like priority/review so older tasks.json files (no key) still load;
     # ``prepare_task_run`` renders them as the leading <attached_files> block.
     file_refs: list[str] = field(default_factory=list)
+    # Consecutive verification failures for this task (persisted so a process
+    # restart / queue re-claim does not hand out another full retry budget).
+    verify_failures: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -164,6 +167,7 @@ class Task:
             "priority": self.priority,
             "review_before_advance": self.review_before_advance,
             "file_refs": list(self.file_refs),
+            "verify_failures": self.verify_failures,
         }
 
     @classmethod
@@ -222,6 +226,15 @@ class Task:
             raise TaskStoreError(
                 f"tasks.json 损坏：tasks[{index}].file_refs 类型错误"
             )
+        verify_failures = data.get("verify_failures", 0)
+        if (
+            isinstance(verify_failures, bool)
+            or not isinstance(verify_failures, int)
+            or verify_failures < 0
+        ):
+            raise TaskStoreError(
+                f"tasks.json 损坏：tasks[{index}].verify_failures 类型错误"
+            )
         return cls(
             id=task_id,
             title=title,
@@ -234,6 +247,7 @@ class Task:
             priority=priority,
             review_before_advance=review_before_advance,
             file_refs=list(file_refs),
+            verify_failures=verify_failures,
         )
 
     # ---------- 查询 ----------
@@ -571,6 +585,9 @@ class TaskStore:
             task.block_reason = None
             if worker is not None:
                 task.worker = worker
+            # A human-initiated retry of a blocked task gets a fresh retry
+            # budget; automatic recovery (queued re-claim) does not reset it.
+            task.verify_failures = 0
             task.updated_at = now
             self.save()
         return attempt
@@ -598,6 +615,7 @@ class TaskStore:
                 attempt.session_id = session_id
             task.status = "done"
             task.block_reason = None
+            task.verify_failures = 0
             task.updated_at = now
             self.save()
 
@@ -669,6 +687,30 @@ class TaskStore:
             task.status = "blocked"
             task.block_reason = cleaned
             task.updated_at = now
+            self.save()
+
+    def record_verify_failure(self, task_id: str) -> int:
+        """原子递增验收连续失败计数并落盘，返回新计数。"""
+        with self.locked():
+            task = self._require(task_id)
+            if task.status != "running":
+                raise TaskStoreError(
+                    f"任务 {task.id} 当前状态为 {task.status}，"
+                    "不能记录验收失败"
+                )
+            task.verify_failures += 1
+            task.updated_at = now_iso()
+            self.save()
+            return task.verify_failures
+
+    def reset_verify_failures(self, task_id: str) -> None:
+        """验收通过后清零连续失败计数（已经是 0 时不写盘）。"""
+        with self.locked():
+            task = self._require(task_id)
+            if task.verify_failures == 0:
+                return
+            task.verify_failures = 0
+            task.updated_at = now_iso()
             self.save()
 
     def block_before_start(self, task_id: str, reason: str) -> None:

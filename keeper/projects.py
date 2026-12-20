@@ -93,6 +93,15 @@ class Project:
     # Layer-1 记忆的落点；None = 约定位置 ``<root>/keeper/``。仓库本身就叫
     # keeper 的项目（或不想把记忆混进源码的项目）可以指到仓库外的绝对路径。
     memory_root: str | None = None
+    # 完成前验收命令：直接存 argv 数组（不经过 shell，与 ShellTool 同构），
+    # 避免 Windows 反斜杠 / 引号解析歧义。空元组 = 未配置，行为不变。
+    verify_commands: tuple[tuple[str, ...], ...] = ()
+    # 连续验收失败时允许的自动修复轮数；0 = 首次失败直接转人工。
+    verify_max_retries: int = 2
+    # 单条验收命令超时上限（秒）。
+    verify_timeout_seconds: int = 120
+    # 整轮验收总预算（秒）：多条命令共享，不让每条命令各拿一份超时。
+    verify_deadline_seconds: int = 300
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -112,6 +121,10 @@ class Project:
             "sort_key": self.sort_key,
             "agent_name": self.agent_name,
             "memory_root": self.memory_root,
+            "verify_commands": [list(command) for command in self.verify_commands],
+            "verify_max_retries": self.verify_max_retries,
+            "verify_timeout_seconds": self.verify_timeout_seconds,
+            "verify_deadline_seconds": self.verify_deadline_seconds,
         }
 
     @classmethod
@@ -182,6 +195,27 @@ class Project:
                 raise RegistryError(
                     f"{where} 的 memory_root 必须是绝对路径: {memory_root!r}"
                 )
+        try:
+            verify_commands = _clean_verify_commands(
+                data.get("verify_commands", ())
+            )
+        except RegistryError as exc:
+            raise RegistryError(f"{where} 的 {exc}") from exc
+        verify_max_retries = _clean_int_option(
+            data.get("verify_max_retries", 2),
+            "verify_max_retries",
+            minimum=0,
+        )
+        verify_timeout_seconds = _clean_int_option(
+            data.get("verify_timeout_seconds", 120),
+            "verify_timeout_seconds",
+            minimum=1,
+        )
+        verify_deadline_seconds = _clean_int_option(
+            data.get("verify_deadline_seconds", 300),
+            "verify_deadline_seconds",
+            minimum=1,
+        )
         return cls(
             id=project_id,
             name=data["name"],
@@ -199,6 +233,10 @@ class Project:
             sort_key=sort_key,
             agent_name=agent_name,
             memory_root=memory_root,
+            verify_commands=verify_commands,
+            verify_max_retries=verify_max_retries,
+            verify_timeout_seconds=verify_timeout_seconds,
+            verify_deadline_seconds=verify_deadline_seconds,
         )
 
 
@@ -330,6 +368,58 @@ def _clean_memory_root(value: Any) -> str | None:
     return text
 
 
+def _clean_verify_commands(value: Any) -> tuple[tuple[str, ...], ...]:
+    """``verify_commands``：argv 数组的列表，绝不接受字符串命令。"""
+    if isinstance(value, tuple):
+        value = list(value)
+    if not isinstance(value, list):
+        raise RegistryError("verify_commands 必须是 argv 数组的列表")
+    cleaned: list[tuple[str, ...]] = []
+    for index, command in enumerate(value):
+        if isinstance(command, tuple):
+            command = list(command)
+        if not isinstance(command, list) or not command:
+            raise RegistryError(
+                f"verify_commands[{index}] 必须是非空 argv 数组"
+            )
+        if any(
+            not isinstance(part, str) or not part
+            for part in command
+        ):
+            raise RegistryError(
+                f"verify_commands[{index}] 的 argv 只能包含非空字符串"
+            )
+        cleaned.append(tuple(command))
+    return tuple(cleaned)
+
+
+def _clean_int_option(value: Any, name: str, *, minimum: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise RegistryError(f"{name} 必须是整数")
+    if value < minimum:
+        raise RegistryError(f"{name} 不能小于 {minimum}: {value}")
+    return value
+
+
+def project_for_root(root: Path) -> Project | None:
+    """按工作区路径查已注册项目；注册表损坏时返回 None。"""
+    try:
+        registry = load_registry()
+    except RegistryError:
+        return None
+    try:
+        resolved = Path(root).expanduser().resolve()
+    except OSError:
+        return None
+    for project in registry.projects.values():
+        try:
+            if project.root.expanduser().resolve() == resolved:
+                return project
+        except OSError:
+            continue
+    return None
+
+
 def register_project(
     root: Path,
     *,
@@ -340,6 +430,10 @@ def register_project(
     sub_agent_deployment_instructions: str = "",
     agent_name: str | None = None,
     memory_root: str | None = None,
+    verify_commands: tuple[tuple[str, ...], ...] = (),
+    verify_max_retries: int = 2,
+    verify_timeout_seconds: int = 120,
+    verify_deadline_seconds: int = 300,
 ) -> Project:
     root = root.expanduser().resolve()
     if not root.is_dir():
@@ -374,6 +468,16 @@ def register_project(
         ),
         agent_name=cleaned_agent_name,
         memory_root=_clean_memory_root(memory_root),
+        verify_commands=_clean_verify_commands(verify_commands),
+        verify_max_retries=_clean_int_option(
+            verify_max_retries, "verify_max_retries", minimum=0
+        ),
+        verify_timeout_seconds=_clean_int_option(
+            verify_timeout_seconds, "verify_timeout_seconds", minimum=1
+        ),
+        verify_deadline_seconds=_clean_int_option(
+            verify_deadline_seconds, "verify_deadline_seconds", minimum=1
+        ),
     )
     registry.projects[pid] = project
     save_registry(registry)
@@ -392,6 +496,10 @@ def set_project(
     sub_agent_params: dict[str, dict[str, str]] | object = UNSET,
     agent_name: str | None | object = UNSET,
     memory_root: str | None | object = UNSET,
+    verify_commands: tuple[tuple[str, ...], ...] | list[list[str]] | None = None,
+    verify_max_retries: int | None = None,
+    verify_timeout_seconds: int | None = None,
+    verify_deadline_seconds: int | None = None,
 ) -> Project:
     """修改已注册项目的路由规则或名册；``None`` 表示该字段保持原值。
 
@@ -448,6 +556,32 @@ def set_project(
         if memory_root is UNSET
         else _clean_memory_root(memory_root)
     )
+    updated_verify_commands = (
+        project.verify_commands
+        if verify_commands is None
+        else _clean_verify_commands(verify_commands)
+    )
+    updated_verify_max_retries = (
+        project.verify_max_retries
+        if verify_max_retries is None
+        else _clean_int_option(
+            verify_max_retries, "verify_max_retries", minimum=0
+        )
+    )
+    updated_verify_timeout = (
+        project.verify_timeout_seconds
+        if verify_timeout_seconds is None
+        else _clean_int_option(
+            verify_timeout_seconds, "verify_timeout_seconds", minimum=1
+        )
+    )
+    updated_verify_deadline = (
+        project.verify_deadline_seconds
+        if verify_deadline_seconds is None
+        else _clean_int_option(
+            verify_deadline_seconds, "verify_deadline_seconds", minimum=1
+        )
+    )
     updated = Project(
         id=project.id,
         name=project.name,
@@ -465,6 +599,10 @@ def set_project(
         sort_key=project.sort_key,
         agent_name=updated_agent_name,
         memory_root=updated_memory_root,
+        verify_commands=updated_verify_commands,
+        verify_max_retries=updated_verify_max_retries,
+        verify_timeout_seconds=updated_verify_timeout,
+        verify_deadline_seconds=updated_verify_deadline,
     )
     registry.projects[project_id] = updated
     save_registry(registry)

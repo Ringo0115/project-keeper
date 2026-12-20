@@ -13,10 +13,19 @@
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar
 
+from keeper.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
 from keeper.tasks import TaskStore, TaskStoreError
 from keeper.tools.base import Tool, ToolResult, error
+from keeper.verification import (
+    build_retry_message,
+    evaluate_task_verification,
+)
+
+if TYPE_CHECKING:  # pragma: no cover
+    from keeper.projects import Project
 
 
 class CompleteTaskTool(Tool):
@@ -35,19 +44,72 @@ class CompleteTaskTool(Tool):
     }
     danger: ClassVar[str] = "task"
 
-    def __init__(self, store: TaskStore, task_id: str, *, transcript: str | None = None) -> None:
+    def __init__(
+        self,
+        store: TaskStore,
+        task_id: str,
+        *,
+        transcript: str | None = None,
+        project: "Project | None" = None,
+        working_root: Path | None = None,
+        permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE,
+    ) -> None:
         self.store = store
         self.task_id = task_id
         self.transcript = transcript
+        self.project = project
+        self.working_root = (
+            Path(working_root).resolve()
+            if working_root is not None
+            else store.root
+        )
+        self.permission_mode = permission_mode
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
+        note = ""
+        if self.project is not None:
+            try:
+                decision = evaluate_task_verification(
+                    self.project,
+                    self.store,
+                    self.task_id,
+                    working_root=self.working_root,
+                    permission_mode=self.permission_mode,
+                )
+            except TaskStoreError as exc:
+                return error(str(exc))
+            except Exception as exc:
+                return error(
+                    f"cannot verify task completion: {type(exc).__name__}: {exc}"
+                )
+            if decision.action == "block":
+                try:
+                    self.store.block(
+                        self.task_id,
+                        decision.block_reason or decision.message,
+                        transcript=self.transcript,
+                    )
+                except TaskStoreError as exc:
+                    return error(str(exc))
+                except Exception as exc:
+                    return error(
+                        f"cannot block task after verification: "
+                        f"{type(exc).__name__}: {exc}"
+                    )
+                return error(decision.block_reason or decision.message)
+            if decision.action == "retry":
+                return error(build_retry_message(decision))
+            if decision.action == "skip" and decision.note:
+                note = f"\n{decision.note}"
         try:
             self.store.complete(self.task_id, transcript=self.transcript)
         except TaskStoreError as exc:
             return error(str(exc))
         except Exception as exc:  # 兜底：工具 bug 不能弄死 loop
             return error(f"cannot complete task: {type(exc).__name__}: {exc}")
-        return ToolResult(ok=True, content=f"task {self.task_id} marked done")
+        return ToolResult(
+            ok=True, content=f"task {self.task_id} marked done{note}"
+        )
 
 
 class BlockTaskTool(Tool):

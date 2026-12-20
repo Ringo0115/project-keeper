@@ -148,6 +148,7 @@ def run_sandboxed(
     grace: float = DEFAULT_GRACE_S,
     mode: object = "workspace-write",
     workspace: str | Path | None = None,
+    env_extra: Mapping[str, str] | None = None,
 ) -> SandboxResult:
     """在独立进程组里执行 ``argv``，超时后终止整棵进程树。
 
@@ -168,6 +169,10 @@ def run_sandboxed(
     )
 
     env = build_env(env_allow)
+    if env_extra:
+        # 调用方显式要求的内部环境变量（例如验收强制
+        # PYTHONDONTWRITEBYTECODE=1），最后写入，优先于平台默认。
+        env.update({str(key): str(value) for key, value in env_extra.items()})
     spawn_argv = list(argv)
     spawn_cwd = Path(cwd)
     if confined:

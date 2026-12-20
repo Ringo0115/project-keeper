@@ -695,7 +695,8 @@ def _run_one_inner(project: Project, worker: WorkerSpec, brief: WorkerBrief, *, 
              since: str | int | float | None = None,
              session_path: Path | None = None,
              env: dict[str, str] | None = None,
-             cancel: threading.Event | None = None) -> CompletionRecord:
+             cancel: threading.Event | None = None,
+             context_prefix: str = "") -> CompletionRecord:
     started = _now(); root = Path(project.root).resolve()
     if cancel is not None and cancel.is_set():
         return _record(worker.slug, "interrupted", "worker 被中断", started=started)
@@ -703,6 +704,8 @@ def _run_one_inner(project: Project, worker: WorkerSpec, brief: WorkerBrief, *, 
         from keeper.context import worker_context
         context = worker_context(root, project, worker, brief, since=since, completed=completed,
                                  session_path=session_path)
+        if context_prefix:
+            context = f"{context_prefix.rstrip()}\n\n{context}"
         if worker.kind == "built-in":
             result, reply, transcript, summary = _builtin_dispatch(project, worker, brief, context,
                                                           llm=llm, max_steps=max_steps, timeout=timeout)
@@ -798,15 +801,19 @@ def dispatch_one(project: Project, brief: WorkerBrief, worker: WorkerSpec | str,
                  timeout: float = DEFAULT_TIMEOUT,
                  completed: Iterable[CompletionRecord] = (),
                  since: str | int | float | None = None,
-                 session_path: Path | None = None) -> CompletionRecord:
+                 session_path: Path | None = None,
+                 context_prefix: str = "",
+                 skip_approval: bool = False) -> CompletionRecord:
     spec = next((w for w in default_workers() if w.slug == worker), None) if isinstance(worker, str) else worker
     if spec is None: return _record(str(worker), "failed", "未知 worker")
-    reason = _approval(project, [(spec, brief)], approver)
-    if reason: return _record(spec.slug, "blocked", reason)
+    if not skip_approval:
+        reason = _approval(project, [(spec, brief)], approver)
+        if reason: return _record(spec.slug, "blocked", reason)
     if spec.kind == "built-in" and llm is None:
         return _record(spec.slug, "failed", "built-in worker 缺少 LLM client")
     return _run_one(project, spec, brief, llm=llm, max_steps=max_steps, timeout=timeout,
-                    completed=completed, since=since, session_path=session_path)
+                    completed=completed, since=since, session_path=session_path,
+                    context_prefix=context_prefix)
 
 
 def dispatch_fanout(project: Project, briefs: Iterable[WorkerBrief], workers: Iterable[WorkerSpec | str],
