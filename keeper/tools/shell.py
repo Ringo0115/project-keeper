@@ -127,6 +127,11 @@ class ShellTool(Tool):
 
         if result.returncode == 0:
             return ToolResult(ok=True, content=f"{header}\n{body}")
+        if result.policy_denied:
+            return error(
+                f"SANDBOX_DENIED: operation blocked by sandbox policy "
+                f"(exit {result.returncode}): {shlex.join(argv)}\n{body}"
+            )
         return error(
             f"command exited with code {result.returncode}: {shlex.join(argv)}\n{body}"
         )

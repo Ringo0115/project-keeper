@@ -1,7 +1,7 @@
 # keeper 决策记录
 
 > 状态：生效中
-> 最后更新：2026-12-14
+> 最后更新：2026-12-20
 > 规则：只追加；不改旧条目；被取代的条目保留，状态写 `superseded by D-xxx`。
 > 新条目格式：日期 / 背景 / 选项 / 结论 / 理由 / 影响 / 取代关系 / 链接。
 >
@@ -87,6 +87,7 @@
 | D-074 | 2026-12-14 | worktree 状态还原：显式丢弃会话 worktree | accepted |
 | D-075 | 2026-12-14 | 云端任务容器加固与资源上限 | accepted |
 | D-076 | 2026-12-16 | 模型窗口自动推断；分支树扁平化与去工具噪声 | accepted |
+| D-077 | 2026-12-20 | 拆出 confine 适配层；Linux 接入 bwrap → Landlock 执行链 | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1499,3 +1500,20 @@
 - 影响：`keeper/model_windows.py`（新）、`keeper/config.py`、`keeper/cloud/model_config.py`、`keeper/web/provider_routes.py`、`keeper/session_tree.py`、`web/src/components/connect/{ConnectPanel.tsx,connectApi.ts}`、`web/src/components/session-tree/SessionTreeDialog.tsx`、`web/src/i18n/strings.ts`、`tests/test_model_windows.py`（新）、`tests/test_model_service.py`、`tests/test_session_tree.py`、`web/src/components/session-tree/SessionTreeDialog.test.tsx`（新）。
 - 验证：目标 pytest 63+ passed（含新增）；`tsc -b`、`npm run build` 通过；前端新增 4 个树渲染用例通过。ConnectPanel 既有 1 个 region 用例在 HEAD 同因 `models.length > 0` 条件失败（非本改动引入）。
 - 链接：[model_windows.py](../keeper/model_windows.py) · [session_tree.py](../keeper/session_tree.py) · [SessionTreeDialog.tsx](../web/src/components/session-tree/SessionTreeDialog.tsx)
+
+## D-077 拆出 confine 适配层；Linux 接入 bwrap → Landlock 执行链
+
+- 日期：2026-12-20
+- 状态：accepted
+- 背景：D-072 只给 Windows 接了 OS 级写边界；Linux 上 `read-only` / `workspace-write` 的 shell 只有进程组 + 环境变量边界，越界写在 OS 层没有任何拦截。
+- 结论：
+  1. `keeper/sandbox.py` 拆成两层：`confine(argv, mode, workspace_root)` 只按平台返回包装后的 argv + 隔离等级（`full` / `partial`）+ `FailureClassifier`（失败归因器）；`run_sandboxed` 继续统一负责 spawn、超时、进程树清理与临时目录回收。`ConfinedArgv` 另带 `env_overrides` 与 `temp_dir`（Windows 的 `.keeper-tmp` 移入适配层创建、主流程回收）。Windows 保持 `sandbox_win_acl.py` + Job Object 不变，诚实报告 `partial`。
+  2. Linux 执行链（`keeper/sandbox_linux_landlock.py` 为纯 Python ctypes runner，不引入外部二进制）：进程生命周期内探测一次并缓存；`bwrap` 优先（`--ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent`，仅 `workspace-write` 追加 `--tmpfs /tmp` 与 `--bind <workspace> <workspace>`），失败回退 Landlock（`prctl(PR_SET_NO_NEW_PRIVS)` + `landlock_create_ruleset` / `landlock_add_rule` / `landlock_restrict_self` + `os.execvp`；`read-only` 为 `--ro /` + `--rw /dev/null`，`workspace-write` 再追加 `/tmp` 与工作区）。探测都通过实际执行一次 `read-only + true` 验证；ABI < 5 的 Landlock 报告 `partial`，bwrap 报告 `full`；都不可用时 fail-closed 抛 `SandboxUnavailable` 并给排查提示。
+  3. 失败归因：runner 自身失败（Landlock 退出码 125 + `keeper-landlock:` 前缀、bwrap 的 `bwrap:` 行、Windows 的 `SANDBOX_UNAVAILABLE:`）抛 `SandboxUnavailable`，命令未执行、不消耗模型自修次数；策略拒绝（EACCES / `read-only file system` / `operation not permitted` 等后端拒绝方言）保留正常非零结果并在 `SandboxResult` 上标 `policy_denied`，`ShellTool` 返回 `SANDBOX_DENIED` 明确回传。`SandboxResult` 新增 `enforcement` 透出隔离等级。
+  4. 不照搬 Windows 的 `.keeper-tmp`；Linux 资源限制（cgroup / rlimit）、macOS Seatbelt、远端 SSH 留给后续。
+- 理由：`confine` 接口与 DSH `sandbox-local` 的 `confine → ConfinedArgv(enforcement / denialSignatures / runnerFailureRules)` 同构，调用方统一按归因结果处理；纯 Python Landlock runner 避免分发额外 ELF 依赖；功能探测而非版本探测才能识别「装了 bwrap 但 userns/mount 不可用」。
+- 影响：`keeper/sandbox.py`、`keeper/sandbox_linux_landlock.py`（新）、`keeper/tools/shell.py`（`SANDBOX_DENIED` 回传）、`tests/test_sandbox.py`、`docs/PERMISSION_MODES.md`、`docs/REQUIREMENTS.md`。
+- 验证：Windows `tests/test_sandbox.py` 23 passed / 7 skipped（Linux 用例跳过）；WSL Ubuntu（内核 6.18，bwrap 0.11.1，Landlock ABI 7）同文件 24 passed / 6 skipped（Windows 用例跳过），覆盖 bwrap 优先、禁 bwrap 回退 Landlock、双不可用 fail-closed、workspace-write 工作区/`/tmp` 可写且工作区外拒绝、read-only 除 `/dev/null` 外拒绝、runner 失败 125 识别与策略拒绝区分；ABI 3 的 `partial` 报告由单元测试覆盖。全量 `pytest -q` 1318 passed / 20 skipped。macOS Seatbelt 与 Linux 资源限制未验证（未实现）。
+- 已知限制：Landlock 回退只治理文件写，不隔离 PID 命名空间；bwrap 的 `workspace-write` 把 `/tmp` 换成私有 tmpfs（Landlock 回退写宿主 `/tmp`）；`KEEPER_EXTRA_WRITABLE_ROOTS` 仍未传给 shell 的 OS 级边界；进程内探测结果缓存不随环境变化失效（探测失败会一直 fail-closed 到进程退出）。
+- 取代：无。
+- 链接：[sandbox.py](../keeper/sandbox.py) · [sandbox_linux_landlock.py](../keeper/sandbox_linux_landlock.py) · [test_sandbox.py](../tests/test_sandbox.py)

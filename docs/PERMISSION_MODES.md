@@ -62,6 +62,12 @@ shell 也走同一套「逐次审批」：白名单只保证命令可执行，�
 - Windows 上 shell 走受限令牌：`workspace-write` 只能写工作区和
   `.keeper-tmp`，`read-only` 完全不能写；越界写在 OS 层拒绝。受限令牌
   只限制写，读和进程可见性不受影响（这是该机制的边界）。
+- Linux 上 shell 走 `bwrap` 优先、纯 Python Landlock 回退的 OS 写边界
+  （D-077）：`workspace-write` 只能写工作区与 `/tmp`（`bwrap` 下 `/tmp`
+  是私有 tmpfs，命令结束即丢弃；Landlock 下是宿主 `/tmp`），`read-only`
+  除 `/dev/null` 外不能写；`bwrap` 额外隔离 PID 命名空间与 `/proc`。
+  两者都探测失败时 fail-closed 返回 `SANDBOX_UNAVAILABLE`，不回退裸跑；
+  被策略拦截的写返回 `SANDBOX_DENIED`。
 - Windows 作业对象限制资源：默认每进程 4 GiB、整个作业 8 GiB、最多
   128 个进程、单进程 CPU 600s。`KEEPER_SANDBOX_PROCESS_MEMORY_MB` /
   `KEEPER_SANDBOX_JOB_MEMORY_MB` / `KEEPER_SANDBOX_MAX_PROCESSES` /
@@ -90,6 +96,10 @@ KEEPER_EXTRA_WRITABLE_ROOTS  # os.pathsep 分隔的绝对目录列表，默认�
 
 ## 5. 代码落点
 
+- `keeper/sandbox.py`：`confine()` 按平台返回包装后的 argv、隔离等级
+  （`full` / `partial`）与失败归因器；`run_sandboxed` 统一负责 spawn、
+  超时、进程树清理与临时目录回收。Windows 用 `keeper/sandbox_win_acl.py`，
+  Linux 走 `bwrap` → `keeper/sandbox_linux_landlock.py`。
 - `keeper/permissions.py`：枚举、别名解析、能力查询、额外可写根
   （`extra_writable_roots`）。
 - `keeper/approval.py:review()`：按模式给出 `ALLOW / ASK / DENY`；
@@ -120,3 +130,7 @@ KEEPER_EXTRA_WRITABLE_ROOTS  # os.pathsep 分隔的绝对目录列表，默认�
 - 三类审批器都有超时（`KEEPER_APPROVAL_TIMEOUT`，默认 60s），超时按拒绝
   处理并写进工具结果；Web 审批超时后迟到的 `/approve` 是 no-op，不会把
   已拒绝的调用重新放行。`0` 表示不设超时。
+- Linux OS 边界只治理文件写（Landlock / bwrap 文件边界）；PID 隔离只有
+  `bwrap` 路径有，Landlock 回退保持宿主进程可见性。Linux 资源限制
+  （cgroup / rlimit）与 macOS Seatbelt 仍未接；`KEEPER_EXTRA_WRITABLE_ROOTS`
+  目前未传给 shell 的 OS 级边界（Windows / Linux 同）。
