@@ -45,12 +45,13 @@ def test_system_prompt_lists_every_registry_tool(tmp_path: Path) -> None:
 
 def test_system_prompt_rules_come_from_tool_guidelines(tmp_path: Path) -> None:
     prompt = system_prompt(tmp_path, registry=_registry(tmp_path))
-    assert "shell 不支持管道" in prompt
+    assert "- shell:" in prompt
     assert "小改动优先用 edit" in prompt
 
     only_read = Registry([ReadFileTool(tmp_path)])
     prompt = system_prompt(tmp_path, registry=only_read)
-    assert "shell 不支持管道" not in prompt
+    assert "- shell:" not in prompt
+    assert "小改动优先用 edit" not in prompt
     assert "读文件用 read_file" in prompt
 
 
@@ -82,6 +83,8 @@ def test_set_registry_rebuilds_system_prompt(tmp_path: Path) -> None:
             Registry([ReadFileTool(tmp_path), ShellTool(tmp_path)])
         )
         assert "- shell:" in loop.system
-        assert "shell 不支持管道" in loop.system
+        # shell 的管道 / 白名单 / 沙箱约束在工具 schema；规则段不再重复。
+        assert "shell 不支持管道" not in loop.system
+        assert "不支持管道和重定向" in ShellTool.description
     finally:
         session.close()

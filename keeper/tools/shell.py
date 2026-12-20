@@ -43,23 +43,7 @@ class ShellTool(Tool):
         f"({', '.join(ALLOWED_COMMANDS)})。不使用 shell，不支持管道和重定向。"
     )
     snippet: ClassVar[str] = "在项目根目录执行一条受限命令（argv 数组）"
-    guidelines: ClassVar[tuple[str, ...]] = (
-        "shell 不支持管道、重定向和 shell 语法；复杂操作拆成多条简单命令。",
-        "命令必须在白名单内；项目内写模式下每次执行都会请求用户确认。",
-        "git config / git -c / --exec-path / --template / git lfs install 等"
-        "会持久化配置或替换执行程序的命令会被直接拒绝。",
-        "git -C / --git-dir / --work-tree 只能指向项目根内部；指向项目外"
-        "另一个仓库会被直接拒绝。",
-        "git clone / init / worktree / submodule add 的目标路径必须落在"
-        "项目根内；指向项目外会被直接拒绝（clone / submodule 的源仓库"
-        "不受限）。",
-        "git submodule 与 --recurse-submodules 命令会校验 .gitmodules 里"
-        "的 path；path 指向项目外会被直接拒绝。",
-        "命令在独立进程组中运行，超时会终止整棵进程树；子进程只继承最小"
-        "环境变量，API Key 等凭据不会传入。",
-        "Windows 上 read-only / workspace-write 还会套受限令牌："
-        "workspace-write 只能写工作区，read-only 完全不能写。",
-    )
+    guidelines: ClassVar[tuple[str, ...]] = ()
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {

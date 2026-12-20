@@ -430,6 +430,7 @@ def register_project(
     sub_agent_deployment_instructions: str = "",
     agent_name: str | None = None,
     memory_root: str | None = None,
+    default_pinned_target: str | None = None,
     verify_commands: tuple[tuple[str, ...], ...] = (),
     verify_max_retries: int = 2,
     verify_timeout_seconds: int = 120,
@@ -451,6 +452,19 @@ def register_project(
             raise RegistryError(f"该目录已注册为项目 {other.id}: {root}")
 
     normalized, default = _normalize_workers(workers, default_worker)
+    if default_pinned_target is not None:
+        if not isinstance(default_pinned_target, str) or not default_pinned_target.strip():
+            raise RegistryError("default_pinned_target 必须是非空 worker slug 或 null")
+        default_pinned_target = default_pinned_target.strip()
+        if default_pinned_target.lower() in ("manager", "built-in"):
+            raise RegistryError(
+                "default_pinned_target 不能是管理者或内置 loop；null 表示管理者"
+            )
+        if default_pinned_target not in normalized:
+            raise RegistryError(
+                f"default_pinned_target={default_pinned_target!r} 不在启用的 worker 里: "
+                f"{', '.join(normalized)}"
+            )
     display_name = (name or pid).strip() or pid
     cleaned_agent_name = (
         agent_name.strip()
@@ -468,6 +482,7 @@ def register_project(
         ),
         agent_name=cleaned_agent_name,
         memory_root=_clean_memory_root(memory_root),
+        default_pinned_target=default_pinned_target,
         verify_commands=_clean_verify_commands(verify_commands),
         verify_max_retries=_clean_int_option(
             verify_max_retries, "verify_max_retries", minimum=0

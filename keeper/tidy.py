@@ -56,7 +56,7 @@ from keeper.memory import (
 )
 from keeper.tools.base import error as tool_error
 from keeper.tools.registry import Registry
-from keeper.session import SessionEvidence, collect_session_evidence
+from keeper.session import SessionEvidence, collect_session_evidence, list_sessions
 from keeper.tools.tidy_memory import (
     MemoryReadTool,
     MemoryTidyApprover,
@@ -76,6 +76,11 @@ TIDY_TIMEOUT_S = 600.0
 
 # 整理员用 ``session:<id>`` 引用证据；只接受真实提供给它的 id。
 SESSION_CITATION_RE = re.compile(r"session:([A-Za-z0-9._-]+)")
+# 后置硬校验失败时退回重修的次数上限（不含首次）；仍失败回滚到备份。
+TIDY_POSTCHECK_MAX_RETRIES = 1
+# 合并条目允许补澄清句的 token 增长余量，避免误杀合理合并。
+TIDY_POSTCHECK_MARGIN_RATIO = 0.05
+TIDY_POSTCHECK_MARGIN_MIN_TOKENS = 64
 
 
 def _now_iso() -> str:
@@ -927,6 +932,7 @@ def postpass(
     evidence_sessions: list[str] | None = None,
     cited_sessions: list[str] | None = None,
     checkpoint: CheckpointRequest | None = None,
+    write_record: bool = True,
 ) -> TidyReport:
     """stamp → 守恒/恢复 → pinned 回滚 → INDEX → run record。"""
     root = Path(root).resolve()
@@ -979,7 +985,8 @@ def postpass(
         checkpoint_requested=checkpoint is not None,
         checkpoint_reason=checkpoint.reason if checkpoint else "",
     )
-    write_run_record(root, report)
+    if write_record:
+        write_run_record(root, report)
     return report
 
 
@@ -1172,6 +1179,150 @@ def _cited_sessions(texts: Sequence[str], available: set[str]) -> list[str]:
     return cited
 
 
+def _extract_session_ids(texts: Sequence[str]) -> list[str]:
+    """按出现顺序提取 assistant 文本里所有 ``session:<id>`` 引用。"""
+    ids: list[str] = []
+    for text in texts:
+        for match in SESSION_CITATION_RE.finditer(text):
+            session_id = match.group(1).rstrip(".")
+            if session_id.endswith(".jsonl"):
+                session_id = session_id[: -len(".jsonl")]
+            ids.append(session_id)
+    return ids
+
+
+def _entry_format_issues(text: str, name: str) -> list[str]:
+    """剩余条目格式不变量：无游离顶层行、条目非空、mem 注释附着且唯一。"""
+    issues: list[str] = []
+    lines = text.splitlines()
+    entries = parse_entries(text)
+    covered: set[int] = set()
+    for entry in entries:
+        covered.update(range(entry.start, entry.end))
+        if not entry.bullet[2:].strip():
+            issues.append(f"{name}:{entry.start + 1} 空条目")
+        if not entry.mem or not entry.mem.get("id"):
+            issues.append(f"{name}:{entry.start + 1} 条目缺少有效 mem id")
+        mem_hits = [
+            index
+            for index in range(entry.start, entry.end)
+            if "<!--mem" in lines[index]
+        ]
+        expected_mem = (
+            entry.start + entry.mem_index
+            if entry.mem_index is not None
+            else None
+        )
+        if mem_hits and (
+            expected_mem is None
+            or len(mem_hits) != 1
+            or mem_hits[0] != expected_mem
+        ):
+            issues.append(f"{name}:{entry.start + 1} mem 注释格式非法或重复")
+    for index, line in enumerate(lines):
+        if index in covered or not line.strip():
+            continue
+        if index == 0 and line.lstrip().startswith("<!--format "):
+            continue
+        if line.startswith("# ") or line.startswith("## "):
+            continue
+        issues.append(
+            f"{name}:{index + 1} 非条目顶层行: {line.strip()[:60]}"
+        )
+    return issues
+
+
+def _token_total(snapshot: MemorySnapshot) -> int:
+    """live + archive 的总 token；INDEX 是生成视图，不计入。"""
+    total = 0
+    for key in LIVE_KEYS:
+        total += memory_tokens(snapshot.live[key])
+        total += memory_tokens(snapshot.archives[key])
+    return total
+
+
+def validate_tidy_result(
+    root: Path,
+    before: MemorySnapshot,
+    *,
+    evidence_ids: Sequence[str],
+    assistant_texts: Sequence[str],
+    context_window: int | None = None,
+) -> list[str]:
+    """postpass 之后的硬校验：格式、真实 session 引用、合并 token 余量。"""
+    root = Path(root).resolve()
+    after = read_snapshot(root)
+    issues: list[str] = []
+    # 只校验本次真正改过（或新建）的 live/archive 文件，避免旧文件格式
+    # 问题把一次无关整理拦下。
+    for key in LIVE_KEYS:
+        pairs = (
+            (FILE_NAMES[key], before.live[key], after.live[key]),
+            (ARCHIVE_NAMES[key], before.archives[key], after.archives[key]),
+        )
+        for name, old_text, new_text in pairs:
+            if new_text is None or new_text == old_text:
+                continue
+            issues.extend(_entry_format_issues(new_text, name))
+    cited = _extract_session_ids(assistant_texts)
+    if cited:
+        try:
+            existing = {info.session_id for info in list_sessions(root)}
+        except Exception:
+            existing = set(evidence_ids)
+        for session_id in dict.fromkeys(cited):
+            if session_id not in existing:
+                issues.append(f"引用了不存在的 session:{session_id}")
+    before_tokens = _token_total(before)
+    after_tokens = _token_total(after)
+    margin = max(
+        TIDY_POSTCHECK_MARGIN_MIN_TOKENS,
+        math.ceil(before_tokens * TIDY_POSTCHECK_MARGIN_RATIO),
+    )
+    if after_tokens > before_tokens + margin:
+        issues.append(
+            f"token 增长超出合并余量: {before_tokens} -> {after_tokens} "
+            f"(允许 +{margin})"
+        )
+    return list(dict.fromkeys(issues))
+
+
+def restore_backup(root: Path, backup_dir: str | Path) -> list[str]:
+    """把 live / archive / INDEX 按备份原始字节恢复；新建的文件删除。"""
+    root = Path(root).resolve()
+    source_dir = Path(backup_dir)
+    names = [
+        *[FILE_NAMES[key] for key in LIVE_KEYS],
+        *[ARCHIVE_NAMES[key] for key in LIVE_KEYS],
+        FILE_NAMES["index"],
+    ]
+    errors: list[str] = []
+    for name in names:
+        source = source_dir / name
+        target = memory_path(root, name)
+        try:
+            if source.is_file():
+                data = source.read_bytes()
+                if target.is_file() and target.read_bytes() == data:
+                    continue
+                target.parent.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_name(target.name + ".keeper-rollback-tmp")
+                tmp.write_bytes(data)
+                os.replace(tmp, target)
+            else:
+                target.unlink(missing_ok=True)
+        except OSError as exc:
+            errors.append(f"{name}: {exc}")
+    return errors
+
+
+_TIDY_RETRY_FEEDBACK = (
+    "后置校验未通过，文件已回滚到整理前状态。必须修复以下问题后重新整理：\n"
+    "{issues}\n"
+    "仍然只使用 memory_read / memory_write；没有明显失效证据就回答 no change。"
+)
+
+
 async def run_tidy_pass(
     root: Path,
     llm: TidyLLM,
@@ -1183,8 +1334,9 @@ async def run_tidy_pass(
     session_id: str | None = None,
     context_window: int | None = None,
     checkpoint: CheckpointRequest | None = None,
+    max_retries: int = TIDY_POSTCHECK_MAX_RETRIES,
 ) -> TidyReport:
-    """备份 → 一轮整理 → stamp / 守恒 / INDEX / run record。"""
+    """备份 → 一轮整理 → postpass → 后置硬校验（超限回滚备份）。"""
     root = Path(root).resolve()
     started_at = _now_iso()
     today = today or date.today().isoformat()
@@ -1243,6 +1395,7 @@ async def run_tidy_pass(
     except Exception:
         evidence = []
     evidence_ids = [item.session_id for item in evidence]
+    evidence_set = set(evidence_ids)
 
     registry = Registry([MemoryReadTool(root), MemoryWriteTool(root)])
     approver = MemoryTidyApprover(root)
@@ -1264,104 +1417,180 @@ async def run_tidy_pass(
 
     calls = 0
     tool_calls = 0
-    error = ""
     assistant_texts: list[str] = []
     deadline = time.monotonic() + TIDY_TIMEOUT_S
+    retries_used = 0
+    backup_dir = str(backup.path)
 
-    while tool_calls < max_calls:
-        if time.monotonic() > deadline:
-            error = "tidy pass timed out"
-            break
+    def _cited() -> list[str]:
+        return _cited_sessions(assistant_texts, evidence_set)
+
+    def _failure(error_text: str) -> TidyReport:
+        rollback_errors = restore_backup(root, backup_dir)
+        if rollback_errors:
+            error_text += "; rollback failed: " + "; ".join(rollback_errors)
+        report = build_report(
+            before,
+            read_snapshot(root),
+            trigger=trigger,
+            started_at=started_at,
+            ended_at=_now_iso(),
+            calls=calls,
+            tool_calls=tool_calls,
+            error=error_text,
+            restored=[],
+            restored_archive=[],
+            backup_dir=backup_dir,
+            evidence_sessions=evidence_ids,
+            cited_sessions=_cited(),
+            checkpoint_requested=checkpoint is not None,
+            checkpoint_reason=checkpoint.reason if checkpoint else "",
+        )
         try:
-            response = await llm.chat(messages, tools=tools, temperature=0.0, cache=False)
-        except Exception as exc:
-            error = f"LLM call failed: {type(exc).__name__}: {exc}"
-            break
-        calls += 1
+            write_run_record(root, report)
+        except OSError:
+            pass
+        return report
 
-        message = getattr(response, "message", None)
-        if not isinstance(message, dict):
-            error = "LLM returned a malformed message"
-            break
-        messages.append(message)
-        if message.get("role") == "assistant":
-            content = message.get("content")
-            if isinstance(content, str) and content.strip():
-                assistant_texts.append(content)
-
-        if getattr(response, "finish_reason", None) == "length":
-            error = "tidy output truncated (finish_reason=length)"
-            break
-
-        calls_in_message = message.get("tool_calls") or []
-        if not calls_in_message:
-            break
-
-        for call in calls_in_message:
-            if tool_calls >= max_calls:
+    while True:
+        attempt_tool_calls = 0
+        step_error = ""
+        while attempt_tool_calls < max_calls:
+            if time.monotonic() > deadline:
+                step_error = "tidy pass timed out"
                 break
-            tool_calls += 1
-            call_id = call.get("id") or f"call_{tool_calls}"
-            function = call.get("function") or {}
-            name = function.get("name") or ""
-            raw_args = function.get("arguments") or "{}"
-
             try:
-                parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                if not isinstance(parsed, dict):
-                    raise ValueError("arguments must be a JSON object")
-                args: dict[str, Any] = parsed
-            except (json.JSONDecodeError, ValueError, TypeError) as exc:
-                result = tool_error(f"invalid tool arguments: {exc}")
-            else:
-                if name not in {"memory_read", "memory_write"}:
-                    result = tool_error(
-                        "unknown tool; only memory_read and memory_write are available"
+                response = await llm.chat(
+                    messages, tools=tools, temperature=0.0, cache=False
+                )
+            except Exception as exc:
+                step_error = f"LLM call failed: {type(exc).__name__}: {exc}"
+                break
+            calls += 1
+
+            message = getattr(response, "message", None)
+            if not isinstance(message, dict):
+                step_error = "LLM returned a malformed message"
+                break
+            messages.append(message)
+            if message.get("role") == "assistant":
+                content = message.get("content")
+                if isinstance(content, str) and content.strip():
+                    assistant_texts.append(content)
+
+            if getattr(response, "finish_reason", None) == "length":
+                step_error = "tidy output truncated (finish_reason=length)"
+                break
+
+            calls_in_message = message.get("tool_calls") or []
+            if not calls_in_message:
+                break
+
+            for call in calls_in_message:
+                if attempt_tool_calls >= max_calls:
+                    break
+                attempt_tool_calls += 1
+                tool_calls += 1
+                call_id = call.get("id") or f"call_{tool_calls}"
+                function = call.get("function") or {}
+                name = function.get("name") or ""
+                raw_args = function.get("arguments") or "{}"
+
+                try:
+                    parsed = (
+                        json.loads(raw_args)
+                        if isinstance(raw_args, str)
+                        else raw_args
                     )
-                elif name == "memory_write":
-                    raw_path = args.get("path")
-                    request = ApprovalRequest(
-                        call_id=call_id,
-                        tool=name,
-                        summary=f"memory_write: {raw_path}",
-                        detail=raw_path if isinstance(raw_path, str) else "",
-                    )
-                    try:
-                        approved = approver.confirm(request)
-                    except Exception:
-                        approved = False
-                    if not approved:
+                    if not isinstance(parsed, dict):
+                        raise ValueError("arguments must be a JSON object")
+                    args: dict[str, Any] = parsed
+                except (json.JSONDecodeError, ValueError, TypeError) as exc:
+                    result = tool_error(f"invalid tool arguments: {exc}")
+                else:
+                    if name not in {"memory_read", "memory_write"}:
                         result = tool_error(
-                            "denied: the memory tidy approver only allows "
-                            "writes to keeper/*.md (and never INDEX.md)"
+                            "unknown tool; only memory_read and memory_write are available"
                         )
+                    elif name == "memory_write":
+                        raw_path = args.get("path")
+                        request = ApprovalRequest(
+                            call_id=call_id,
+                            tool=name,
+                            summary=f"memory_write: {raw_path}",
+                            detail=raw_path if isinstance(raw_path, str) else "",
+                        )
+                        try:
+                            approved = approver.confirm(request)
+                        except Exception:
+                            approved = False
+                        if not approved:
+                            result = tool_error(
+                                "denied: the memory tidy approver only allows "
+                                "writes to keeper/*.md (and never INDEX.md)"
+                            )
+                        else:
+                            result = registry.dispatch(name, args)
                     else:
                         result = registry.dispatch(name, args)
-                else:
-                    result = registry.dispatch(name, args)
 
-            messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": result.content,
-                }
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": result.content,
+                    }
+                )
+
+        if step_error:
+            return _failure(step_error)
+
+        report = postpass(
+            root,
+            before,
+            backup_dir=backup_dir,
+            trigger=trigger,
+            calls=calls,
+            tool_calls=tool_calls,
+            error="",
+            started_at=started_at,
+            today=today,
+            evidence_sessions=evidence_ids,
+            cited_sessions=_cited(),
+            checkpoint=checkpoint,
+            write_record=False,
+        )
+        issues = validate_tidy_result(
+            root,
+            before,
+            evidence_ids=evidence_ids,
+            assistant_texts=assistant_texts,
+            context_window=context_window,
+        )
+        if not issues:
+            write_run_record(root, report)
+            return report
+
+        if retries_used >= max(0, max_retries):
+            return _failure("post-check failed: " + "; ".join(issues))
+
+        retries_used += 1
+        rollback_errors = restore_backup(root, backup_dir)
+        if rollback_errors:
+            return _failure(
+                "post-check failed: "
+                + "; ".join(issues)
+                + "; rollback failed: "
+                + "; ".join(rollback_errors)
             )
-
-    return postpass(
-        root,
-        before,
-        backup_dir=str(backup.path),
-        trigger=trigger,
-        calls=calls,
-        tool_calls=tool_calls,
-        error=error,
-        started_at=started_at,
-        today=today,
-        evidence_sessions=evidence_ids,
-        cited_sessions=_cited_sessions(assistant_texts, set(evidence_ids)),
-        checkpoint=checkpoint,
-    )
+        messages.append(
+            {
+                "role": "user",
+                "content": _TIDY_RETRY_FEEDBACK.format(
+                    issues="\n".join(f"- {item}" for item in issues)
+                ),
+            }
+        )
 
 
 # ---------------------------------------------------------------------------

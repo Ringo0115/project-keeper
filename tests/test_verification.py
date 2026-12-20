@@ -188,7 +188,7 @@ def test_cli_project_set_show_verify_config(tmp_path: Path, capsys):
     from keeper.cli import main
 
     assert main([
-        "project", "register", str(tmp_path), "--id", "demo"
+        "project", "register", str(tmp_path), "--id", "demo", "--manager-default"
     ]) == 0
     capsys.readouterr()
     assert main([

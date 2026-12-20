@@ -46,6 +46,7 @@ from keeper.llm import ChatClient, create_client
 from keeper.locate_answer import LocateAnswerError, parse_locate_answer
 from keeper.loop import AgentLoop
 from keeper.projects import (
+    UNSET,
     RegistryError,
     current_project,
     keeper_home,
@@ -932,6 +933,16 @@ def _task_main(argv: list[str]) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _pinned_target_arg(value: str | None) -> str | None:
+    """CLI 显式开关：空串 / manager 表示 Manager；其他值原样返回 worker slug。"""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text or text.lower() in ("manager", "off", "none"):
+        return None
+    return text
+
+
 def _project_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="keeper project", description="项目注册表与项目选择（M6 R1）"
@@ -953,6 +964,15 @@ def _project_main(argv: list[str]) -> int:
     )
     add_parser.add_argument("--default-worker", help="默认 worker")
     add_parser.add_argument("--routing-rules", default="", help="项目级路由规则")
+    add_parser.add_argument(
+        "--pinned-target",
+        help="新会话默认直连的 worker slug；manager 表示走管理者（显式开关）",
+    )
+    add_parser.add_argument(
+        "--manager-default",
+        action="store_true",
+        help="新项目默认走管理者，不自动直连已安装的强 Agent",
+    )
 
     sub.add_parser("list", help="列出已注册项目")
     show_parser = sub.add_parser("show", help="查看一个项目")
@@ -966,6 +986,11 @@ def _project_main(argv: list[str]) -> int:
         "--worker", action="append", dest="workers", help="启用的 worker，可重复"
     )
     set_parser.add_argument("--default-worker", default=None, help="默认 worker")
+    set_parser.add_argument(
+        "--pinned-target",
+        default=None,
+        help="默认直连 worker slug；manager 清除 pin 回到管理者",
+    )
     set_parser.add_argument(
         "--verify-command",
         action="append",
@@ -1002,15 +1027,41 @@ def _project_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "register":
+            pinned = _pinned_target_arg(args.pinned_target)
+            if (
+                not args.manager_default
+                and args.pinned_target is None
+            ):
+                from keeper.web.sub_agent_setup import default_direct_target
+
+                pinned = default_direct_target()
+            if pinned is not None:
+                from keeper.web.sub_agent_setup import is_cli_slug
+
+                if not is_cli_slug(pinned):
+                    raise RegistryError(
+                        f"未知的 pinned target: {pinned!r}；已安装外部 worker: "
+                        "claude-code, codex, pi，或 manager"
+                    )
+            workers = tuple(args.workers) if args.workers else None
+            if pinned is not None:
+                base = workers or ("built-in",)
+                if pinned not in base:
+                    base = (*base, pinned)
+                workers = base
             project = register_project(
                 args.path,
                 project_id=args.project_id,
                 name=args.name,
-                workers=tuple(args.workers) if args.workers else None,
+                workers=workers,
                 default_worker=args.default_worker,
                 sub_agent_deployment_instructions=args.routing_rules,
+                default_pinned_target=pinned,
             )
-            print(f"registered {project.id}  {project.name}  {project.root}")
+            print(
+                f"registered {project.id}  {project.name}  {project.root}"
+                f"  pinned={project.default_pinned_target or 'manager'}"
+            )
             return 0
 
         if args.command == "list":
@@ -1037,6 +1088,10 @@ def _project_main(argv: list[str]) -> int:
             print(f"root: {project.root}")
             print(f"workers: {', '.join(project.workers)}")
             print(f"default_worker: {project.default_worker}")
+            print(
+                "default_pinned_target: "
+                f"{project.default_pinned_target or 'manager'}"
+            )
             print(f"routing rules: {project.sub_agent_deployment_instructions}")
             print(
                 "verify_commands: "
@@ -1051,6 +1106,17 @@ def _project_main(argv: list[str]) -> int:
             return 0
 
         if args.command == "set":
+            pin = UNSET
+            if args.pinned_target is not None:
+                pin = _pinned_target_arg(args.pinned_target)
+                if pin is not None:
+                    from keeper.web.sub_agent_setup import is_cli_slug
+
+                    if not is_cli_slug(pin):
+                        raise RegistryError(
+                            f"未知的 pinned target: {pin!r}；可用: "
+                            "claude-code, codex, pi, manager"
+                        )
             verify_commands = None
             if args.verify_commands is not None and args.verify_command:
                 raise RegistryError(
@@ -1094,6 +1160,7 @@ def _project_main(argv: list[str]) -> int:
                 sub_agent_deployment_instructions=args.routing_rules,
                 workers=tuple(args.workers) if args.workers is not None else None,
                 default_worker=args.default_worker,
+                default_pinned_target=pin,
                 verify_commands=verify_commands,
                 verify_max_retries=args.verify_max_retries,
                 verify_timeout_seconds=args.verify_timeout_seconds,

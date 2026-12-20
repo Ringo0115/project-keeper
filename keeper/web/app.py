@@ -28,6 +28,7 @@ from keeper.history import set_active as set_history_service
 from keeper.history.service import HistoryService
 from keeper.loop import COMPACT_AT_WINDOW_RATIO
 from keeper.projects import (
+    DEFAULT_WORKER,
     UNSET,
     RegistryError,
     delete_project as delete_registered_project,
@@ -490,8 +491,20 @@ def create_app() -> FastAPI:
         workspace = body.get("workspace")
         agent_name = body.get("agent_name")
         memory_root = body.get("memory_root")
+        pin_present = "default_pinned_target" in body
+        explicit_pin = body.get("default_pinned_target")
         if not isinstance(name, str) or not name.strip():
             raise HTTPException(status_code=400, detail="name is required")
+        if pin_present and explicit_pin is not None:
+            if not isinstance(explicit_pin, str) or not explicit_pin.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="default_pinned_target must be a slug or null",
+                )
+            explicit_pin = explicit_pin.strip()
+            if explicit_pin.lower() in ("manager", "built-in") or not is_cli_slug(explicit_pin):
+                raise HTTPException(
+                    status_code=422, detail=f"unknown sub-agent {explicit_pin!r}")
         if agent_name is not None and not isinstance(agent_name, str):
             raise HTTPException(
                 status_code=400, detail="agent_name must be a string or null"
@@ -513,12 +526,28 @@ def create_app() -> FastAPI:
             or not os.path.isdir(workspace)
         ):
             raise HTTPException(status_code=400, detail="Workspace path does not exist")
+        # New projects default to a single strong installed CLI agent direct
+        # (explicit switch: `default_pinned_target: null` keeps the Manager,
+        # a slug pins that worker; clearing/project routing rules can always
+        # switch back later).
+        if pin_present:
+            pinned_target = explicit_pin
+        else:
+            pinned_target = await asyncio.to_thread(
+                sub_agent_setup.default_direct_target)
+        workers = (
+            (DEFAULT_WORKER, pinned_target)
+            if isinstance(pinned_target, str) and pinned_target
+            else None
+        )
         try:
             project = register_project(
                 Path(workspace),
                 name=name.strip(),
+                workers=workers,
                 agent_name=agent_name,
                 memory_root=memory_root,
+                default_pinned_target=pinned_target,
             )
         except RegistryError as exc:
             message = str(exc)
@@ -2079,7 +2108,12 @@ def create_app() -> FastAPI:
             project_id, project.root, project.card_id,
             pinned_target=effective)
         session_id = runtime.session.session_id
-        return {"status": "ok", "session_id": session_id, "session_uuid": session_id}
+        return {
+            "status": "ok",
+            "session_id": session_id,
+            "session_uuid": session_id,
+            "pinned_target": runtime.session.pinned_target,
+        }
 
     @app.get("/api/v2/agents/{project_id}/run-status")
     async def agent_run_status(project_id: str, session_id: str | None = None):
