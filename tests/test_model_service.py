@@ -181,3 +181,11 @@ def test_env_context_window_applies_when_the_card_has_none(client, monkeypatch):
     monkeypatch.setenv("KEEPER_CONTEXT_WINDOW", "131072")
     client.post("/api/v2/settings/cards", json=_custom())
     assert load_config().context_window == 131072
+
+
+def test_known_model_window_is_inferred_when_the_card_has_none(client):
+    client.post(
+        "/api/v2/settings/cards",
+        json=_custom(model="deepseek-v4.1-flash"),
+    )
+    assert load_config().context_window == 1_000_000

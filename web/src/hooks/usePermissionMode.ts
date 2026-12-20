@@ -24,6 +24,14 @@ export function isPermissionMode(value: unknown): value is PermissionMode {
   return value === 'read-only' || value === 'workspace-write' || value === 'full-access';
 }
 
+/** Test hook: restore the module store to its cold-start state. */
+export function __resetPermissionModeForTests(): void {
+  current = DEFAULT_PERMISSION_MODE;
+  fetched = false;
+  userOverride = false;
+  listeners.clear();
+}
+
 function publish(mode: PermissionMode): void {
   current = mode;
   for (const listener of listeners) listener(mode);

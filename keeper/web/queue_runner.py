@@ -44,6 +44,7 @@ from keeper.task_runner import (
     run_manager_verdict,
     run_task_once,
     run_task_worker,
+    session_working_root,
 )
 from keeper.tasks import TaskStore, TaskStoreError
 
@@ -516,6 +517,7 @@ class QueueRunner:
                 max_steps=self.config.max_steps,
                 review=review,
                 verdict=verdict,
+                permission_mode=self.permission_mode,
             )
         finally:
             if llm is not None:
@@ -540,7 +542,10 @@ class QueueRunner:
                 registry=_build_registry(
                     self.root,
                     self.permission_mode,
-                    current_session_id=prepared.session.session_id),
+                    current_session_id=prepared.session.session_id,
+                    working_root=session_working_root(
+                        self.root, prepared.session
+                    )),
                 approver=self.approver,
                 max_steps=self.config.max_steps,
                 # Chat and the queue must honour the same project/global

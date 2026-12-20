@@ -259,9 +259,7 @@ class ListSessionsTool(Tool):
     )
     snippet: ClassVar[str] = "列出历史会话，带 grep 可按对话内容跨会话检索"
     guidelines: ClassVar[tuple[str, ...]] = (
-        "查过去的会话里说过什么、怎么决定的，用 list_sessions（带 grep），"
-        "不要用 read_file 去翻 .agent/sessions 里的日志。",
-        "list_sessions 命中后用 read_session 打开看原文，不要凭片段猜结论。",
+        "查过去的会话用 list_sessions（带 grep），再用 read_session 读原文。",
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -465,9 +463,7 @@ class ReadSessionTool(Tool):
         "的消息（包含工具输出），since 按时间过滤。"
     )
     snippet: ClassVar[str] = "按 session_id 打开历史会话，分页读取消息原文"
-    guidelines: ClassVar[tuple[str, ...]] = (
-        "read_session 从最新消息往前分页；要看更早的内容，用返回的 next_offset。",
-    )
+    guidelines: ClassVar[tuple[str, ...]] = ()
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
         "properties": {

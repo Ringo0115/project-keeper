@@ -7,16 +7,29 @@
 两个工具在构造时绑定本次 task_id，模型不能传任意 id；它们只在任务运行期间
 注册进 Registry。execute 永不抛异常，失败返回 ``ERROR:`` 文本。
 
+完成前验收共用 ``keeper.services.complete_task_verified``（MCP 的
+``complete_task`` 也走同一函数，无法绕过阶段 1 的验收钩子）。
+
 这两个工具不走审批：它们只做任务状态转换（终态），不写文件内容；
 审批策略在 approval.review() 里显式 ALLOW。
 """
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, ClassVar
 
-from keeper.tasks import TaskStore, TaskStoreError
+from keeper.permissions import DEFAULT_PERMISSION_MODE, PermissionMode
+from keeper.services import (
+    ServiceError,
+    block_task_in_store,
+    complete_task_verified,
+)
+from keeper.tasks import TaskStore
 from keeper.tools.base import Tool, ToolResult, error
+
+if TYPE_CHECKING:  # pragma: no cover
+    from keeper.projects import Project
 
 
 class CompleteTaskTool(Tool):
@@ -35,19 +48,39 @@ class CompleteTaskTool(Tool):
     }
     danger: ClassVar[str] = "task"
 
-    def __init__(self, store: TaskStore, task_id: str, *, transcript: str | None = None) -> None:
+    def __init__(
+        self,
+        store: TaskStore,
+        task_id: str,
+        *,
+        transcript: str | None = None,
+        project: "Project | None" = None,
+        working_root: Path | None = None,
+        permission_mode: PermissionMode = DEFAULT_PERMISSION_MODE,
+    ) -> None:
         self.store = store
         self.task_id = task_id
         self.transcript = transcript
+        self.project = project
+        self.working_root = (
+            Path(working_root).resolve()
+            if working_root is not None
+            else store.root
+        )
+        self.permission_mode = permission_mode
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
-        try:
-            self.store.complete(self.task_id, transcript=self.transcript)
-        except TaskStoreError as exc:
-            return error(str(exc))
-        except Exception as exc:  # 兜底：工具 bug 不能弄死 loop
-            return error(f"cannot complete task: {type(exc).__name__}: {exc}")
-        return ToolResult(ok=True, content=f"task {self.task_id} marked done")
+        result = complete_task_verified(
+            self.project,
+            self.store,
+            self.task_id,
+            working_root=self.working_root,
+            permission_mode=self.permission_mode,
+            transcript=self.transcript,
+        )
+        if not result.ok:
+            return error(result.message)
+        return ToolResult(ok=True, content=result.message)
 
 
 class BlockTaskTool(Tool):
@@ -79,15 +112,15 @@ class BlockTaskTool(Tool):
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
         reason = args.get("reason")
-        if not isinstance(reason, str) or not reason.strip():
-            return error("block_task 需要非空 reason；任务状态未改变")
         try:
-            self.store.block(self.task_id, reason, transcript=self.transcript)
-        except TaskStoreError as exc:
+            cleaned = block_task_in_store(
+                self.store, self.task_id, reason, transcript=self.transcript
+            )
+        except ServiceError as exc:
             return error(str(exc))
-        except Exception as exc:  # 兜底：工具 bug 不能弄死 loop
+        except Exception as exc:  # Tool.execute never raises
             return error(f"cannot block task: {type(exc).__name__}: {exc}")
         return ToolResult(
             ok=True,
-            content=f"task {self.task_id} marked blocked: {reason.strip()}",
+            content=f"task {self.task_id} marked blocked: {cleaned}",
         )

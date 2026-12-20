@@ -37,6 +37,27 @@ from keeper.responses_adapter import (
 
 SUPPORTED_PROVIDERS = {"openai", "openai-responses", "anthropic", "gemini"}
 
+# 思考强度：off 不发任何推理参数（保持旧行为）；其余按协议映射。
+REASONING_EFFORTS = ("off", "low", "medium", "high")
+_ANTHROPIC_THINKING_BUDGETS = {"low": 2048, "medium": 8192, "high": 16384}
+_GEMINI_THINKING_BUDGETS = {"low": 1024, "medium": 4096, "high": 16384}
+
+
+def _normalize_reasoning_effort(value: str | None) -> str:
+    effort = (value or "off").strip().lower() or "off"
+    if effort not in REASONING_EFFORTS:
+        raise ValueError(
+            f"unknown reasoning effort: {value!r}（可选：{', '.join(REASONING_EFFORTS)}）"
+        )
+    return effort
+
+
+def _llm_error(message: str, *, status_code: int | None = None) -> LLMError:
+    error = LLMError(message)
+    if status_code is not None:
+        error.status_code = status_code  # type: ignore[attr-defined]
+    return error
+
 # OpenCode Go rejects generic SDK User-Agents (Cloudflare 1010) and needs a
 # stable per-conversation session header. Keeper identifies itself and derives
 # the session id from the call's session_id (or a per-client fallback).
@@ -215,11 +236,13 @@ def _classify_error(exc: Exception) -> None:
         "context_length" in str(exc).lower()
         or "context length" in str(message).lower()
     ):
-        raise ContextOverflowError(str(message)) from exc
+        overflow = ContextOverflowError(str(message))
+        overflow.status_code = status_code  # type: ignore[attr-defined]
+        raise overflow from exc
     if isinstance(exc, (ConnectionError, OSError, openai.APIConnectionError)):
         raise LLMError("Connection failed") from exc
     if status_code is not None:
-        raise LLMError(str(message)) from exc
+        raise _llm_error(str(message), status_code=status_code) from exc
     raise LLMError(str(exc)) from exc
 
 
@@ -366,6 +389,7 @@ class LLMClient:
         supports_long_cache_retention: bool = True,
         cache_control_format: str = "",
         session_affinity_format: str = "auto",
+        reasoning_effort: str = "off",
     ) -> None:
         self._model = model
         self._temperature = temperature
@@ -376,6 +400,7 @@ class LLMClient:
         self._supports_long_cache_retention = supports_long_cache_retention
         self._cache_control_format = cache_control_format
         self._session_affinity_format = session_affinity_format
+        self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
         # Official SDK retry policy (two automatic retries) follows keeper.
         self._client = openai.AsyncOpenAI(
             base_url=base_url,
@@ -447,6 +472,8 @@ class LLMClient:
         )
         if extra_headers:
             request["extra_headers"] = extra_headers
+        if self._reasoning_effort != "off":
+            request["extra_body"] = {"reasoning_effort": self._reasoning_effort}
         if stream:
             return await self._chat_stream(client, request, on_text_delta)
         try:
@@ -574,6 +601,7 @@ class AnthropicClient:
         supports_long_cache_retention: bool = True,
         supports_cache_control_on_tools: bool = True,
         session_affinity_format: str = "auto",
+        reasoning_effort: str = "off",
     ) -> None:
         self._model = model
         self._temperature = temperature
@@ -584,6 +612,7 @@ class AnthropicClient:
         self._supports_long_cache_retention = supports_long_cache_retention
         self._supports_cache_control_on_tools = supports_cache_control_on_tools
         self._session_affinity_format = session_affinity_format
+        self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
         self._client = anthropic.AsyncAnthropic(
             base_url=_anthropic_base_url(base_url),
             api_key=api_key,
@@ -618,11 +647,21 @@ class AnthropicClient:
             supports_long_cache_retention=self._supports_long_cache_retention,
             supports_cache_control_on_tools=self._supports_cache_control_on_tools,
         )
+        max_out = max_tokens or self._max_tokens
         kwargs: dict[str, Any] = {
             "model": self._model,
             "messages": translated["messages"],
-            "max_tokens": max_tokens or self._max_tokens,
+            "max_tokens": max_out,
         }
+        if self._reasoning_effort != "off":
+            budget = min(
+                _ANTHROPIC_THINKING_BUDGETS[self._reasoning_effort], max_out - 1024
+            )
+            if budget < 1024:
+                raise LLMError(
+                    "max_tokens must be at least 2048 when reasoning effort is enabled"
+                )
+            kwargs["thinking"] = {"type": "enabled", "budget_tokens": budget}
         if translated["system"]:
             kwargs["system"] = translated["system"]
         if translated["tools"]:
@@ -654,8 +693,10 @@ class AnthropicClient:
             if exc.status_code == 400 and (
                 "context_length" in message.lower() or "context length" in message.lower()
             ):
-                raise ContextOverflowError(message) from exc
-            raise LLMError(message) from exc
+                overflow = ContextOverflowError(message)
+                overflow.status_code = exc.status_code  # type: ignore[attr-defined]
+                raise overflow from exc
+            raise _llm_error(message, status_code=exc.status_code) from exc
         except anthropic.APIError as exc:
             _classify_error(exc)
         except Exception as exc:
@@ -705,8 +746,10 @@ class AnthropicClient:
             if exc.status_code == 400 and (
                 "context_length" in message.lower() or "context length" in message.lower()
             ):
-                raise ContextOverflowError(message) from exc
-            raise LLMError(message) from exc
+                overflow = ContextOverflowError(message)
+                overflow.status_code = exc.status_code  # type: ignore[attr-defined]
+                raise overflow from exc
+            raise _llm_error(message, status_code=exc.status_code) from exc
         except anthropic.APIError as exc:
             _classify_error(exc)
         except Exception as exc:
@@ -740,6 +783,7 @@ class ResponsesClient:
         supports_long_cache_retention: bool = True,
         supports_explicit_prompt_cache_mode: bool = False,
         session_affinity_format: str = "auto",
+        reasoning_effort: str = "off",
     ) -> None:
         self._model = model
         self._temperature = temperature
@@ -751,6 +795,7 @@ class ResponsesClient:
         self._supports_long_cache_retention = supports_long_cache_retention
         self._supports_explicit_prompt_cache_mode = supports_explicit_prompt_cache_mode
         self._session_affinity_format = session_affinity_format
+        self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
         self._client = openai.AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -810,6 +855,8 @@ class ResponsesClient:
         )
         if extra_headers:
             kwargs["extra_headers"] = extra_headers
+        if self._reasoning_effort != "off":
+            kwargs["reasoning"] = {"effort": self._reasoning_effort}
 
         client = (
             self._client.with_options(max_retries=max_retries)
@@ -911,8 +958,10 @@ def _classify_gemini_error(exc: Exception) -> None:
         if code == 400 and "context" in lowered and (
             "length" in lowered or "token" in lowered
         ):
-            raise ContextOverflowError(message) from exc
-        raise LLMError(message) from exc
+            overflow = ContextOverflowError(message)
+            overflow.status_code = code  # type: ignore[attr-defined]
+            raise overflow from exc
+        raise _llm_error(message, status_code=code) from exc
     if isinstance(exc, (httpx.HTTPError, ConnectionError, OSError)):
         raise LLMError("Connection failed") from exc
     raise LLMError(str(exc)) from exc
@@ -932,10 +981,12 @@ class GeminiClient:
         temperature: float = 0.2,
         timeout: float = 600.0,
         max_tokens: int = 8192,
+        reasoning_effort: str = "off",
     ) -> None:
         self._model = model
         self._temperature = temperature
         self._max_tokens = max_tokens
+        self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
         self._client = genai.Client(
             api_key=api_key or "not-needed",
             http_options=gemini_http_options(base_url, timeout_seconds=timeout),
@@ -960,6 +1011,10 @@ class GeminiClient:
         if temperature is not None or self._temperature is not None:
             kwargs["temperature"] = (
                 self._temperature if temperature is None else temperature
+            )
+        if self._reasoning_effort != "off":
+            kwargs["thinking_config"] = genai_types.ThinkingConfig(
+                thinking_budget=_GEMINI_THINKING_BUDGETS[self._reasoning_effort]
             )
         if translated["system_instruction"]:
             kwargs["system_instruction"] = translated["system_instruction"]
@@ -1051,6 +1106,7 @@ def create_client(
     supports_cache_control_on_tools: bool = True,
     supports_explicit_prompt_cache_mode: bool = False,
     session_affinity_format: str = "auto",
+    reasoning_effort: str = "off",
 ) -> ChatClient:
     """按 provider 构造客户端；未知取值直接报错，避免静默走错协议。"""
     name = (provider or "openai").strip().lower()
@@ -1066,6 +1122,7 @@ def create_client(
             supports_long_cache_retention=supports_long_cache_retention,
             cache_control_format=cache_control_format,
             session_affinity_format=session_affinity_format,
+            reasoning_effort=reasoning_effort,
         )
     if name == "anthropic":
         return AnthropicClient(
@@ -1079,6 +1136,7 @@ def create_client(
             supports_long_cache_retention=supports_long_cache_retention,
             supports_cache_control_on_tools=supports_cache_control_on_tools,
             session_affinity_format=session_affinity_format,
+            reasoning_effort=reasoning_effort,
         )
     if name == "openai-responses":
         return ResponsesClient(
@@ -1095,6 +1153,7 @@ def create_client(
                 supports_explicit_prompt_cache_mode
             ),
             session_affinity_format=session_affinity_format,
+            reasoning_effort=reasoning_effort,
         )
     if name == "gemini":
         return GeminiClient(
@@ -1104,6 +1163,7 @@ def create_client(
             temperature=temperature,
             timeout=timeout,
             max_tokens=max_tokens,
+            reasoning_effort=reasoning_effort,
         )
     raise ValueError(
         f"unknown KEEPER_PROVIDER: {provider!r}（可选：{', '.join(sorted(SUPPORTED_PROVIDERS))}）"

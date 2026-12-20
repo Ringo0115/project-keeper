@@ -1,7 +1,7 @@
 # keeper 决策记录
 
 > 状态：生效中
-> 最后更新：2026-12-14
+> 最后更新：2026-12-20
 > 规则：只追加；不改旧条目；被取代的条目保留，状态写 `superseded by D-xxx`。
 > 新条目格式：日期 / 背景 / 选项 / 结论 / 理由 / 影响 / 取代关系 / 链接。
 >
@@ -84,6 +84,11 @@
 | D-071 | 2026-12-14 | 校验 .gitmodules 里的 path（含递归嵌套） | accepted |
 | D-072 | 2026-12-14 | Windows 本地 shell 接入受限令牌写边界 | accepted |
 | D-073 | 2026-12-14 | Windows 作业对象补内存 / 进程数 / CPU 限额 | accepted |
+| D-074 | 2026-12-14 | worktree 状态还原：显式丢弃会话 worktree | accepted |
+| D-075 | 2026-12-14 | 云端任务容器加固与资源上限 | accepted |
+| D-076 | 2026-12-16 | 模型窗口自动推断；分支树扁平化与去工具噪声 | accepted |
+| D-077 | 2026-12-20 | 拆出 confine 适配层；Linux 接入 bwrap → Landlock 执行链 | accepted |
+| D-078 | 2026-12-20 | 暴露 keeper 标准 MCP Server（stdio / Streamable HTTP、提议审批与验收钩子） | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1450,3 +1455,90 @@
 - 已知限制：CPU 限额按单进程用户态时间计，不是整个作业；内存限额按提交量计；超限时进程被内核终止，退出码因场景不同（测试只看非零/耗时）。
 - 取代：无。
 - 链接：[sandbox.py](../keeper/sandbox.py) · [test_sandbox.py](../tests/test_sandbox.py)
+
+## D-074 worktree 状态还原：显式丢弃会话 worktree
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：agent 会话可以选择在独立 worktree 里工作（D-061），但失败后没有“回到运行前”的动作；`remove_worktree` 为了保护工作会拒绝删除 dirty / unmerged 的 worktree。状态还原需要的是一个显式的“放弃这次运行”入口。
+- 结论：
+  1. `worktrees.discard_worktree(meta)`：只接受 `keeper: true` 的记录，`git worktree remove --force` + `git branch -D`，路径不存在时 prune 并删分支；主工作区不受影响。
+  2. `POST /api/v2/agents/{project_id}/sessions/{session_id}/worktree/restore`：会话空闲、worktree 未被其它会话占用时丢弃，并把会话 meta 的 worktree 清空、重建 registry，会话回到项目目录；广播 `workbench.changed`。
+  3. `keeper worktree restore [--session <id>] [--root <dir>]`：默认最近一个会话；找不到 keeper worktree 时返回错误，不误删用户自己的 checkout。
+  4. `create_worktree` 的 meta 增加 `repo`，路径丢失后仍能找到主仓库做 prune / 删分支。
+- 理由：worktree 会话的失败状态本来就不在真实工作区；“还原” = 丢弃 worktree，不需要复制、diff 回滚或 FS 快照。与 `remove_worktree` 的保守规则分开：日常清理仍拒绝丢失工作，显式还原才 force。
+- 影响：`keeper/worktrees.py`、`keeper/session.py`（meta 保留 `repo`）、`keeper/web/app.py`、`keeper/cli.py`、`tests/test_worktrees.py`。
+- 已知限制：只适用于 git 项目且会话本身用了 keeper worktree（worktree 目前仍是会话创建时的可选工作目录，不是默认）；Web 前端按钮尚未接入，目前通过 API / CLI 调用；丢弃后会话历史仍在，但文件改动已不存在。
+- 取代：无。
+- 链接：[worktrees.py](../keeper/worktrees.py) · [app.py](../keeper/web/app.py) · [cli.py](../keeper/cli.py) · [test_worktrees.py](../tests/test_worktrees.py)
+
+## D-075 云端任务容器加固与资源上限
+
+- 日期：2026-12-14
+- 状态：accepted
+- 背景：云端任务容器此前是默认 `docker run`：root、根文件系统可写、没有 CPU / 内存 / 进程数上限，一个任务能拖垮 Worker 宿主机。文档第 2、3 条在远端需要这些显式配置。
+- 结论：
+  1. `DockerRunner` 默认加 `--cap-drop ALL`、`--security-opt no-new-privileges`、`--user 1000:1000`（普通账号）、`--read-only` 根文件系统 + `/tmp` tmpfs。
+  2. 默认资源上限：`--memory 4g` / `--memory-swap 4g`、`--cpus 2`、`--pids-limit 512`；`KEEPER_CLOUD_DOCKER_*` 环境变量可覆盖。
+  3. 只读根文件系统下，Agent 的 `HOME` / `XDG_CACHE_HOME` 指到 `/workspace/keeper-home`，`PYTHONDONTWRITEBYTECODE=1`。
+  4. `KEEPER_CLOUD_DOCKER_USER` 默认 `1000:1000`；Worker 在 prepare 阶段把任务工作区与 `keeper-home` 改属主给该用户（Worker 为 root 时失败即任务失败）。显式设为空才退回 Worker 自己的 UID。
+- 理由：这些是 Docker 原生能力，不需要改 agent 或镜像；默认开启才能让“云端任务”本身是安全的，而不是依赖部署方记得加参数。
+- 影响：`keeper/cloud/config.py`、`keeper/cloud/runners/docker_runner.py`、`keeper/cloud/worker_tasks.py`、`docs/CLOUD_EXECUTION.md`、`tests/test_cloud_control_plane.py`、`tests/test_cloud_docker_runner.py`。
+- 已知限制：没有开 user namespace（Docker daemon 级配置，且会改变 bind mount 属主）；只读根文件系统会挡住往 site-packages 的 `pip install`，需要 `--user` 安装或关闭只读；没有自定义 seccomp 策略；网络仍由 `KEEPER_CLOUD_DOCKER_NETWORK` 决定，默认 `bridge` 仍是通的。
+- 取代：无。
+- 链接：[docker_runner.py](../keeper/cloud/runners/docker_runner.py) · [config.py](../keeper/cloud/config.py) · [CLOUD_EXECUTION.md](CLOUD_EXECUTION.md)
+
+## D-076 模型窗口自动推断；分支树扁平化与去工具噪声
+
+- 日期：2026-12-16
+- 状态：accepted
+- 背景：D-037 把上下文窗口挂到凭据卡，但选模型不填窗口、老卡 `context_window` 为空时仍回落 65536，1M 模型（如 deepseek-v4.1-flash）再次被按 65k 算；`/tree` 对话框把每条助手/工具消息逐级缩进并默认显示，长会话变成阶梯状噪声。
+- 结论：
+  1. 新增 `keeper/model_windows.py`：按模型 id 精确表 + 家族规则推断窗口（`[1m]` 后缀、deepseek-v4*、gemini-*、claude-*、gpt-*、kimi/glm/qwen 等），未知返回 None。
+  2. 优先级：凭据卡显式窗口 > 显式 `KEEPER_CONTEXT_WINDOW` > 模型推断 > 默认 65536；云端 `effective_model_config` 同样在 DB/env 未显式设置时按模型推断。
+  3. 凭据卡编辑器在选中已知模型且窗口为空/为上次自动填充时自动填窗口（用户手填值不覆盖）；编辑预设提供商卡也回填已存的 `context_window`。
+  4. `/tree` 节点 payload 增加 `tool_only`；对话框默认隐藏工具结果与纯工具调用助手消息（当前 leaf 仍显示），提供「显示工具调用与结果」开关；缩进只在真正分叉（多子节点）处增加，单链保持平级（照 pi tree-selector）。
+- 影响：`keeper/model_windows.py`（新）、`keeper/config.py`、`keeper/cloud/model_config.py`、`keeper/web/provider_routes.py`、`keeper/session_tree.py`、`web/src/components/connect/{ConnectPanel.tsx,connectApi.ts}`、`web/src/components/session-tree/SessionTreeDialog.tsx`、`web/src/i18n/strings.ts`、`tests/test_model_windows.py`（新）、`tests/test_model_service.py`、`tests/test_session_tree.py`、`web/src/components/session-tree/SessionTreeDialog.test.tsx`（新）。
+- 验证：目标 pytest 63+ passed（含新增）；`tsc -b`、`npm run build` 通过；前端新增 4 个树渲染用例通过。ConnectPanel 既有 1 个 region 用例在 HEAD 同因 `models.length > 0` 条件失败（非本改动引入）。
+- 链接：[model_windows.py](../keeper/model_windows.py) · [session_tree.py](../keeper/session_tree.py) · [SessionTreeDialog.tsx](../web/src/components/session-tree/SessionTreeDialog.tsx)
+
+## D-077 拆出 confine 适配层；Linux 接入 bwrap → Landlock 执行链
+
+- 日期：2026-12-20
+- 状态：accepted
+- 背景：D-072 只给 Windows 接了 OS 级写边界；Linux 上 `read-only` / `workspace-write` 的 shell 只有进程组 + 环境变量边界，越界写在 OS 层没有任何拦截。
+- 结论：
+  1. `keeper/sandbox.py` 拆成两层：`confine(argv, mode, workspace_root)` 只按平台返回包装后的 argv + 隔离等级（`full` / `partial`）+ `FailureClassifier`（失败归因器）；`run_sandboxed` 继续统一负责 spawn、超时、进程树清理与临时目录回收。`ConfinedArgv` 另带 `env_overrides` 与 `temp_dir`（Windows 的 `.keeper-tmp` 移入适配层创建、主流程回收）。Windows 保持 `sandbox_win_acl.py` + Job Object 不变，诚实报告 `partial`。
+  2. Linux 执行链（`keeper/sandbox_linux_landlock.py` 为纯 Python ctypes runner，不引入外部二进制）：进程生命周期内探测一次并缓存；`bwrap` 优先（`--ro-bind / / --dev /dev --unshare-pid --proc /proc --die-with-parent`，仅 `workspace-write` 追加 `--tmpfs /tmp` 与 `--bind <workspace> <workspace>`），失败回退 Landlock（`prctl(PR_SET_NO_NEW_PRIVS)` + `landlock_create_ruleset` / `landlock_add_rule` / `landlock_restrict_self` + `os.execvp`；`read-only` 为 `--ro /` + `--rw /dev/null`，`workspace-write` 再追加 `/tmp` 与工作区）。探测都通过实际执行一次 `read-only + true` 验证；ABI < 5 的 Landlock 报告 `partial`，bwrap 报告 `full`；都不可用时 fail-closed 抛 `SandboxUnavailable` 并给排查提示。
+  3. 失败归因：runner 自身失败（Landlock 退出码 125 + `keeper-landlock:` 前缀、bwrap 的 `bwrap:` 行、Windows 的 `SANDBOX_UNAVAILABLE:`）抛 `SandboxUnavailable`，命令未执行、不消耗模型自修次数；策略拒绝（EACCES / `read-only file system` / `operation not permitted` 等后端拒绝方言）保留正常非零结果并在 `SandboxResult` 上标 `policy_denied`，`ShellTool` 返回 `SANDBOX_DENIED` 明确回传。`SandboxResult` 新增 `enforcement` 透出隔离等级。
+  4. 不照搬 Windows 的 `.keeper-tmp`；Linux 资源限制（cgroup / rlimit）、macOS Seatbelt、远端 SSH 留给后续。
+- 理由：`confine` 接口与 DSH `sandbox-local` 的 `confine → ConfinedArgv(enforcement / denialSignatures / runnerFailureRules)` 同构，调用方统一按归因结果处理；纯 Python Landlock runner 避免分发额外 ELF 依赖；功能探测而非版本探测才能识别「装了 bwrap 但 userns/mount 不可用」。
+- 影响：`keeper/sandbox.py`、`keeper/sandbox_linux_landlock.py`（新）、`keeper/tools/shell.py`（`SANDBOX_DENIED` 回传）、`tests/test_sandbox.py`、`docs/PERMISSION_MODES.md`、`docs/REQUIREMENTS.md`。
+- 验证：Windows `tests/test_sandbox.py` 23 passed / 7 skipped（Linux 用例跳过）；WSL Ubuntu（内核 6.18，bwrap 0.11.1，Landlock ABI 7）同文件 24 passed / 6 skipped（Windows 用例跳过），覆盖 bwrap 优先、禁 bwrap 回退 Landlock、双不可用 fail-closed、workspace-write 工作区/`/tmp` 可写且工作区外拒绝、read-only 除 `/dev/null` 外拒绝、runner 失败 125 识别与策略拒绝区分；ABI 3 的 `partial` 报告由单元测试覆盖。全量 `pytest -q` 1318 passed / 20 skipped。macOS Seatbelt 与 Linux 资源限制未验证（未实现）。
+- 已知限制：Landlock 回退只治理文件写，不隔离 PID 命名空间；bwrap 的 `workspace-write` 把 `/tmp` 换成私有 tmpfs（Landlock 回退写宿主 `/tmp`）；`KEEPER_EXTRA_WRITABLE_ROOTS` 仍未传给 shell 的 OS 级边界；进程内探测结果缓存不随环境变化失效（探测失败会一直 fail-closed 到进程退出）。
+- 取代：无。
+- 链接：[sandbox.py](../keeper/sandbox.py) · [sandbox_linux_landlock.py](../keeper/sandbox_linux_landlock.py) · [test_sandbox.py](../tests/test_sandbox.py)
+
+## D-078 暴露 keeper 标准 MCP Server（stdio / Streamable HTTP）
+
+- 日期：2026-12-20
+- 状态：accepted
+- 背景：keeper 的定位是给 Coding Agent 用的「项目工位」，但外部 agent（Claude Code / Codex / pi）此前只能靠手抄路径去读项目记忆和 `.agent/tasks.json`；阶段 1 的验收钩子与阶段 4 的 worktree 状态还原也没有标准外部入口。需要在不破坏现有 Web / CLI 行为的前提下，把项目记忆、任务队列、验收与 worktree 以标准 MCP 暴露出去。
+- 选项：
+  1. 只做 stdio 的临时工具脚本，不统一底层逻辑。
+  2. 新增 `keeper/mcp_server.py`，用仓库已安装的 MCP SDK（`mcp>=2.3,<3`，实际 2.3.0 的 `MCPServer` API）提供 stdio + Streamable HTTP；抽 `keeper/services.py` 让 Web / CLI / MCP 共用记忆、任务、验收、worktree 服务；外部写操作统一走持久化提议，人在 CLI / Web 批准后执行（采用）。
+  3. 引入额外 MCP 框架或另写 JSON-RPC 协议实现。
+- 结论：
+  1. **共享服务层** `keeper/services.py`：统一项目记忆读取/写入（`apply_memory_update` 复用 `plan_update` + `TidyLock` + `apply_plan`）、任务列表/详情/活跃与最近失败快照、统一完成判定（`complete_task_verified` 复用阶段 1 `evaluate_task_verification`）、项目验收触发（`run_project_verification`，固定 workspace-write，可指定会话 worktree）、会话 worktree 列表与回滚（`list_session_worktrees` / `restore_session_worktree`）。`UpdateMemoryTool`、`CompleteTaskTool`、`BlockTaskTool`、CLI `worktree restore`、Web 的 worktree restore 路由与 Web 提议路由都改走这里；项目验收配置校验在 `projects.validate_verify_config()` 统一，`set_project` 与 MCP 提议共用。
+  2. **`keeper mcp` 入口**（`keeper/mcp_server.py` + `cli.py`）：默认 `--transport stdio`；`--transport streamable-http` 强制只绑定 `127.0.0.1`，路径 `/mcp`（默认端口 8765）。HTTP 每个请求都必须带 `Authorization: Bearer <token>`（外层 ASGI 中间件，`hmac.compare_digest` 比较），无 token / 错 token 返回 401；token 由 `secrets.token_urlsafe(32)` 生成并原子写入 `KEEPER_HOME/mcp_server_token.json`（POSIX 0600），`KEEPER_MCP_TOKEN` 可覆盖；损坏的 token 文件明确报错而不是静默轮换。SDK 自带 localhost DNS rebinding 保护（allowed hosts 限定 `127.0.0.1:*` / `localhost:*`）。
+  3. **资源**：`keeper://memory/decisions`、`keeper://memory/lessons`、`keeper://memory/project_state`、`keeper://memory/index`（四份记忆 Markdown）；`keeper://tasks/active`（running / queued 任务快照 JSON）与 `keeper://tasks/recent-failures`（blocked / failed / interrupted 或带验收失败计数的最近任务快照 JSON）。
+  4. **工具**：只读 `project_info` / `read_memory` / `list_tasks` / `get_task` / `list_worktrees` / `list_proposals`；执行 `run_verification`（触发验收）、`complete_task`（走验收钩子）、`block_task`；提议 `propose_memory_update` / `propose_project_config_update` / `propose_worktree_restore`。只读与提议工具的 MCP `readOnlyHint` 诚实标注，破坏性提议标 `destructiveHint`。
+  5. **审批边界**：外部 Agent 的写项目记忆、改项目验收配置（含 `verify_commands`）、回滚会话 worktree 只调用 `propose_*`，校验后写入项目 `.agent/proposals.json`（`keeper/proposals.py`，跨进程文件锁 + 原子写；损坏拒绝覆盖），不直接改文件/注册表/删 worktree。批准路径为 `keeper proposal list|show|approve|reject [--root DIR]` 与 Web API `/api/v2/projects/{project_id}/proposals[/{id}][/approve|/reject]`；批准才执行，执行失败标 `failed` 并记录错误，只有 pending 可批准/拒绝。
+  6. **完成钩子不可绕过**：MCP `complete_task` 调用 `services.complete_task` → `complete_task_verified` → `evaluate_task_verification`，验收失败返回 `is_error` 工具错误并持久化 `Task.verify_failures`，不会写 done；超过上限转 blocked。MCP 不暴露任何直接的 `store.complete` 写入口。
+  7. **依赖**：复用 `pyproject.toml` 已有的 `mcp>=2.3,<3`（SDK 2.3.0 的 `mcp.server.mcpserver.MCPServer`），不增加新依赖；MCP SDK 在 `build_server` 内延迟导入，CLI 启动不受影响。
+- 理由：keeper 已依赖 MCP SDK 做客户端连接器（D-045 / D-056），服务端复用同一版本最省依赖与心智负担；把所有写操作收成「提议 → 人批准 → 共享服务执行」与 keeper 既有的不可逆操作审批原则一致，也不把审批责任外包给某个外部 Agent 的权限配置；完成钩子只有一条共享路径，测试才能确定性证明 MCP 无法绕过阶段 1 验收。
+- 影响：新增 `keeper/mcp_server.py`、`keeper/services.py`、`keeper/proposals.py`、`keeper/web/proposal_routes.py`、`tests/test_mcp_server.py`；修改 `keeper/projects.py`（`validate_verify_config`）、`keeper/tools/memory.py`、`keeper/tools/tasks.py`、`keeper/cli.py`（`keeper mcp` / `keeper proposal`、`worktree restore` 走共享服务）、`keeper/web/app.py`（提议路由注册、worktree restore 走共享服务）；更新 `docs/DECISIONS.md`、`docs/REQUIREMENTS.md`、`README.md`、`CHANGELOG.md`。
+- 验证：新增 `tests/test_mcp_server.py` 13 个用例；用真实 MCP 客户端（SDK 的 `stdio_client` + `ClientSession`、`streamable_http_client` + `httpx2`）验证：stdio 子进程挂载（列工具 12 个 / 读 6 个资源 / 读工具 / 提议不落地）、Streamable HTTP 挂载（uvicorn 仅 127.0.0.1，无 token 与错 token 均 401，带 Bearer 可初始化并调用）、经 MCP `complete_task` 验收失败不标记完成且重试耗尽转 blocked、验收通过后才会 done；另覆盖 token 持久化/覆盖/损坏报错、CLI 分发、提议 CLI/Web 审批与拒绝、项目配置与 worktree 提议校验、Web worktree restore。全量 `pytest -q` = 1354 passed, 20 skipped。
+- 已知限制：MCP Server 绑定单个项目 root（每个进程/连接一个项目），不是多项目路由；`complete_task` / `block_task` 只接受 running 任务，且 MCP 无法启动/重试任务（沿用现有任务队列入口）；`propose_memory_update` 一次只改一个记忆文件，INDEX 仍由写入逻辑自动生成；项目配置提议目前只覆盖 `verify_*` 四个验收字段，不覆盖 workers/routing 等其它设置；worktree 回滚提议的批准不检查运行中的 Web 会话是否仍在用该 worktree（Web 路由保留 session_running 检查，CLI/MCP 按服务层检查路径占用）；`run_verification` 固定 workspace-write 沙箱，read-only 场景需调用方自行判断；HTTP token 是本机共享静态 bearer token，没有多用户/细粒度作用域；MCP 工具错误文本带 SDK 的 `Error executing tool <name>:` 前缀。
+- 取代：无。
+- 链接：[mcp_server.py](../keeper/mcp_server.py) · [services.py](../keeper/services.py) · [proposals.py](../keeper/proposals.py) · [proposal_routes.py](../keeper/web/proposal_routes.py) · [test_mcp_server.py](../tests/test_mcp_server.py)

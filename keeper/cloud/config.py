@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from typing import Mapping
@@ -22,8 +23,18 @@ DEFAULT_MULTI_USER = False
 DEFAULT_DOCKER_BIN = "docker"
 DEFAULT_TASK_IMAGE = "keeper-cloud-worker:latest"
 DEFAULT_DOCKER_NETWORK = "bridge"
+DEFAULT_DOCKER_USER = "1000:1000"  # 普通账号；空 = 跟 Worker 同 UID
+DEFAULT_DOCKER_READ_ONLY = True
+DEFAULT_DOCKER_MEMORY = "4g"
+DEFAULT_DOCKER_CPUS = "2"
+DEFAULT_DOCKER_PIDS_LIMIT = 512
+DEFAULT_LLM_PROXY_URL = ""
+DEFAULT_EGRESS_PROXY_URL = ""
 DEFAULT_KEEP_FAILED_WORKSPACES = False
 DEFAULT_REAP_INTERVAL_SECONDS = 30
+# 验收 Hook：Agent 提交前在任务容器里执行的确定性检查。
+DEFAULT_VERIFY_MAX_RETRIES = 2
+DEFAULT_VERIFY_TIMEOUT_SECONDS = 300
 
 
 @dataclass(frozen=True)
@@ -48,9 +59,24 @@ class CloudConfig:
     task_image: str = DEFAULT_TASK_IMAGE
     # docker run --network 的值；生产可用 none 或只连受控代理网络。
     docker_network: str = DEFAULT_DOCKER_NETWORK
+    # 容器加固：非 root、只读根文件系统、资源上限。
+    docker_user: str = DEFAULT_DOCKER_USER
+    docker_read_only: bool = DEFAULT_DOCKER_READ_ONLY
+    docker_memory: str = DEFAULT_DOCKER_MEMORY
+    docker_cpus: str = DEFAULT_DOCKER_CPUS
+    docker_pids_limit: int = DEFAULT_DOCKER_PIDS_LIMIT
+    # 模型出口代理地址；设置后任务容器只拿代理地址和假 Key。
+    llm_proxy_url: str = DEFAULT_LLM_PROXY_URL
+    # 通用出口代理地址；设置后任务容器只许经代理访问白名单域名，且网络必须 internal。
+    egress_proxy_url: str = DEFAULT_EGRESS_PROXY_URL
     # 失败时保留宿主工作区目录（容器仍会删除）；默认只留快照。
     keep_failed_workspaces: bool = DEFAULT_KEEP_FAILED_WORKSPACES
     reap_interval_seconds: int = DEFAULT_REAP_INTERVAL_SECONDS
+    # 验收 Hook：命令列表（argv 字符串，shlex 切分）。空 = 不启用。
+    verify_commands: tuple[str, ...] = ()
+    # 验收失败后自动回传 Agent 自修的最大轮数；0 = 失败直接挂起转人工。
+    verify_max_retries: int = DEFAULT_VERIFY_MAX_RETRIES
+    verify_timeout_seconds: int = DEFAULT_VERIFY_TIMEOUT_SECONDS
 
 
 def _int_env(env: Mapping[str, str], name: str, default: int) -> int:
@@ -68,6 +94,25 @@ def _bool_env(env: Mapping[str, str], name: str, default: bool) -> bool:
     if raw is None or raw == "":
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _commands_env(raw: str | None) -> tuple[str, ...]:
+    """解析验收命令：JSON 字符串数组优先，其次按行分隔。"""
+    if not raw or not raw.strip():
+        return ()
+    text = raw.strip()
+    items: object = None
+    try:
+        items = json.loads(text)
+    except ValueError:
+        items = None
+    if not isinstance(items, list):
+        items = text.splitlines()
+    commands: list[str] = []
+    for item in items:
+        if isinstance(item, str) and item.strip():
+            commands.append(item.strip())
+    return tuple(commands)
 
 
 def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
@@ -98,6 +143,27 @@ def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
         docker_network=source.get(
             "KEEPER_CLOUD_DOCKER_NETWORK", DEFAULT_DOCKER_NETWORK
         ),
+        docker_user=source.get("KEEPER_CLOUD_DOCKER_USER", DEFAULT_DOCKER_USER),
+        docker_read_only=_bool_env(
+            source,
+            "KEEPER_CLOUD_DOCKER_READ_ONLY",
+            DEFAULT_DOCKER_READ_ONLY,
+        ),
+        docker_memory=source.get(
+            "KEEPER_CLOUD_DOCKER_MEMORY", DEFAULT_DOCKER_MEMORY
+        ),
+        docker_cpus=source.get("KEEPER_CLOUD_DOCKER_CPUS", DEFAULT_DOCKER_CPUS),
+        docker_pids_limit=_int_env(
+            source,
+            "KEEPER_CLOUD_DOCKER_PIDS_LIMIT",
+            DEFAULT_DOCKER_PIDS_LIMIT,
+        ),
+        llm_proxy_url=source.get(
+            "KEEPER_CLOUD_LLM_PROXY_URL", DEFAULT_LLM_PROXY_URL
+        ).rstrip("/"),
+        egress_proxy_url=source.get(
+            "KEEPER_CLOUD_EGRESS_PROXY_URL", DEFAULT_EGRESS_PROXY_URL
+        ).rstrip("/"),
         keep_failed_workspaces=_bool_env(
             source,
             "KEEPER_CLOUD_KEEP_FAILED_WORKSPACES",
@@ -105,5 +171,22 @@ def load_cloud_config(env: Mapping[str, str] | None = None) -> CloudConfig:
         ),
         reap_interval_seconds=_int_env(
             source, "KEEPER_CLOUD_REAP_INTERVAL", DEFAULT_REAP_INTERVAL_SECONDS
+        ),
+        verify_commands=_commands_env(source.get("KEEPER_CLOUD_VERIFY_COMMANDS")),
+        verify_max_retries=max(
+            0,
+            _int_env(
+                source,
+                "KEEPER_CLOUD_VERIFY_MAX_RETRIES",
+                DEFAULT_VERIFY_MAX_RETRIES,
+            ),
+        ),
+        verify_timeout_seconds=max(
+            1,
+            _int_env(
+                source,
+                "KEEPER_CLOUD_VERIFY_TIMEOUT",
+                DEFAULT_VERIFY_TIMEOUT_SECONDS,
+            ),
         ),
     )

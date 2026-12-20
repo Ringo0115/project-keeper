@@ -162,6 +162,12 @@ def test_create_rejects_unknown_worker_type(ctx):
     assert response.json()["code"] == "VALIDATION_ERROR"
 
 
+def test_create_rejects_local_dir_runner(ctx):
+    response = _create(ctx.client, worker_type="local_dir")
+    assert response.status_code == 400
+    assert response.json()["code"] == "VALIDATION_ERROR"
+
+
 def test_broker_failure_marks_task_failed_without_leaking_credentials(ctx, monkeypatch):
     secret = "amqp://keeper:supersecret@rabbitmq:5672//"
 
@@ -388,6 +394,44 @@ def test_config_docker_network():
         load_cloud_config({"KEEPER_CLOUD_DOCKER_NETWORK": "none"}).docker_network
         == "none"
     )
+
+
+def test_config_docker_hardening():
+    defaults = load_cloud_config({})
+    assert defaults.docker_user == "1000:1000"
+    assert defaults.docker_read_only is True
+    assert defaults.docker_memory == "4g"
+    assert defaults.docker_cpus == "2"
+    assert defaults.docker_pids_limit == 512
+    assert defaults.llm_proxy_url == ""
+    assert (
+        load_cloud_config(
+            {"KEEPER_CLOUD_LLM_PROXY_URL": "http://llm-proxy:8787/"}
+        ).llm_proxy_url
+        == "http://llm-proxy:8787"
+    )
+    assert defaults.egress_proxy_url == ""
+    assert (
+        load_cloud_config(
+            {"KEEPER_CLOUD_EGRESS_PROXY_URL": "http://egress-proxy:8888/"}
+        ).egress_proxy_url
+        == "http://egress-proxy:8888"
+    )
+
+    custom = load_cloud_config(
+        {
+            "KEEPER_CLOUD_DOCKER_USER": "2000:2000",
+            "KEEPER_CLOUD_DOCKER_READ_ONLY": "0",
+            "KEEPER_CLOUD_DOCKER_MEMORY": "2g",
+            "KEEPER_CLOUD_DOCKER_CPUS": "1.5",
+            "KEEPER_CLOUD_DOCKER_PIDS_LIMIT": "256",
+        }
+    )
+    assert custom.docker_user == "2000:2000"
+    assert custom.docker_read_only is False
+    assert custom.docker_memory == "2g"
+    assert custom.docker_cpus == "1.5"
+    assert custom.docker_pids_limit == 256
 
 
 # ---------------------------------------------------------------- service API

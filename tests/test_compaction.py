@@ -734,15 +734,22 @@ def test_config_compaction_defaults_and_env(monkeypatch) -> None:
     ):
         monkeypatch.delenv(name, raising=False)
 
-    config = load_config()
+    # D-076：未显式给窗口时按模型推断；未知模型才回落到 65536。
+    config = load_config(model="my-local-model")
     assert config.context_window == 65536
     assert config.reserve_tokens == 16384
     assert config.keep_tokens == 20000
 
+    # 已知模型（默认 deepseek-chat 128K / deepseek-v4.1-flash 1M）不带窗口时推断。
+    config = load_config(model="deepseek-chat")
+    assert config.context_window == 128000
+    config = load_config(model="deepseek-v4.1-flash")
+    assert config.context_window == 1_000_000
+
     monkeypatch.setenv("KEEPER_CONTEXT_WINDOW", "128000")
     monkeypatch.setenv("KEEPER_RESERVE_TOKENS", "8000")
     monkeypatch.setenv("KEEPER_KEEP_TOKENS", "12345")
-    config = load_config()
+    config = load_config(model="my-local-model")
     assert config.context_window == 128000
     assert config.reserve_tokens == 8000
     assert config.keep_tokens == 12345

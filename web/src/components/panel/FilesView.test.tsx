@@ -1006,3 +1006,28 @@ describe('FilesView — no full-width target (phone sheet)', () => {
     expect(header.onOpenInFiles).toBeUndefined();
   });
 });
+
+describe('FilesView — right-click copies the absolute path', () => {
+  afterEach(() => {
+    delete (window.navigator as unknown as { clipboard?: unknown }).clipboard;
+  });
+
+  it('copies tree rows joined to the project workspace', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window.navigator, 'clipboard', { value: { writeText }, configurable: true });
+    renderView({ workspace: 'E:\\repo' });
+    await settle();
+
+    fireEvent.contextMenu(screen.getByText('src').closest('button')!);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }));
+    });
+    expect(writeText).toHaveBeenCalledWith('E:\\repo\\src');
+
+    fireEvent.contextMenu(screen.getByText('README.md').closest('button')!);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy path' }));
+    });
+    expect(writeText).toHaveBeenCalledWith('E:\\repo\\README.md');
+  });
+});

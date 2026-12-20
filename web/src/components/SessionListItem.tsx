@@ -74,6 +74,11 @@ export interface SessionListItemProps {
   /** Delete this session. Receives the sessionId. */
   onDelete?: (sessionId: string) => void | Promise<void>;
   /**
+   * State restore: discard this session's keeper worktree and return it to
+   * the project folder. Absent: no 还原到项目目录 in the menu.
+   */
+  onRestoreWorktree?: (sessionId: string) => void | Promise<void>;
+  /**
    * Spec 180: move this session to another project. Resolves when it moved
    * (the row is gone from this list by then); rejects to put the row back.
    * Absent: no 移动到项目… in the menu.
@@ -112,6 +117,7 @@ function SessionListItemBase({
   onRename,
   onPin,
   onDelete,
+  onRestoreWorktree,
   onMove,
   moveProjects,
   projectId = null,
@@ -124,6 +130,7 @@ function SessionListItemBase({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [confirmingRestore, setConfirmingRestore] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [gone, setGone] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -226,6 +233,11 @@ function SessionListItemBase({
   function confirmDelete() {
     setConfirmingDelete(false);
     void onDelete?.(session.session_id);
+  }
+
+  function confirmRestore() {
+    setConfirmingRestore(false);
+    void onRestoreWorktree?.(session.session_id);
   }
 
   return (
@@ -459,6 +471,24 @@ function SessionListItemBase({
                   {t('sessionItem.moveTo')}
                 </button>
               )}
+              {session.worktree?.keeper === true &&
+                session.status !== 'running' &&
+                session.status !== 'pending_approval' &&
+                onRestoreWorktree && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="session-action-restore-worktree"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setMenuOpen(false);
+                    setConfirmingRestore(true);
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
+                >
+                  {t('sessionItem.restoreWorktree')}
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -532,6 +562,56 @@ function SessionListItemBase({
                 className="px-3 py-1.5 text-body rounded-md bg-red-600 text-white hover:bg-red-700"
               >
                 {t('sessionItem.delete')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Restore (discard worktree) confirmation dialog */}
+      {confirmingRestore && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('sessionItem.restoreWorktree.aria')}
+          data-testid="session-restore-worktree-confirm"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/30"
+          onClick={(e) => {
+            e.stopPropagation();
+            setConfirmingRestore(false);
+          }}
+        >
+          <div
+            className="max-w-sm w-[320px] surface-float-pop p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-body text-primary font-medium mb-1">
+              {t('sessionItem.restoreWorktree.title')}
+            </p>
+            <p className="text-caption text-secondary mb-4">
+              {t('sessionItem.restoreWorktree.body')}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                data-testid="session-restore-worktree-cancel"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setConfirmingRestore(false);
+                }}
+                className="px-3 py-1.5 text-body rounded-md border border-border text-secondary hover:bg-card-hover"
+              >
+                {t('sessionItem.restoreWorktree.cancel')}
+              </button>
+              <button
+                type="button"
+                data-testid="session-restore-worktree-confirm-button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  confirmRestore();
+                }}
+                className="px-3 py-1.5 text-body rounded-md bg-red-600 text-white hover:bg-red-700"
+              >
+                {t('sessionItem.restoreWorktree.confirm')}
               </button>
             </div>
           </div>

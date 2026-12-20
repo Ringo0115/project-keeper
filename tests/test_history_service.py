@@ -14,6 +14,7 @@ from pathlib import Path
 
 import pytest
 
+from keeper.history import rules
 from keeper.history.service import HistoryBusy, HistoryService, _Project
 from keeper.history.store import HistoryStore
 
@@ -221,3 +222,28 @@ def test_store_reloads_from_index(tmp_path: Path) -> None:
     fresh.load()
     assert [v["kind"] for v in fresh.versions_for("a.txt")] == ["modify", "baseline"]
     assert fresh.current("a.txt")["sha"] == proj.store.current("a.txt")["sha"]
+
+
+def test_browser_profile_caches_are_not_tracked() -> None:
+    for rel in (
+        "get-job/browser-data/Default/Cache/Cache_Data/f_0001",
+        "profile/Cache/data_0",
+        "profile/Code Cache/js/index",
+        "profile/GPUCache/data_1",
+    ):
+        assert rules.is_denied(rel), rel
+    assert not rules.is_denied("get-job/script.py")
+
+
+def test_load_compacts_a_duplicated_index(tmp_path: Path) -> None:
+    store = HistoryStore(tmp_path)
+    store.record("a.txt", b"one\n", kind="baseline")
+    store.record("a.txt", b"two\n")
+    index = store.index_path
+    line = index.read_text(encoding="utf-8")
+    # Simulate an index whose records were appended repeatedly.
+    index.write_text(line * 4, encoding="utf-8")
+    fresh = HistoryStore(tmp_path)
+    fresh.load()
+    assert [v["kind"] for v in fresh.versions_for("a.txt")] == ["modify", "baseline"]
+    assert len(index.read_text(encoding="utf-8").splitlines()) == 2

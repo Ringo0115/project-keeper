@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from dotenv import load_dotenv
 
 from keeper import credentials, provider_catalog
+from keeper.model_windows import infer_context_window
 from keeper.permissions import (
     DEFAULT_PERMISSION_MODE,
     PermissionMode,
@@ -28,6 +29,8 @@ DEFAULT_APPROVAL_TIMEOUT = 60.0
 DEFAULT_CONTEXT_WINDOW = 65536
 DEFAULT_RESERVE_TOKENS = 16384
 DEFAULT_KEEP_TOKENS = 20000
+DEFAULT_REASONING_EFFORT = "off"
+REASONING_EFFORTS = {"off", "low", "medium", "high"}
 
 
 @dataclass(frozen=True)
@@ -43,6 +46,7 @@ class Config:
     context_window: int = DEFAULT_CONTEXT_WINDOW
     reserve_tokens: int = DEFAULT_RESERVE_TOKENS
     keep_tokens: int = DEFAULT_KEEP_TOKENS
+    reasoning_effort: str = DEFAULT_REASONING_EFFORT
     memory_auto: bool = True
     cache_retention: str = "short"
     prompt_cache_key_mode: str = "auto"
@@ -149,13 +153,20 @@ def load_config(
     approval_timeout = _float_env(
         "KEEPER_APPROVAL_TIMEOUT", DEFAULT_APPROVAL_TIMEOUT
     )
-    # 上下文窗口按 D-030 的优先级：卡片上的真实窗口 > KEEPER_CONTEXT_WINDOW > 默认。
-    # 卡片是用户为这个模型配置的窗口；没有卡片字段的老数据仍走环境变量。
-    context_window = card_context_window or _int_env(
-        "KEEPER_CONTEXT_WINDOW", DEFAULT_CONTEXT_WINDOW
+    # 上下文窗口按 D-037 / D-076 的优先级：卡片上的真实窗口 > 显式环境变量
+    # > 模型目录推断（例如 deepseek-v4.1-flash 是 1M） > 默认 65536。
+    env_context_window = _int_env("KEEPER_CONTEXT_WINDOW", 0)
+    context_window = (
+        card_context_window
+        or (env_context_window if env_context_window > 0 else None)
+        or infer_context_window(model_name)
+        or DEFAULT_CONTEXT_WINDOW
     )
     reserve_tokens = _int_env("KEEPER_RESERVE_TOKENS", DEFAULT_RESERVE_TOKENS)
     keep_tokens = _int_env("KEEPER_KEEP_TOKENS", DEFAULT_KEEP_TOKENS)
+    reasoning_effort = _choice_env(
+        "KEEPER_REASONING_EFFORT", REASONING_EFFORTS, DEFAULT_REASONING_EFFORT
+    )
     memory_auto = _bool_env("KEEPER_MEMORY_AUTO", True)
     cache_retention = _choice_env(
         "KEEPER_CACHE_RETENTION", {"none", "short", "long"}, "short"
@@ -200,6 +211,7 @@ def load_config(
         context_window=max(context_window, 1),
         reserve_tokens=max(reserve_tokens, 0),
         keep_tokens=max(keep_tokens, 1),
+        reasoning_effort=reasoning_effort,
         memory_auto=memory_auto,
         cache_retention=cache_retention,
         prompt_cache_key_mode=prompt_cache_key_mode,

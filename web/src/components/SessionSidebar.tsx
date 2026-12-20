@@ -184,8 +184,15 @@ export function SessionSidebar({
   onSessionMoved,
   overview,
 }: SessionSidebarProps) {
-  const { sessions, loading, renameSession, pinSession, deleteSession, moveSession } =
-    useSessions(projectId);
+  const {
+    sessions,
+    loading,
+    renameSession,
+    pinSession,
+    restoreWorktree,
+    deleteSession,
+    moveSession,
+  } = useSessions(projectId);
   const t = useT();
 
   // Spec 108: the per-device "which reply have I shown" map. The row being
@@ -353,10 +360,22 @@ export function SessionSidebar({
     [deleteSession, onSessionDeleted, sortedSessions],
   );
 
+  const handleRestoreWorktree = useCallback(
+    async (sessionId: string) => {
+      try {
+        await restoreWorktree(sessionId);
+      } catch (e) {
+        // 409 (running / in use) or network error — the row keeps its worktree.
+        console.error('Failed to restore worktree', e);
+        throw e;
+      }
+    },
+    [restoreWorktree],
+  );
+
   const handleMove = useCallback(
     async (sessionId: string, toProjectId: string) => {
-      try {
-        const res = await moveSession(sessionId, toProjectId, MOVE_FOLD_MS);
+      try {        const res = await moveSession(sessionId, toProjectId, MOVE_FOLD_MS);
         onSessionMoved?.(res.session_id, res.project_id);
       } catch (e) {
         // The row comes back; the session stays where it was.
@@ -385,6 +404,7 @@ export function SessionSidebar({
         onRename={handleRename}
         onPin={handlePin}
         onDelete={handleDelete}
+        onRestoreWorktree={handleRestoreWorktree}
         onMove={projects ? handleMove : undefined}
         moveProjects={projects}
         projectId={projectId}

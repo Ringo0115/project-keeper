@@ -97,6 +97,30 @@ def test_fork_copies_history_before_the_edited_user_row(tmp_path):
         fork.close()
 
 
+def test_fork_broadcasts_session_created(tmp_path, monkeypatch):
+    root = _project(tmp_path, "p1")
+    session_id, _ = _session_with_messages(root)
+    events: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        "keeper.web.ws.WebSocketManager.broadcast",
+        lambda self, project_id, payload: events.append((project_id, payload)),
+    )
+
+    response = _client().post(
+        f"/api/v2/agents/p1/sessions/{session_id}/fork",
+        json={"at": _iso(1002.0), "name": "Parent · 分支 10:00"},
+    )
+    assert response.status_code == 200
+    forked = response.json()["session_id"]
+    # The session list refreshes off this event, so the fork shows without a
+    # reload even though no runtime turn ever announces it.
+    assert ("p1", {
+        "type": "session.created",
+        "project_id": "p1",
+        "session_id": forked,
+    }) in events
+
+
 def test_fork_through_keeps_the_selected_assistant_message(tmp_path):
     root = _project(tmp_path, "p1")
     session_id, _ = _session_with_messages(root)

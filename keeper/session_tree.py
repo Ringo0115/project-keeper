@@ -96,6 +96,20 @@ def message_text(message: dict[str, Any], limit: int = 200) -> str:
     return text
 
 
+def _has_text_content(message: dict[str, Any]) -> bool:
+    content = message.get("content")
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        for block in content:
+            if not isinstance(block, dict) or block.get("type") != "text":
+                continue
+            text = block.get("text")
+            if isinstance(text, str) and text.strip():
+                return True
+    return False
+
+
 @dataclass
 class TreeNode:
     id: str
@@ -126,6 +140,22 @@ class TreeNode:
             return f"[{label}] " + text
         return ""
 
+    @property
+    def tool_only(self) -> bool:
+        """True for tool results and assistant messages that only call tools.
+
+        The branch picker hides these by default: they are steps inside one
+        turn, not useful branch points, and a long tool loop otherwise fills
+        the tree with noise.
+        """
+        if self.kind != "message" or self.message is None:
+            return False
+        if self.role in ("tool", "tool_result"):
+            return True
+        if self.role != "assistant":
+            return False
+        return not _has_text_content(self.message)
+
     def payload(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -134,6 +164,7 @@ class TreeNode:
             "role": self.role,
             "text": self.text,
             "timestamp": self.ts,
+            "tool_only": self.tool_only,
             "children": [],
         }
 

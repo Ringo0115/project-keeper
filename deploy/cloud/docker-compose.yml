@@ -14,19 +14,33 @@ x-cloud-env: &cloud-env
   KEEPER_CLOUD_TASK_TIMEOUT: ${KEEPER_CLOUD_TASK_TIMEOUT:-1800}
   KEEPER_CLOUD_HEARTBEAT_TIMEOUT: ${KEEPER_CLOUD_HEARTBEAT_TIMEOUT:-60}
   KEEPER_CLOUD_REAP_INTERVAL: ${KEEPER_CLOUD_REAP_INTERVAL:-30}
+  # 验收 Hook：Agent 提交前在任务容器里执行的确定性检查（JSON 数组或按行分隔），空 = 关闭。
+  KEEPER_CLOUD_VERIFY_COMMANDS: ${KEEPER_CLOUD_VERIFY_COMMANDS:-}
+  KEEPER_CLOUD_VERIFY_MAX_RETRIES: ${KEEPER_CLOUD_VERIFY_MAX_RETRIES:-2}
+  KEEPER_CLOUD_VERIFY_TIMEOUT: ${KEEPER_CLOUD_VERIFY_TIMEOUT:-300}
   # Worker 与宿主机使用同一绝对路径：DockerRunner 起任务容器时要按宿主机路径 -v。
   KEEPER_CLOUD_WORKSPACE_ROOT: ${KEEPER_CLOUD_WORKSPACE_DIR:-/srv/keeper-cloud/workspaces}
   KEEPER_CLOUD_WORKER_TYPE: ${KEEPER_CLOUD_WORKER_TYPE:-docker}
   KEEPER_CLOUD_TASK_IMAGE: ${KEEPER_CLOUD_TASK_IMAGE:-keeper-cloud-worker:latest}
+  # 任务容器以普通账号运行（Worker 以 root 建好工作区后会改属主）。
+  KEEPER_CLOUD_DOCKER_USER: ${KEEPER_CLOUD_DOCKER_USER:-1000:1000}
+  # 任务容器只连任务网络，模型请求经 llm-proxy 转发（真 Key 不在 Worker / 容器里）。
+  KEEPER_CLOUD_DOCKER_NETWORK: ${KEEPER_CLOUD_DOCKER_NETWORK:-keeper-task-net}
+  KEEPER_CLOUD_LLM_PROXY_URL: ${KEEPER_CLOUD_LLM_PROXY_URL:-http://llm-proxy:8787}
+  KEEPER_CLOUD_EGRESS_PROXY_URL: ${KEEPER_CLOUD_EGRESS_PROXY_URL:-http://egress-proxy:8888}
   # Agent / model settings. The worker forwards this whitelist into each task
   # container; control-plane secrets (token, DB, broker) are NOT forwarded.
   KEEPER_PROVIDER: ${KEEPER_PROVIDER:-}
-  KEEPER_BASE_URL: ${KEEPER_BASE_URL:-}
-  KEEPER_API_KEY: ${KEEPER_API_KEY:-}
   KEEPER_MODEL: ${KEEPER_MODEL:-}
   KEEPER_MAX_TOKENS: ${KEEPER_MAX_TOKENS:-8192}
   KEEPER_MAX_STEPS: ${KEEPER_MAX_STEPS:-30}
   KEEPER_CONTEXT_WINDOW: ${KEEPER_CONTEXT_WINDOW:-65536}
+  KEEPER_REASONING_EFFORT: ${KEEPER_REASONING_EFFORT:-off}
+
+x-llm-proxy-env: &llm-proxy-env
+  KEEPER_PROVIDER: ${KEEPER_PROVIDER:-}
+  KEEPER_BASE_URL: ${KEEPER_BASE_URL:-}
+  KEEPER_API_KEY: ${KEEPER_API_KEY:-}
 
 services:
   postgres:
@@ -66,6 +80,10 @@ services:
       dockerfile: deploy/cloud/Dockerfile.api
     environment:
       <<: *cloud-env
+      # 控制面需要读取当前上游地址 / Key 以展示与测试配置（只读校验与最小调用；
+      # 任务容器仍然拿不到真 Key）。
+      KEEPER_BASE_URL: ${KEEPER_BASE_URL:-}
+      KEEPER_API_KEY: ${KEEPER_API_KEY:-}
     ports:
       - "${KEEPER_CLOUD_API_PORT:-8000}:8000"
     depends_on:
@@ -73,6 +91,49 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+    restart: unless-stopped
+
+  llm-proxy:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile.api
+    command:
+      - uvicorn
+      - keeper.cloud.llm_proxy:create_app
+      - --factory
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8787"
+    environment:
+      <<: *llm-proxy-env
+      # 每请求读取控制面库里的生效模型配置（短缓存），读不到回落到上面的环境变量。
+      KEEPER_CLOUD_DATABASE_URL: postgresql+psycopg://keeper:${KEEPER_CLOUD_DB_PASSWORD:-keeper}@postgres:5432/keeper
+      KEEPER_CLOUD_LLM_PROXY_AUTH_HEADER: ${KEEPER_CLOUD_LLM_PROXY_AUTH_HEADER:-}
+      KEEPER_CLOUD_LLM_PROXY_AUTH_SCHEME: ${KEEPER_CLOUD_LLM_PROXY_AUTH_SCHEME:-}
+      KEEPER_CLOUD_LLM_PROXY_ALLOWED_PATHS: ${KEEPER_CLOUD_LLM_PROXY_ALLOWED_PATHS:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      default: {}
+      task: {}
+    restart: unless-stopped
+
+  egress-proxy:
+    build:
+      context: ../..
+      dockerfile: deploy/cloud/Dockerfile.api
+    command:
+      - python
+      - -m
+      - keeper.cloud.egress_proxy
+    environment:
+      KEEPER_CLOUD_EGRESS_ALLOWED_HOSTS: ${KEEPER_CLOUD_EGRESS_ALLOWED_HOSTS:-}
+      KEEPER_CLOUD_EGRESS_ALLOWED_PORTS: ${KEEPER_CLOUD_EGRESS_ALLOWED_PORTS:-80,443}
+    networks:
+      default: {}
+      task: {}
     restart: unless-stopped
 
   celery-worker:
@@ -119,6 +180,13 @@ services:
       rabbitmq:
         condition: service_healthy
     restart: unless-stopped
+
+networks:
+  # 任务容器只加入这个内部网络：没有直连外网的路，只能访问同网络的
+  # llm-proxy / egress-proxy，也碰不到 default 网络里的 postgres / rabbitmq / cloud-api。
+  task:
+    name: keeper-task-net
+    internal: true
 
 volumes:
   pgdata:

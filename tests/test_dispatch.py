@@ -161,6 +161,14 @@ def test_cli_argv_resolves_existing_executable(monkeypatch):
     assert argv[1:] == ["-c", "print(1)", "hello"]
 
 
+def test_cli_argv_uses_explicit_dispatch_env_snapshot(monkeypatch):
+    monkeypatch.delenv("KEEPER_WORKER_CODEX_ARGV", raising=False)
+    monkeypatch.setattr("keeper.dispatch.shutil.which", lambda _name: sys.executable)
+    env = {"KEEPER_WORKER_CODEX_ARGV": json.dumps([sys.executable, "-c", "print(1)", "{input}"])}
+    argv = _cli_argv("codex", "hello", env=env)
+    assert argv[1:] == ["-c", "print(1)", "hello"]
+
+
 def test_cli_argv_rejects_missing_executable(monkeypatch):
     monkeypatch.setenv("KEEPER_WORKER_CODEX_ARGV", json.dumps(["keeper-no-such-cli-xyz", "{input}"]))
     with pytest.raises(ValueError) as exc:

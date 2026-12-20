@@ -80,6 +80,9 @@ const SESSION_LIST_EVENTS: ReadonlyArray<WebSocketEvent['type']> = [
   // Spec 154: a reply checked on another device (or an ask closed) changes
   // a row's `checked_reply_at`, which the unread dot reads.
   'workbench.changed',
+  // A fork creates a session file with no runtime turn behind it: the list
+  // (and the new session's heading) needs the row at once.
+  'session.created',
 ];
 
 // useSessions
@@ -323,6 +326,20 @@ export function useSessions(projectId: string | null) {
     [projectId, refresh],
   );
 
+  // State restore: discard the session's keeper worktree and return it to the
+  // project folder. Rejects on failure (running session, worktree in use).
+  const restoreWorktree = useCallback(
+    async (sessionId: string): Promise<void> => {
+      if (!projectId) throw new Error('No project selected');
+      await api(
+        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/worktree/restore`,
+        { method: 'POST' },
+      );
+      await refresh();
+    },
+    [projectId, refresh],
+  );
+
   // Delete a session (removes its JSONL on disk). Removes the row from the
   // local list + cache on success. Rejects on failure (e.g. 409 for a running
   // session) so the caller can surface an error without mutating the list.
@@ -342,7 +359,6 @@ export function useSessions(projectId: string | null) {
     },
     [projectId],
   );
-
   // Spec 180: move a session to another project (its id does not change).
   // The row leaves this list on success; rejects (list untouched) on failure.
   // `minMs`: resolve no sooner, so the row's fold-out plays to its end.
@@ -377,7 +393,7 @@ export function useSessions(projectId: string | null) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, sessions, optimisticVersion]);
 
-  return { sessions: shown, loading, error, refresh, renameSession, pinSession, pinAgent, deleteSession, moveSession };
+  return { sessions: shown, loading, error, refresh, renameSession, pinSession, pinAgent, restoreWorktree, deleteSession, moveSession };
 }
 
 // Alias for consumers that prefer the more explicit name.

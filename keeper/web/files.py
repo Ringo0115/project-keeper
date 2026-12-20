@@ -158,6 +158,9 @@ def _list_files_sync(
 
     entries = []
     for name in sorted(os.listdir(target)):
+        # The Windows sandbox's TEMP folder: internal, never a user file.
+        if name == ".keeper-tmp":
+            continue
         full = os.path.join(target, name)
         if os.path.isdir(full):
             entries.append({"name": name, "type": "directory"})

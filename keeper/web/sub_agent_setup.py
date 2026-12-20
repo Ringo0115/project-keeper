@@ -57,6 +57,23 @@ def is_cli_slug(slug: str) -> bool:
     return slug in _CLI_INFO
 
 
+def default_direct_target(
+    detections: dict[str, "Detection"] | None = None,
+) -> str | None:
+    """新项目默认直连的单个强 Agent（已安装外部 CLI 中按偏好取第一个）。
+
+    显式开关：项目 ``default_pinned_target`` 为 slug 即直连该 worker，为
+    ``None`` 回到 Manager；创建请求可以直接传该字段覆盖这里的默认选择。
+    """
+    if detections is None:
+        detections = detect_all()
+    for slug in CLI_SLUGS:
+        detection = detections.get(slug)
+        if detection is not None and detection.installed:
+            return slug
+    return None
+
+
 def display_name(slug: str) -> str:
     return _NAMES.get(slug, slug)
 

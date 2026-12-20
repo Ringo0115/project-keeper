@@ -284,6 +284,24 @@ def test_dispatch_sends_metadata_and_masks_response(repo, monkeypatch):
     assert payload["worker_type"] == "docker"
 
 
+def test_dispatch_rejects_local_dir_worker_type(repo, monkeypatch):
+    project = register_project(repo.project, project_id=_project_id())
+    fake = FakeCloud()
+    monkeypatch.setattr(cloud_routes, "_cloud_client", lambda: fake)
+
+    response = _client().post(
+        "/api/v2/cloud/tasks",
+        json={
+            "project_id": project.id,
+            "client_request_id": "r1",
+            "prompt": "fix",
+            "worker_type": "local_dir",
+        },
+    )
+    assert response.status_code == 400
+    assert fake.calls == []
+
+
 def test_dispatch_allows_dirty_worktree_with_warning(repo, monkeypatch):
     project = register_project(repo.project, project_id=_project_id())
     (repo.project / "dirty.txt").write_text("dirty\n", encoding="utf-8")
@@ -332,6 +350,69 @@ def test_proxy_masks_task_credentials(repo, monkeypatch):
     response = _client().get("/api/v2/cloud/tasks/abc123")
     assert "secret" not in response.text
     assert response.json()["task"]["repo_url"].startswith("https://***@")
+
+
+def test_proxy_model_config_round_trip(monkeypatch):
+    calls = []
+
+    class FakeModelCloud:
+        def get_model_config(self):
+            calls.append(("get",))
+            return {
+                "provider": "anthropic",
+                "base_url": "https://up.example/api",
+                "model": "deepseek-v4.1-flash",
+                "api_key_set": True,
+                "api_key_hint": "••••a1b2",
+            }
+
+        def put_model_config(self, patch):
+            calls.append(("put", patch))
+            return {
+                "provider": patch.get("provider", "anthropic"),
+                "model": patch.get("model", "deepseek-v4.1-flash"),
+                "api_key_set": True,
+                "api_key_hint": "••••a1b2",
+            }
+
+        def test_model_config(self):
+            calls.append(("test",))
+            return {
+                "ok": True,
+                "code": None,
+                "message": "model call succeeded",
+                "provider": "anthropic",
+                "model": "deepseek-v4.1-flash",
+                "latency_ms": 12,
+            }
+
+    monkeypatch.setattr(cloud_routes, "_cloud_client", lambda: FakeModelCloud())
+    client = _client()
+    got = client.get("/api/v2/cloud/model-config")
+    assert got.status_code == 200
+    assert got.json()["config"]["api_key_set"] is True
+    assert "api_key\"" not in got.text
+
+    put = client.put(
+        "/api/v2/cloud/model-config",
+        json={"model": "new-model", "reasoning_effort": "high"},
+    )
+    assert put.status_code == 200
+    assert put.json()["config"]["model"] == "new-model"
+
+    tested = client.post("/api/v2/cloud/model-config/test")
+    assert tested.status_code == 200
+    assert tested.json()["ok"] is True
+    assert ("put", {"model": "new-model", "reasoning_effort": "high"}) in calls
+    assert ("test",) in calls
+
+
+def test_model_config_requires_cloud_connection():
+    client = _client()
+    response = client.get("/api/v2/cloud/model-config")
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "CLOUD_NOT_CONFIGURED"
+    assert client.post("/api/v2/cloud/model-config/test").status_code == 409
 
 
 def test_proxy_maps_cloud_task_not_found(repo, monkeypatch):

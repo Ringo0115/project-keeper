@@ -83,6 +83,25 @@ class Base(DeclarativeBase):
     pass
 
 
+class CloudModelConfig(Base):
+    """云端模型配置（单行，id 固定为 1；字段为空时回落到环境变量）。"""
+
+    __tablename__ = "cloud_model_config"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    provider: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    base_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    api_key: Mapped[str | None] = mapped_column(Text, nullable=True)
+    model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    max_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    max_steps: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    context_window: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+
+
 class CloudTask(Base):
     __tablename__ = "cloud_tasks"
 

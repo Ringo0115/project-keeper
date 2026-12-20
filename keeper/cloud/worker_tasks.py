@@ -4,8 +4,9 @@
 
 """Celery Worker：执行单个云端任务并归档状态、日志与产物。
 
-流程：preparing（clone）→ running（无头 Agent）→ pushing（commit/push）
-→ 成功 / 失败 / 取消，最后无论结果都清理工作区。
+流程：preparing（clone）→ running（无头 Agent）→ 验收 Hook（可选，失败
+回传 Agent 自修，超限转人工）→ pushing（commit/push）→ 成功 / 失败 /
+取消，最后无论结果都清理工作区。
 """
 
 from __future__ import annotations
@@ -24,6 +25,8 @@ from keeper.cloud import service
 from keeper.cloud.celery_app import TASK_EXECUTE_CLOUD_TASK, TASK_REAP_STALE_TASKS, app
 from keeper.cloud.config import CloudConfig, load_cloud_config
 from keeper.cloud.db import create_db_engine, create_session_factory, session_scope
+from keeper.cloud.model_config import agent_env as model_agent_env
+from keeper.cloud.model_config import effective_model_config
 from keeper.cloud.models import (
     CloudTask,
     CloudTaskAttempt,
@@ -34,7 +37,7 @@ from keeper.cloud.models import (
 )
 from keeper.cloud.runners.base import CommandResult, RunnerError, SandboxRunner, Workspace
 from keeper.cloud.runners.docker_runner import DockerRunner
-from keeper.cloud.runners.local_dir import LocalDirRunner
+from keeper.cloud.verification import build_fix_prompt, run_verification
 
 HEARTBEAT_INTERVAL_SECONDS = 15
 ACTIVE_ATTEMPT_STATUSES = (
@@ -430,7 +433,15 @@ def run_cloud_task(
     if context is None:
         return outcome
 
-    redact = Redactor()
+    # 任务开始时读一次生效的模型配置；之后改配置只影响新任务。
+    with session_scope(session_factory) as session:
+        model_config = effective_model_config(session)
+    redact = Redactor(
+        extra_secrets=[model_config.api_key] if model_config.api_key else None
+    )
+    model_env = model_agent_env(
+        model_config, include_credentials=not config.llm_proxy_url
+    )
     logs = TaskLogWriter(session_factory, task_id, context.attempt_no, redact=redact)
     heartbeat = _Heartbeat(
         session_factory,
@@ -501,11 +512,17 @@ def run_cloud_task(
             if agent_command_builder is not None
             else runner.build_agent_command(workspace, prompt)
         )
+        logs.system(
+            f"model: {model_config.provider}/{model_config.model or '(unset)'} "
+            f"effort={model_config.reasoning_effort}"
+        )
         logs.system("agent started")
+        agent_run_env = dict(runner.agent_env(workspace))
+        agent_run_env.update(model_env)
         result: CommandResult = runner.run_command(
             workspace,
             command,
-            env=runner.agent_env(workspace),
+            env=agent_run_env,
             timeout_seconds=max(1.0, remaining()),
             on_output=logs.write,
             should_stop=lambda: _is_cancelled(session_factory, task_id),
@@ -540,6 +557,133 @@ def run_cloud_task(
             )
             logs.system(f"task finished: {final}")
             return final
+
+        # 验收 Hook：commit/push 之前在工作区跑验收命令。失败则把干净的
+        # 失败输出回传给 Agent 触发自修；超过最大重试次数挂起转人工。
+        verify_commands = tuple(config.verify_commands or ())
+        if verify_commands:
+            max_retries = max(0, int(config.verify_max_retries))
+            failures = 0
+            while True:
+                outcome = run_verification(
+                    runner,
+                    workspace,
+                    verify_commands,
+                    env=agent_run_env,
+                    timeout_seconds=float(config.verify_timeout_seconds),
+                    deadline=deadline,
+                    should_stop=lambda: _is_cancelled(session_factory, task_id),
+                )
+                if outcome.cancelled or _is_cancelled(session_factory, task_id):
+                    final = _finish(
+                        session_factory, context, TaskStatus.CANCELLED, redact=redact
+                    )
+                    logs.system(f"task finished: {final}")
+                    return final
+                if outcome.passed:
+                    logs.system(
+                        f"verification passed ({len(verify_commands)} command(s))"
+                    )
+                    break
+
+                # 任务总时限耗尽（含验收命令用完了剩余时间）：按超时收尾，
+                # 不要记成验收失败或再起一轮自修。
+                if remaining() <= 0:
+                    final = _finish(
+                        session_factory,
+                        context,
+                        TaskStatus.FAILED,
+                        redact=redact,
+                        error_code="TASK_TIMEOUT",
+                        error_message=f"task exceeded {config.task_timeout_seconds}s",
+                        exit_code=outcome.exit_code,
+                    )
+                    logs.system(f"task finished: {final}")
+                    return final
+
+                failures += 1
+                command_label = _one_line(outcome.command or "", 120)
+                if outcome.timed_out and outcome.exit_code is None:
+                    reason = f"{command_label} timed out"
+                else:
+                    reason = f"{command_label} exited {outcome.exit_code}"
+                logs.system(
+                    f"verification failed ({failures}/{max_retries + 1}): {reason}"
+                )
+                logs.system(f"verification output:\n{outcome.output}")
+                if failures > max_retries:
+                    final = _finish(
+                        session_factory,
+                        context,
+                        TaskStatus.FAILED,
+                        redact=redact,
+                        error_code="VERIFICATION_FAILED",
+                        error_message=(
+                            f"verification failed after {failures} attempt(s): {reason}"
+                        ),
+                        exit_code=outcome.exit_code,
+                    )
+                    logs.system(
+                        "verification retries exhausted; handing off to a human"
+                    )
+                    logs.system(f"task finished: {final}")
+                    return final
+
+                fix_prompt = build_fix_prompt(
+                    task_prompt=context.prompt,
+                    acceptance_criteria=context.acceptance_criteria,
+                    failure_number=failures,
+                    max_retries=max_retries,
+                    outcome=outcome,
+                )
+                logs.system(
+                    f"feeding verification failure back to agent "
+                    f"(fix round {failures}/{max_retries})"
+                )
+                fix_command = (
+                    agent_command_builder(workspace, fix_prompt)
+                    if agent_command_builder is not None
+                    else runner.build_agent_command(workspace, fix_prompt)
+                )
+                result = runner.run_command(
+                    workspace,
+                    fix_command,
+                    env=agent_run_env,
+                    timeout_seconds=max(1.0, remaining()),
+                    on_output=logs.write,
+                    should_stop=lambda: _is_cancelled(session_factory, task_id),
+                )
+                logs.flush()
+                if result.cancelled or _is_cancelled(session_factory, task_id):
+                    final = _finish(
+                        session_factory, context, TaskStatus.CANCELLED, redact=redact
+                    )
+                    logs.system(f"task finished: {final}")
+                    return final
+                if result.timed_out:
+                    final = _finish(
+                        session_factory,
+                        context,
+                        TaskStatus.FAILED,
+                        redact=redact,
+                        error_code="TASK_TIMEOUT",
+                        error_message=f"task exceeded {config.task_timeout_seconds}s",
+                        exit_code=result.exit_code,
+                    )
+                    logs.system(f"task finished: {final}")
+                    return final
+                if result.exit_code != 0:
+                    final = _finish(
+                        session_factory,
+                        context,
+                        TaskStatus.FAILED,
+                        redact=redact,
+                        error_code="AGENT_EXECUTION_FAILED",
+                        error_message=f"agent exited with code {result.exit_code}",
+                        exit_code=result.exit_code,
+                    )
+                    logs.system(f"task finished: {final}")
+                    return final
 
         phase = _set_phase(session_factory, context, TaskStatus.PUSHING)
         if phase != TaskStatus.PUSHING:
@@ -690,14 +834,19 @@ def run_cloud_task(
 
 
 def build_runner(worker_type: str, config: CloudConfig) -> SandboxRunner:
-    if worker_type == "local_dir":
-        return LocalDirRunner(config.workspace_root)
     if worker_type == "docker":
         return DockerRunner(
             config.workspace_root,
             image=config.task_image,
             docker_bin=config.docker_bin,
             network=config.docker_network,
+            user=config.docker_user,
+            read_only_rootfs=config.docker_read_only,
+            memory=config.docker_memory,
+            cpus=config.docker_cpus,
+            pids_limit=config.docker_pids_limit,
+            llm_proxy_url=config.llm_proxy_url,
+            egress_proxy_url=config.egress_proxy_url,
         )
     raise RunnerError(f"unsupported worker_type: {worker_type!r}")
 

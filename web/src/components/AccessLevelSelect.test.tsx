@@ -49,7 +49,7 @@ describe('AccessLevelSelect', () => {
     expect(trigger().getAttribute('aria-expanded')).toBe('true');
   });
 
-  it('lists all three modes, checks the current one, and reports the pick', async () => {
+  it('lists all four modes, checks the current one, and reports the pick', async () => {
     const onChange = vi.fn().mockResolvedValue(true);
     render(<AccessLevelSelect value="workspace-write" onChange={onChange} />);
     fireEvent.click(trigger());
@@ -57,19 +57,43 @@ describe('AccessLevelSelect', () => {
     expect(items.map((i) => i.textContent)).toEqual([
       'Read-only',
       'Project write',
+      'Project write (worktree)',
       'Full access',
     ]);
-    expect(items.map((i) => i.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false']);
-    await act(async () => { fireEvent.click(items[2]); });
+    expect(items.map((i) => i.getAttribute('aria-checked'))).toEqual(['false', 'true', 'false', 'false']);
+    await act(async () => { fireEvent.click(items[3]); });
     expect(onChange).toHaveBeenCalledWith('full-access');
     expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('offers the worktree variant only when the project can create one', async () => {
+    const onChange = vi.fn().mockResolvedValue(true);
+    render(<AccessLevelSelect value="workspace-write-worktree" onChange={onChange} />);
+    expect(trigger().getAttribute('data-level')).toBe('workspace-write-worktree');
+    expect(trigger().textContent).toContain('Project write (worktree)');
+    fireEvent.click(trigger());
+    expect(screen.getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual([
+      'Read-only',
+      'Project write',
+      'Project write (worktree)',
+      'Full access',
+    ]);
+    cleanup();
+    render(<AccessLevelSelect value="workspace-write" onChange={onChange} showWorktree={false} />);
+    fireEvent.click(trigger());
+    expect(screen.getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual([
+      'Read-only',
+      'Project write',
+      'Full access',
+    ]);
   });
 
   it('picking the current mode changes nothing', async () => {
     const onChange = vi.fn().mockResolvedValue(true);
     render(<AccessLevelSelect value="full-access" onChange={onChange} />);
     fireEvent.click(trigger());
-    await act(async () => { fireEvent.click(screen.getAllByRole('menuitemradio')[2]); });
+    const items = screen.getAllByRole('menuitemradio');
+    await act(async () => { fireEvent.click(items[items.length - 1]); });
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -95,6 +119,7 @@ describe('AccessLevelSelect', () => {
     expect(screen.getAllByRole('menuitemradio').map((i) => i.textContent)).toEqual([
       '只读',
       '项目内写',
+      '项目内写（启用 worktree）',
       '完全访问',
     ]);
   });
@@ -112,13 +137,15 @@ describe('AccessLevelSelect — keyboard (2026-12-02)', () => {
     key('ArrowDown');
     expect(document.activeElement).toBe(items()[2]);
     key('ArrowDown');
+    expect(document.activeElement).toBe(items()[3]);
+    key('ArrowDown');
     expect(document.activeElement).toBe(items()[0]);
     key('ArrowUp');
-    expect(document.activeElement).toBe(items()[2]);
+    expect(document.activeElement).toBe(items()[3]);
     key('Home');
     expect(document.activeElement).toBe(items()[0]);
     key('End');
-    expect(document.activeElement).toBe(items()[2]);
+    expect(document.activeElement).toBe(items()[3]);
   });
 
   it('a pick returns the focus to the trigger and saves', () => {
@@ -137,7 +164,7 @@ describe('AccessLevelSelect — keyboard (2026-12-02)', () => {
     render(<AccessLevelSelect value="workspace-write" onChange={vi.fn()} />);
     trigger().focus();
     key('ArrowUp');
-    expect(document.activeElement).toBe(items()[2]);
+    expect(document.activeElement).toBe(items()[3]);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('menu')).toBeNull();
     expect(document.activeElement).toBe(trigger());

@@ -220,6 +220,18 @@ class CloudClient:
         _, data = self._request("POST", f"/api/v1/tasks/{task_id}/cancel")
         return data
 
+    def get_model_config(self) -> dict:
+        _, data = self._request("GET", "/api/v1/config")
+        return data.get("config", data)
+
+    def put_model_config(self, patch: dict) -> dict:
+        _, data = self._request("PUT", "/api/v1/config", json=patch)
+        return data.get("config", data)
+
+    def test_model_config(self) -> dict:
+        _, data = self._request("POST", "/api/v1/config/test")
+        return data
+
 
 __all__ = [
     "CloudClient",

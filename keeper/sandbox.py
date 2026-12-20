@@ -15,30 +15,43 @@
 - 环境变量按白名单构造，API Key / Token / 密码不会进入子进程；
 - Windows 上 ``read-only`` / ``workspace-write`` 再套一层受限令牌
   （``keeper.sandbox_win_acl``）：工作区加写 SID，越界写在 OS 层被拒绝；
+- Linux 上 ``read-only`` / ``workspace-write`` 走 ``bwrap`` 优先、纯
+  Python Landlock（``keeper.sandbox_linux_landlock``）回退的执行链：
+  ``bwrap`` 额外隔离 PID 命名空间与 ``/proc``，Landlock 只依赖内核
+  syscall；两者都不可用时 fail-closed；
 - 沙箱无法建立时抛 ``SandboxUnavailable``，调用方必须拒绝执行
   （Fail-Closed），绝不回退成裸跑。
 
-Windows 受限令牌只限制写，读和进程可见性不受影响（这是该机制的边界）；
-Linux / macOS 的 OS 级后端（bwrap / Landlock / Seatbelt）还没接，那两
-个平台目前只有进程组 + 环境变量边界。网络隔离不在这一层，见远端
-``DockerRunner`` 的 ``--network``。
+策略包装由 ``confine()`` 按平台完成，只返回包装后的 argv、隔离等级
+（``full`` / ``partial``）和失败归因器；spawn、超时、进程树清理与临时
+目录回收仍统一留在 ``run_sandboxed``。
+
+Windows 受限令牌只限制写，读和进程可见性不受影响（这是该机制的边界）。
+Linux 的 Landlock 回退同样只治理文件写；Linux 资源限制（cgroup / rlimit）
+与 macOS Seatbelt 还没接。网络隔离不在这一层，见远端 ``DockerRunner``
+的 ``--network``。
 """
 
 from __future__ import annotations
 
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from keeper.subprocess_flags import hidden_window_kwargs
 
 _WINDOWS = sys.platform == "win32"
+_LINUX = sys.platform.startswith("linux")
+
+# 可用性与隔离等级探测的超时（秒）；每个 runner 各探一次。
+PROBE_TIMEOUT_S = 5.0
 
 # 温和终止到强杀之间的宽限时间。
 DEFAULT_GRACE_S = 2.0
@@ -112,6 +125,98 @@ class SandboxResult:
     stderr: str
     timed_out: bool = False
     killed: bool = False
+    # 本次执行的隔离等级："full" / "partial"；未隔离（full-access 或不支持
+    # 的平台 / backend）为 None。
+    enforcement: str | None = None
+    # 输出里出现当前后端的拒绝方言（EACCES / EROFS / EPERM）：命令运行了，
+    # 但写操作被沙箱按策略拦下。
+    policy_denied: bool = False
+
+
+@dataclass(frozen=True)
+class FailureClassifier:
+    """按当前后端区分「runner 自身失败」与「策略拒绝」。
+
+    - runner 失败：命令根本没有执行（Landlock 125 + ``keeper-landlock:``、
+      bwrap 的 ``bwrap:`` 行、Windows runner 的 ``SANDBOX_UNAVAILABLE:``），
+      调用方应报沙箱环境错误，不消耗模型自修次数；
+    - 策略拒绝：命令执行了，但某次文件操作被内核/ACL 按策略拒绝，stderr
+      里带对应拒绝方言，按明确的策略拒绝回传。
+    """
+
+    runner_exit_codes: tuple[int, ...] = ()
+    runner_prefixes: tuple[str, ...] = ()
+    informational_lines: tuple[str, ...] = ()
+    denial_signatures: tuple[str, ...] = ()
+
+    def runner_failure(self, result: SandboxResult) -> bool:
+        if result.returncode in (0, None) or result.timed_out:
+            return False
+        if (
+            self.runner_exit_codes
+            and result.returncode not in self.runner_exit_codes
+        ):
+            return False
+        for line in (result.stderr or "").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped in self.informational_lines:
+                continue
+            if any(
+                stripped.startswith(prefix) for prefix in self.runner_prefixes
+            ):
+                return True
+        return False
+
+    def policy_denied(self, result: SandboxResult) -> bool:
+        if result.returncode in (0, None):
+            return False
+        stderr = (result.stderr or "").lower()
+        return any(
+            signature in stderr for signature in self.denial_signatures
+        )
+
+
+@dataclass(frozen=True)
+class ConfinedArgv:
+    """``confine()`` 的返回：实际要 spawn 的 argv 与边界元数据。"""
+
+    argv: list[str]
+    enforcement: str | None = None
+    classifier: FailureClassifier | None = None
+    env_overrides: Mapping[str, str] = field(default_factory=dict)
+    # 需要调用方在命令结束后回收的临时目录（目前只有 Windows 的 .keeper-tmp）。
+    temp_dir: Path | None = None
+
+
+_WINDOWS_ACL_CLASSIFIER = FailureClassifier(
+    runner_exit_codes=(125,),
+    runner_prefixes=("SANDBOX_UNAVAILABLE:",),
+    denial_signatures=(
+        "access is denied",
+        "access to the path",
+        "permission denied",
+        "operation not permitted",
+    ),
+)
+
+_BWRAP_CLASSIFIER = FailureClassifier(
+    runner_prefixes=("bwrap: ",),
+    denial_signatures=(
+        "read-only file system",
+        "permission denied",
+        "operation not permitted",
+    ),
+)
+
+_LANDLOCK_CLASSIFIER = FailureClassifier(
+    runner_exit_codes=(125,),
+    runner_prefixes=("keeper-landlock: ",),
+    denial_signatures=(
+        "permission denied",
+        "read-only file system",
+        "operation not permitted",
+    ),
+)
 
 
 def build_env(
@@ -139,6 +244,214 @@ def env_allow_from_env(source: Mapping[str, str] | None = None) -> tuple[str, ..
     return tuple(part.strip() for part in raw.split(",") if part.strip())
 
 
+def confine(
+    argv: Sequence[str],
+    mode: object = "workspace-write",
+    workspace_root: str | Path | None = None,
+) -> ConfinedArgv:
+    """按平台把 ``argv`` 包成受限执行，返回 argv + 隔离等级 + 失败归因器。
+
+    只负责策略表达与包装；spawn、超时、进程树清理和临时目录回收仍归
+    ``run_sandboxed``。``full-access``、未给 ``workspace_root``、或没有
+    OS 级后端的平台（macOS）原样返回（``enforcement=None``）。
+    Windows 保持现有受限令牌 runner 并诚实报告 ``partial``；Linux 走
+    ``bwrap`` → Landlock 链，无可用 runner 时抛 ``SandboxUnavailable``。
+    """
+    mode_name = getattr(mode, "value", mode)
+    argv_list = [str(part) for part in argv]
+    if workspace_root is None or mode_name not in {
+        "read-only",
+        "workspace-write",
+    }:
+        return ConfinedArgv(argv_list)
+
+    workspace_path = Path(workspace_root).resolve()
+    if _WINDOWS:
+        return _confine_windows(argv_list, mode_name, workspace_path)
+    if _LINUX:
+        return _confine_linux(argv_list, mode_name, workspace_path)
+    return ConfinedArgv(argv_list)
+
+
+def _confine_windows(
+    argv: list[str], mode_name: str, workspace_path: Path
+) -> ConfinedArgv:
+    temp_dir = workspace_path / ".keeper-tmp"
+    try:
+        temp_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    env_overrides = {
+        "TEMP": str(temp_dir),
+        "TMP": str(temp_dir),
+        "TMPDIR": str(temp_dir),
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
+    runner = Path(__file__).with_name("sandbox_win_acl.py")
+    return ConfinedArgv(
+        argv=[
+            sys.executable,
+            str(runner),
+            mode_name,
+            str(workspace_path),
+            "--",
+            *argv,
+        ],
+        enforcement="partial",
+        classifier=_WINDOWS_ACL_CLASSIFIER,
+        env_overrides=env_overrides,
+        temp_dir=temp_dir,
+    )
+
+
+# ------------------------------------------------------------------ Linux
+
+_MAX_LANDLOCK_ABI = 5
+_UNSET = object()
+_linux_selection: object = _UNSET  # ("bwrap" | "landlock", "full" | "partial") | None
+
+
+def _reset_linux_probe() -> None:
+    """清空 Linux runner 探测缓存（测试用）。"""
+    global _linux_selection
+    _linux_selection = _UNSET
+
+
+def _landlock_abi() -> int | None:
+    try:
+        from keeper.sandbox_linux_landlock import landlock_abi
+    except Exception:
+        return None
+    return landlock_abi()
+
+
+def _probe_ok(argv: list[str]) -> bool:
+    try:
+        completed = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=PROBE_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return completed.returncode == 0
+
+
+def _bwrap_profile_args(
+    mode_name: str, workspace_path: Path | None
+) -> list[str]:
+    """bwrap 文件策略：只读整棵根，workspace-write 才给 /tmp 与工作区可写。"""
+    args = [
+        "--ro-bind",
+        "/",
+        "/",
+        "--dev",
+        "/dev",
+        "--unshare-pid",
+        "--proc",
+        "/proc",
+        "--die-with-parent",
+    ]
+    if mode_name == "workspace-write":
+        args.extend(["--tmpfs", "/tmp"])
+        if workspace_path is not None:
+            args.extend(
+                ["--bind", str(workspace_path), str(workspace_path)]
+            )
+    return args
+
+
+def _probe_bwrap(bwrap: str) -> bool:
+    return _probe_ok(
+        [
+            bwrap,
+            *_bwrap_profile_args("read-only", None),
+            "--",
+            shutil.which("true") or "/bin/true",
+        ]
+    )
+
+
+def _landlock_runner_path() -> Path:
+    return Path(__file__).with_name("sandbox_linux_landlock.py")
+
+
+def _probe_landlock() -> bool:
+    return _probe_ok(
+        [
+            sys.executable or "python3",
+            str(_landlock_runner_path()),
+            "read-only",
+            "/",
+            "--",
+            shutil.which("true") or "/bin/true",
+        ]
+    )
+
+
+def _select_linux_runner() -> tuple[str, str] | None:
+    """探测一次 Linux runner 链：``bwrap`` 优先，失败回退 Landlock。"""
+    bwrap = shutil.which("bwrap")
+    if bwrap and _probe_bwrap(bwrap):
+        return ("bwrap", "full")
+    if _probe_landlock():
+        abi = _landlock_abi()
+        enforcement = (
+            "full"
+            if abi is not None and abi >= _MAX_LANDLOCK_ABI
+            else "partial"
+        )
+        return ("landlock", enforcement)
+    return None
+
+
+def _linux_runner() -> tuple[str, str] | None:
+    global _linux_selection
+    if _linux_selection is _UNSET:
+        _linux_selection = _select_linux_runner()
+    result = _linux_selection
+    return result if isinstance(result, tuple) else None
+
+
+def _confine_linux(
+    argv: list[str], mode_name: str, workspace_path: Path
+) -> ConfinedArgv:
+    selection = _linux_runner()
+    if selection is None:
+        raise SandboxUnavailable(
+            "no usable Linux sandbox runner: bwrap is missing or cannot "
+            "create its profile, and Landlock is not enforced by this kernel. "
+            "Install bubblewrap or run on a Landlock-enabled kernel "
+            "(Linux >= 5.13)."
+        )
+    runner, enforcement = selection
+    if runner == "bwrap":
+        bwrap = shutil.which("bwrap") or "bwrap"
+        wrapped = [
+            bwrap,
+            *_bwrap_profile_args(mode_name, workspace_path),
+            "--",
+            *argv,
+        ]
+        return ConfinedArgv(
+            wrapped, enforcement=enforcement, classifier=_BWRAP_CLASSIFIER
+        )
+    wrapped = [
+        sys.executable or "python3",
+        str(_landlock_runner_path()),
+        mode_name,
+        str(workspace_path),
+        "--",
+        *argv,
+    ]
+    return ConfinedArgv(
+        wrapped, enforcement=enforcement, classifier=_LANDLOCK_CLASSIFIER
+    )
+
+
 def run_sandboxed(
     argv: Sequence[str],
     *,
@@ -148,46 +461,30 @@ def run_sandboxed(
     grace: float = DEFAULT_GRACE_S,
     mode: object = "workspace-write",
     workspace: str | Path | None = None,
+    env_extra: Mapping[str, str] | None = None,
 ) -> SandboxResult:
     """在独立进程组里执行 ``argv``，超时后终止整棵进程树。
 
-    Windows 上如果给了 ``workspace`` 且模式是 ``read-only`` /
-    ``workspace-write``，命令会先套一层受限令牌 runner：只允许写工作区，
-    越界写在 OS 层被拒绝。runner 起不来时按 Fail-Closed 抛
-    ``SandboxUnavailable``，不会回退成裸跑。
+    ``confine()`` 决定是否按平台套 OS 级写边界：Windows 用受限令牌 runner
+    （``partial``），Linux 走 ``bwrap`` → Landlock（无可用 runner 时
+    fail-closed）；``read-only`` / ``workspace-write`` 之外的模式不套。
+    runner 起不来时按 Fail-Closed 抛 ``SandboxUnavailable``，不会回退成
+    裸跑。
 
     找不到可执行文件时原样抛 ``FileNotFoundError``；其他启动失败包成
     ``SandboxUnavailable``，由调用方返回错误而不是继续执行。
     """
-    mode_name = getattr(mode, "value", mode)
-    workspace_path = Path(workspace).resolve() if workspace is not None else None
-    confined = (
-        _WINDOWS
-        and workspace_path is not None
-        and mode_name in {"read-only", "workspace-write"}
-    )
-
     env = build_env(env_allow)
-    spawn_argv = list(argv)
+    confinement = confine(argv, mode=mode, workspace_root=workspace)
+    env.update(confinement.env_overrides)
+    if env_extra:
+        # 调用方显式要求的内部环境变量（例如验收强制
+        # PYTHONDONTWRITEBYTECODE=1），最后写入，优先于平台默认。
+        env.update({str(key): str(value) for key, value in env_extra.items()})
+    spawn_argv = confinement.argv
     spawn_cwd = Path(cwd)
-    if confined:
-        assert workspace_path is not None
-        temp_dir = workspace_path / ".keeper-tmp"
-        try:
-            temp_dir.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
-        env["TEMP"] = env["TMP"] = env["TMPDIR"] = str(temp_dir)
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        runner = Path(__file__).with_name("sandbox_win_acl.py")
-        spawn_argv = [
-            sys.executable,
-            str(runner),
-            str(mode_name),
-            str(workspace_path),
-            "--",
-            *spawn_argv,
-        ]
+    is_confined = confinement.enforcement is not None
+    temp_dir = confinement.temp_dir
 
     kwargs: dict[str, object] = {
         "cwd": str(spawn_cwd),
@@ -211,9 +508,9 @@ def run_sandboxed(
         kwargs["start_new_session"] = True
 
     job = _create_kill_on_close_job() if _WINDOWS else None
-    if confined and _WINDOWS and job is None:
-        raise SandboxUnavailable("cannot create the sandbox job object")
     try:
+        if is_confined and _WINDOWS and job is None:
+            raise SandboxUnavailable("cannot create the sandbox job object")
         try:
             proc = subprocess.Popen(spawn_argv, **kwargs)  # type: ignore[arg-type]
         except FileNotFoundError:
@@ -227,7 +524,7 @@ def run_sandboxed(
             # 受限命令必须进作业对象；否则进程树/资源限额都靠不住。
             _close_job(job)
             job = None
-            if confined:
+            if is_confined:
                 proc.kill()
                 raise SandboxUnavailable(
                     "cannot assign the sandboxed process to its job object"
@@ -239,16 +536,33 @@ def run_sandboxed(
             # 正常退出也要清掉命令留下的后代进程（后台常驻脚本、脱离的
             # 守护进程）。Windows 走作业对象，POSIX 走进程组。
             _reap_survivors(proc, job)
-        if (
-            confined
-            and result.returncode == 125
-            and "SANDBOX_UNAVAILABLE:" in (result.stderr or "")
-        ):
-            raise SandboxUnavailable(result.stderr.strip())
+
+        result.enforcement = confinement.enforcement
+        classifier = confinement.classifier
+        if classifier is not None:
+            if classifier.runner_failure(result):
+                raise SandboxUnavailable(
+                    (result.stderr or "").strip() or "sandbox runner failed"
+                )
+            result.policy_denied = classifier.policy_denied(result)
         return result
     finally:
         if job is not None:
             _close_job(job)
+        _cleanup_temp_dir(temp_dir)
+
+
+def _cleanup_temp_dir(temp_dir: Path | None) -> None:
+    if temp_dir is None:
+        return
+    # The Windows sandboxed process got this folder as its TEMP; drop it once
+    # it is empty (rmdir refuses a non-empty folder, so a command's
+    # leftovers stay and a concurrent run is never pulled out from under it)
+    # instead of leaving an internal dot-dir in the workspace.
+    try:
+        temp_dir.rmdir()
+    except OSError:
+        pass
 
 
 def _run_and_collect(
@@ -432,9 +746,13 @@ def _text(value: object) -> str:
 
 __all__ = [
     "DEFAULT_GRACE_S",
+    "PROBE_TIMEOUT_S",
+    "ConfinedArgv",
+    "FailureClassifier",
     "SandboxResult",
     "SandboxUnavailable",
     "build_env",
+    "confine",
     "env_allow_from_env",
     "run_sandboxed",
 ]

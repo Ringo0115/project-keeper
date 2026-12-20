@@ -93,7 +93,7 @@ def _create_task(
     cloud,
     repo_url: str,
     *,
-    worker_type: str = "local_dir",
+    worker_type: str = "docker",
     title: str = "Add hello",
     prompt: str = "创建 hello.txt",
     criteria: list[str] | None = None,
@@ -387,7 +387,7 @@ def test_agent_prompt_contains_task_criteria_and_extra_instruction():
         task_id="t",
         attempt_id=1,
         attempt_no=2,
-        worker_type="local_dir",
+        worker_type="docker",
         repo_url="https://example.com/a/b.git",
         base_branch="main",
         target_branch="keeper/x-123456",
@@ -401,3 +401,56 @@ def test_agent_prompt_contains_task_criteria_and_extra_instruction():
     assert "登录成功" in prompt
     assert "补充单元测试" in prompt
     assert "不要执行 git commit" in prompt
+
+
+# ------------------------------------------------------------- model config
+
+
+def test_worker_injects_saved_model_config_env_into_agent(cloud, repo):
+    import json
+
+    from keeper.cloud import model_config
+
+    with db.session_scope(cloud.factory) as session:
+        model_config.update_model_config(
+            session,
+            {
+                "provider": "anthropic",
+                "base_url": "https://upstream.example/api",
+                "api_key": "sk-cloud-secret-9876",
+                "model": "cloud-model-x",
+                "max_tokens": 4096,
+                "max_steps": 12,
+                "context_window": 200000,
+                "reasoning_effort": "high",
+            },
+            env={},
+        )
+    task = _create_task(cloud, repo.url)
+    keys = [
+        "KEEPER_PROVIDER",
+        "KEEPER_MODEL",
+        "KEEPER_MAX_TOKENS",
+        "KEEPER_MAX_STEPS",
+        "KEEPER_CONTEXT_WINDOW",
+        "KEEPER_REASONING_EFFORT",
+    ]
+    script = (
+        "import os,json;"
+        f"print('ENVJSON:' + json.dumps({{k: os.environ.get(k) for k in {keys!r}}}))"
+    )
+    final = _run(cloud, task.id, lambda workspace, prompt: [sys.executable, "-c", script])
+    assert final == TaskStatus.SUCCEEDED
+    joined = "\n".join(content for _, content in _logs(cloud, task.id))
+    line = next(line for line in joined.splitlines() if line.startswith("ENVJSON:"))
+    payload = json.loads(line[len("ENVJSON:"):])
+    assert payload == {
+        "KEEPER_PROVIDER": "anthropic",
+        "KEEPER_MODEL": "cloud-model-x",
+        "KEEPER_MAX_TOKENS": "4096",
+        "KEEPER_MAX_STEPS": "12",
+        "KEEPER_CONTEXT_WINDOW": "200000",
+        "KEEPER_REASONING_EFFORT": "high",
+    }
+    assert "sk-cloud-secret-9876" not in joined
+    assert "model: anthropic/cloud-model-x effort=high" in joined

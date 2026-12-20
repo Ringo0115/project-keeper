@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable, Iterable
 
 from keeper import __version__
+from keeper import worktrees
 from keeper.approval import StdioApprover, SyncApproverAdapter
 from keeper.permissions import (
     DEFAULT_PERMISSION_MODE,
@@ -45,6 +46,7 @@ from keeper.llm import ChatClient, create_client
 from keeper.locate_answer import LocateAnswerError, parse_locate_answer
 from keeper.loop import AgentLoop
 from keeper.projects import (
+    UNSET,
     RegistryError,
     current_project,
     keeper_home,
@@ -56,12 +58,13 @@ from keeper.projects import (
 from keeper.prompts import manager_system_prompt
 from keeper.sub_agent_config import SubAgentConfigError, SubAgentConfigStore
 from keeper.workers import WorkerError, default_workers, roster_for
-from keeper.session import Session
+from keeper.session import SESSIONS_DIR, Session
 from keeper.task_runner import (
     TaskRunError,
     prepare_task_run,
     run_task_once,
     run_task_worker,
+    session_working_root,
 )
 from keeper.tasks import Task, TaskStore, TaskStoreError
 from keeper.tidy import (
@@ -560,6 +563,7 @@ def _make_llm(config: Config) -> ChatClient:
             config.supports_explicit_prompt_cache_mode
         ),
         session_affinity_format=config.session_affinity_format,
+        reasoning_effort=config.reasoning_effort,
     )
     # Cost probe attribution: compaction usage events need the provider/model
     # that actually served the call. Dynamic attribute; fake/test clients and
@@ -636,7 +640,8 @@ def _execute_task(
                 llm=llm,
                 registry=_build_registry(
                     root, config.permission_mode,
-                    current_session_id=prepared.session.session_id),
+                    current_session_id=prepared.session.session_id,
+                    working_root=session_working_root(root, prepared.session)),
                 approver=StdioApprover(timeout=config.approval_timeout),
                 max_steps=config.max_steps,
                 permission_mode=config.permission_mode,
@@ -749,6 +754,7 @@ def _execute_task_worker(
             approver=StdioApprover(timeout=config.approval_timeout),
             llm=llm,
             max_steps=config.max_steps,
+            permission_mode=config.permission_mode,
         )
         print(
             f"task {task.id} · worker={record.worker} · result={record.result}"
@@ -927,6 +933,16 @@ def _task_main(argv: list[str]) -> int:
 # ---------------------------------------------------------------------------
 
 
+def _pinned_target_arg(value: str | None) -> str | None:
+    """CLI 显式开关：空串 / manager 表示 Manager；其他值原样返回 worker slug。"""
+    if value is None:
+        return None
+    text = value.strip()
+    if not text or text.lower() in ("manager", "off", "none"):
+        return None
+    return text
+
+
 def _project_main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         prog="keeper project", description="项目注册表与项目选择（M6 R1）"
@@ -948,6 +964,15 @@ def _project_main(argv: list[str]) -> int:
     )
     add_parser.add_argument("--default-worker", help="默认 worker")
     add_parser.add_argument("--routing-rules", default="", help="项目级路由规则")
+    add_parser.add_argument(
+        "--pinned-target",
+        help="新会话默认直连的 worker slug；manager 表示走管理者（显式开关）",
+    )
+    add_parser.add_argument(
+        "--manager-default",
+        action="store_true",
+        help="新项目默认走管理者，不自动直连已安装的强 Agent",
+    )
 
     sub.add_parser("list", help="列出已注册项目")
     show_parser = sub.add_parser("show", help="查看一个项目")
@@ -961,21 +986,82 @@ def _project_main(argv: list[str]) -> int:
         "--worker", action="append", dest="workers", help="启用的 worker，可重复"
     )
     set_parser.add_argument("--default-worker", default=None, help="默认 worker")
+    set_parser.add_argument(
+        "--pinned-target",
+        default=None,
+        help="默认直连 worker slug；manager 清除 pin 回到管理者",
+    )
+    set_parser.add_argument(
+        "--verify-command",
+        action="append",
+        dest="verify_command",
+        metavar="JSON_ARGV",
+        help=(
+            '验收命令 argv（JSON 字符串数组，可重复），例如 '
+            '\'["python","-m","pytest","-q"]\''
+        ),
+    )
+    set_parser.add_argument(
+        "--verify-commands",
+        default=None,
+        metavar="JSON",
+        help="一次性设置全部验收命令（JSON 数组的数组）",
+    )
+    set_parser.add_argument(
+        "--clear-verify-commands",
+        action="store_true",
+        help="清空项目的验收命令",
+    )
+    set_parser.add_argument(
+        "--verify-max-retries", type=int, default=None, help="验收失败自动修复轮数"
+    )
+    set_parser.add_argument(
+        "--verify-timeout-seconds", type=int, default=None, help="单条验收命令超时（秒）"
+    )
+    set_parser.add_argument(
+        "--verify-deadline-seconds", type=int, default=None, help="整轮验收总预算（秒）"
+    )
     use_parser = sub.add_parser("use", help="选择当前项目")
     use_parser.add_argument("id")
 
     args = parser.parse_args(argv)
     try:
         if args.command == "register":
+            pinned = _pinned_target_arg(args.pinned_target)
+            if (
+                not args.manager_default
+                and args.pinned_target is None
+            ):
+                from keeper.web.sub_agent_setup import default_direct_target
+
+                pinned = default_direct_target()
+            if pinned is not None:
+                from keeper.web.sub_agent_setup import is_cli_slug
+
+                if not is_cli_slug(pinned):
+                    raise RegistryError(
+                        f"未知的 pinned target: {pinned!r}；已安装外部 worker: "
+                        "claude-code, codex, pi，或 manager"
+                    )
+            workers = tuple(args.workers) if args.workers else None
+            if pinned is not None:
+                base = workers or ("built-in",)
+                if pinned not in base:
+                    base = (*base, pinned)
+                workers = base
             project = register_project(
                 args.path,
                 project_id=args.project_id,
                 name=args.name,
-                workers=tuple(args.workers) if args.workers else None,
+                workers=workers,
                 default_worker=args.default_worker,
                 sub_agent_deployment_instructions=args.routing_rules,
+                default_pinned_target=pinned,
             )
-            print(f"registered {project.id}  {project.name}  {project.root}")
+            print(
+                f"registered {project.id}  {project.name}  {project.root}"
+                f"  pinned={project.default_pinned_target or 'manager'}"
+            )
             return 0
 
         if args.command == "list":
@@ -1002,15 +1088,83 @@ def _project_main(argv: list[str]) -> int:
             print(f"root: {project.root}")
             print(f"workers: {', '.join(project.workers)}")
             print(f"default_worker: {project.default_worker}")
+            print(
+                "default_pinned_target: "
+                f"{project.default_pinned_target or 'manager'}"
+            )
             print(f"routing rules: {project.sub_agent_deployment_instructions}")
+            print(
+                "verify_commands: "
+                + json.dumps(
+                    [list(command) for command in project.verify_commands],
+                    ensure_ascii=False,
+                )
+            )
+            print(f"verify_max_retries: {project.verify_max_retries}")
+            print(f"verify_timeout_seconds: {project.verify_timeout_seconds}")
+            print(f"verify_deadline_seconds: {project.verify_deadline_seconds}")
             return 0
 
         if args.command == "set":
+            pin = UNSET
+            if args.pinned_target is not None:
+                pin = _pinned_target_arg(args.pinned_target)
+                if pin is not None:
+                    from keeper.web.sub_agent_setup import is_cli_slug
+
+                    if not is_cli_slug(pin):
+                        raise RegistryError(
+                            f"未知的 pinned target: {pin!r}；可用: "
+                            "claude-code, codex, pi, manager"
+                        )
+            verify_commands = None
+            if args.verify_commands is not None and args.verify_command:
+                raise RegistryError(
+                    "--verify-commands 与 --verify-command 不能同时使用"
+                )
+            if args.clear_verify_commands:
+                if args.verify_command or args.verify_commands is not None:
+                    raise RegistryError(
+                        "--clear-verify-commands 不能与验收命令参数同时使用"
+                    )
+                verify_commands = ()
+            elif args.verify_commands is not None:
+                try:
+                    parsed = json.loads(args.verify_commands)
+                except json.JSONDecodeError as exc:
+                    raise RegistryError(
+                        f"--verify-commands 不是合法 JSON: {exc}"
+                    ) from exc
+                if not isinstance(parsed, list):
+                    raise RegistryError(
+                        "--verify-commands 必须是 JSON 数组的数组"
+                    )
+                verify_commands = parsed
+            elif args.verify_command:
+                parsed_commands: list[list[str]] = []
+                for raw in args.verify_command:
+                    try:
+                        value = json.loads(raw)
+                    except json.JSONDecodeError as exc:
+                        raise RegistryError(
+                            f"--verify-command 需要 JSON 字符串数组: {raw!r} ({exc})"
+                        ) from exc
+                    if not isinstance(value, list):
+                        raise RegistryError(
+                            f"--verify-command 需要 JSON 字符串数组: {raw!r}"
+                        )
+                    parsed_commands.append(value)
+                verify_commands = parsed_commands
             project = set_project(
                 args.id,
                 sub_agent_deployment_instructions=args.routing_rules,
                 workers=tuple(args.workers) if args.workers is not None else None,
                 default_worker=args.default_worker,
+                default_pinned_target=pin,
+                verify_commands=verify_commands,
+                verify_max_retries=args.verify_max_retries,
+                verify_timeout_seconds=args.verify_timeout_seconds,
+                verify_deadline_seconds=args.verify_deadline_seconds,
             )
             print(f"updated {project.id}")
             return 0
@@ -1129,6 +1283,182 @@ def _agent_main(argv: list[str]) -> int:
 # ---------------------------------------------------------------------------
 # M5 记忆治理
 # ---------------------------------------------------------------------------
+
+
+def _worktree_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="keeper worktree", description="会话级 git worktree")
+    sub = parser.add_subparsers(dest="action", required=True)
+    restore = sub.add_parser(
+        "restore", help="丢弃会话的 worktree，会话回到项目目录")
+    restore.add_argument("--session", help="会话 id；默认最近一个会话")
+    restore.add_argument("--root", type=Path, default=None, help="项目根目录")
+    args = parser.parse_args(argv)
+
+    root = _resolve_root(args.root)
+    sessions = Path(root) / SESSIONS_DIR
+    session_id = args.session
+    if not session_id:
+        try:
+            files = sorted(
+                sessions.glob("*.jsonl"),
+                key=lambda item: item.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            files = []
+        if not files:
+            print("error: no session found", file=sys.stderr)
+            return 2
+        session_id = files[0].stem
+    path = sessions / f"{session_id}.jsonl"
+    if not path.is_file():
+        print(f"error: session not found: {session_id}", file=sys.stderr)
+        return 2
+
+    from keeper import services
+
+    try:
+        services.restore_session_worktree(root, session_id)
+    except services.ServiceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return (
+            1
+            if exc.code in {"no_worktree", "in_use", "discard_failed"}
+            else 2
+        )
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"restored session {session_id} to the project folder")
+    return 0
+
+
+def _mcp_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="keeper mcp", description="keeper 标准 MCP Server（stdio / Streamable HTTP）"
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="项目根目录；默认已选项目，否则当前目录",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "streamable-http"],
+        default="stdio",
+        help="传输方式：stdio（默认）或仅绑定 127.0.0.1 的 streamable-http",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="streamable-http 监听端口（默认 8765）",
+    )
+    args = parser.parse_args(argv)
+    root = _resolve_root(args.root)
+    if not root.is_dir():
+        print(f"error: root is not a directory: {root}", file=sys.stderr)
+        return 2
+    try:
+        from keeper import mcp_server
+
+        if args.transport == "stdio":
+            mcp_server.run_stdio(root)
+        else:
+            mcp_server.run_streamable_http(
+                root,
+                port=(
+                    args.port
+                    if args.port is not None
+                    else mcp_server.DEFAULT_HTTP_PORT
+                ),
+            )
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _proposal_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="keeper proposal", description="审批外部 Agent 的待处理提议"
+    )
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="项目根目录；默认已选项目，否则当前目录",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    list_parser = sub.add_parser("list", parents=[common], help="列出提议")
+    list_parser.add_argument(
+        "--status",
+        choices=["pending", "approved", "rejected", "failed"],
+        help="按状态过滤",
+    )
+    show_parser = sub.add_parser("show", parents=[common], help="查看一条提议（JSON）")
+    show_parser.add_argument("id", help="提议 id")
+    approve_parser = sub.add_parser(
+        "approve", parents=[common], help="批准并执行一条 pending 提议"
+    )
+    approve_parser.add_argument("id", help="提议 id")
+    reject_parser = sub.add_parser(
+        "reject", parents=[common], help="拒绝一条 pending 提议"
+    )
+    reject_parser.add_argument("id", help="提议 id")
+    reject_parser.add_argument("--reason", default="", help="拒绝原因")
+
+    args = parser.parse_args(argv)
+    root = _resolve_root(args.root)
+    if not root.is_dir():
+        print(f"error: root is not a directory: {root}", file=sys.stderr)
+        return 2
+    from keeper import services
+
+    try:
+        if args.command == "list":
+            items = services.list_proposals(root, status=args.status)
+            if not items:
+                print("no proposals")
+                return 0
+            for item in items:
+                print(
+                    f"{item['id']}\t{item['status']}\t{item['kind']}\t"
+                    f"{item.get('summary', '')}"
+                )
+            return 0
+        if args.command == "show":
+            print(json.dumps(
+                services.get_proposal(root, args.id),
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ))
+            return 0
+        if args.command == "approve":
+            proposal = services.approve_proposal(root, args.id)
+            print(f"approved {proposal['id']}: {proposal['kind']}")
+            if proposal.get("result") is not None:
+                print(json.dumps(
+                    proposal["result"], ensure_ascii=False, indent=2, default=str
+                ))
+            return 0
+        if args.command == "reject":
+            proposal = services.reject_proposal(root, args.id, reason=args.reason)
+            print(f"rejected {proposal['id']}")
+            return 0
+    except services.ServiceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    return 2
 
 
 def _memory_main(argv: list[str]) -> int:
@@ -1450,6 +1780,16 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {exc}", file=sys.stderr)
             return 2
 
+    if raw and raw[0] == "worktree":
+        try:
+            return _worktree_main(raw[1:])
+        except KeyboardInterrupt:
+            print("\ninterrupted.", file=sys.stderr)
+            return 130
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
     if raw and raw[0] == "memory":
         try:
             return _memory_main(raw[1:])
@@ -1459,6 +1799,24 @@ def main(argv: list[str] | None = None) -> int:
                 "a backup exists under keeper/backups/.",
                 file=sys.stderr,
             )
+            return 130
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    if raw and raw[0] == "mcp":
+        try:
+            return _mcp_main(raw[1:])
+        except KeyboardInterrupt:
+            return 130
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    if raw and raw[0] == "proposal":
+        try:
+            return _proposal_main(raw[1:])
+        except KeyboardInterrupt:
             return 130
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)

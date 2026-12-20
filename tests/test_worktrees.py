@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from keeper import worktrees
-from keeper.session import Session, read_session_meta
+from keeper.session import SESSIONS_DIR, Session, read_session_meta
 from keeper.tools.fs import ReadFileTool
 
 
@@ -83,6 +83,63 @@ def test_dirty_or_unmerged_worktree_is_kept(repo: Path) -> None:
     assert worktrees.removal_verdict(meta) == "unmerged"
     assert worktrees.remove_worktree(meta) == "unmerged"
     assert worktree.is_dir()
+
+
+def test_discard_worktree_forces_dirty_checkout(repo: Path) -> None:
+    meta = worktrees.create_worktree(
+        repo, project_id="p1", first_message="discard me", session_id="sid")
+    worktree = Path(meta["path"])
+    assert meta["repo"] == str(repo.resolve())
+    (worktree / "scratch.txt").write_text("agent work\n", encoding="utf-8")
+    (worktree / "README.md").write_text("agent change\n", encoding="utf-8")
+
+    assert worktrees.discard_worktree(meta) == "discarded"
+    assert not worktree.exists()
+    assert (repo / "README.md").read_text(encoding="utf-8") == "hello\n"
+    assert not (repo / "scratch.txt").exists()
+    assert _git(repo, "branch", "--list", meta["branch"]).stdout.strip() == ""
+
+
+def test_discard_worktree_rejects_non_keeper(repo: Path) -> None:
+    assert worktrees.discard_worktree(
+        {"path": str(repo), "branch": "keeper/x", "keeper": False}
+    ) == "not_keeper"
+
+
+def test_discard_worktree_missing_also_drops_branch(repo: Path) -> None:
+    meta = worktrees.create_worktree(
+        repo, project_id="p1", first_message="gone", session_id="sid")
+    import shutil
+
+    shutil.rmtree(meta["path"])
+    assert worktrees.discard_worktree(meta) == "missing"
+    assert _git(repo, "branch", "--list", meta["branch"]).stdout.strip() == ""
+
+
+def test_cli_restore_discards_and_clears_session_meta(repo: Path) -> None:
+    from keeper import cli
+
+    meta = worktrees.create_worktree(
+        repo, project_id="p1", first_message="restore me", session_id="sid")
+    worktree = Path(meta["path"])
+    (worktree / "agent.txt").write_text("agent work\n", encoding="utf-8")
+    session = Session.create(repo, "test", worktree=meta)
+    session_id = session.session_id
+    session.close()
+
+    assert cli._worktree_main(
+        ["restore", "--root", str(repo), "--session", session_id]
+    ) == 0
+    assert not worktree.exists()
+    assert (repo / "README.md").read_text(encoding="utf-8") == "hello\n"
+    assert not (repo / "agent.txt").exists()
+    reloaded = Session.load(
+        repo / SESSIONS_DIR / f"{session_id}.jsonl", repo
+    )
+    try:
+        assert reloaded.worktree is None
+    finally:
+        reloaded.close()
 
 
 def test_worktreeinclude_copies_ignored_files(repo: Path) -> None:

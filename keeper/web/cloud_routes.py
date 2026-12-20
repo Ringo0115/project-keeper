@@ -23,6 +23,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, FastAPI, HTTPException, Query, Request, Response
 
+from keeper import cloud_deploy
 from keeper.atomic_write import atomic_write_text, read_bytes
 from keeper.cloud_client import (
     CloudClient,
@@ -491,6 +492,72 @@ def register_cloud_routes(app: FastAPI) -> None:
             }
         return await _call_client(client.check)
 
+    # ------------------------------------------------------------ deploy
+
+    @router.post("/deploy")
+    async def start_cloud_deploy(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="invalid JSON body")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        try:
+            job = cloud_deploy.start_deploy(
+                body,
+                on_success=lambda base_url, token: save_cloud_settings(
+                    {"base_url": base_url, "token": token}
+                ),
+            )
+        except cloud_deploy.DeployError as exc:
+            raise HTTPException(
+                status_code=exc.status_code,
+                detail={"code": exc.code, "message": exc.message},
+            ) from exc
+        return {"job": job}
+
+    @router.get("/deploy/{job_id}")
+    async def get_cloud_deploy_job(job_id: str) -> dict:
+        job = cloud_deploy.get_deploy_job(job_id)
+        if job is None:
+            raise HTTPException(
+                status_code=404,
+                detail={"code": "DEPLOY_NOT_FOUND", "message": "deployment job not found"},
+            )
+        return {"job": job}
+
+    @router.get("/model-config")
+    async def get_cloud_model_config() -> dict:
+        client = _cloud_client()
+        try:
+            config = await _call_client(client.get_model_config)
+        except CloudClientError as exc:
+            _raise_cloud_error(exc)
+        return {"config": config}
+
+    @router.put("/model-config")
+    async def put_cloud_model_config(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except Exception:
+            raise HTTPException(status_code=400, detail="invalid JSON body")
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="body must be an object")
+        client = _cloud_client()
+        try:
+            config = await _call_client(client.put_model_config, body)
+        except CloudClientError as exc:
+            _raise_cloud_error(exc)
+        return {"config": config}
+
+    @router.post("/model-config/test")
+    async def test_cloud_model_config() -> dict:
+        client = _cloud_client()
+        try:
+            return await _call_client(client.test_model_config)
+        except CloudClientError as exc:
+            _raise_cloud_error(exc)
+
     @router.get("/preflight")
     async def cloud_preflight(
         project_id: str, base_branch: str | None = None
@@ -521,8 +588,11 @@ def register_cloud_routes(app: FastAPI) -> None:
         ):
             raise HTTPException(status_code=400, detail="acceptance_criteria must be a list of strings")
         worker_type = body.get("worker_type") or "docker"
-        if worker_type not in ("docker", "local_dir"):
-            raise HTTPException(status_code=400, detail="invalid worker_type")
+        if worker_type != "docker":
+            raise HTTPException(
+                status_code=400,
+                detail="only docker worker_type is supported",
+            )
         title = body.get("title") or ""
         if not isinstance(title, str):
             raise HTTPException(status_code=400, detail="title must be a string")

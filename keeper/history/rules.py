@@ -34,6 +34,16 @@ DENIED_DIRS = frozenset({
     ".turbo",
     "coverage",
     "htmlcov",
+    # Browser / Playwright profiles: caches and storage churn constantly and
+    # would drown file history (one project's index reached 1.6 GB this way).
+    "browser-data",
+    "Cache",
+    "Code Cache",
+    "GPUCache",
+    "ShaderCache",
+    "DawnCache",
+    "GrShaderCache",
+    "GraphiteDawnCache",
 })
 
 # Suffixes that change too often to be useful (editor swap files, lock files,

@@ -6,7 +6,7 @@
 // @vitest-environment jsdom
 
 import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
-import { render, screen, cleanup, fireEvent, within } from '@testing-library/react';
+import { act, render, screen, cleanup, fireEvent, within } from '@testing-library/react';
 import type { Project } from '../types';
 
 afterEach(() => cleanup());
@@ -460,5 +460,48 @@ describe('Sidebar — Quick Tasks is the quick workspace row', () => {
         route={{ name: 'project', projectId: 'scratch-1', sessionId: 's1' }} />,
     );
     expect(screen.getByTestId('sidebar-quick-workspace')).toHaveAttribute('aria-current', 'page');
+  });
+});
+
+describe('Sidebar — right-click a project copies its path', () => {
+  function stubClipboard() {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(window.navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    });
+    return writeText;
+  }
+
+  afterEach(() => {
+    delete (window.navigator as unknown as { clipboard?: unknown }).clipboard;
+  });
+
+  it('offers Copy project path on a project row and copies its workspace', async () => {
+    const writeText = stubClipboard();
+    render(<Sidebar {...defaultProps} />);
+    fireEvent.contextMenu(screen.getByText('Test Project').closest('button')!);
+    expect(screen.getByTestId('project-context-menu')).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy project path' }));
+    });
+    expect(writeText).toHaveBeenCalledWith('/tmp/test');
+  });
+
+  it('offers it on the quick workspace row too', async () => {
+    const writeText = stubClipboard();
+    const scratch: Project = {
+      ...mockProject,
+      project_id: 'scratch-1',
+      name: 'Quick Tasks',
+      workspace: 'E:\\keeper\\scratch',
+      is_scratch: true,
+    };
+    render(<Sidebar {...defaultProps} projects={[scratch, mockProject]} />);
+    fireEvent.contextMenu(screen.getByTestId('sidebar-quick-workspace'));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy project path' }));
+    });
+    expect(writeText).toHaveBeenCalledWith('E:\\keeper\\scratch');
   });
 });

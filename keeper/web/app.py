@@ -28,6 +28,7 @@ from keeper.history import set_active as set_history_service
 from keeper.history.service import HistoryService
 from keeper.loop import COMPACT_AT_WINDOW_RATIO
 from keeper.projects import (
+    DEFAULT_WORKER,
     UNSET,
     RegistryError,
     delete_project as delete_registered_project,
@@ -63,6 +64,7 @@ from keeper.web.pinned_memory import PinnedMemoryCoordinator
 from keeper.web.queue import queue_item, queue_snapshot
 from keeper.web.usage import project_usage_payload
 from keeper.web.project_skills_routes import register_project_skills_routes
+from keeper.web.proposal_routes import register_proposal_routes
 from keeper.web.provider_routes import register_provider_routes
 from keeper.web.queue_runner import QueueRunnerRegistry
 from keeper.web.remote_access import register_remote_access
@@ -173,6 +175,10 @@ def _project_payload(project) -> dict:
         "available_workers": workers,
         # None = the conventional <workspace>/keeper/ Layer-1 directory.
         "memory_root": project.memory_root,
+        "verify_commands": [list(command) for command in project.verify_commands],
+        "verify_max_retries": project.verify_max_retries,
+        "verify_timeout_seconds": project.verify_timeout_seconds,
+        "verify_deadline_seconds": project.verify_deadline_seconds,
     }
 
 
@@ -245,12 +251,52 @@ def _stop_sub_agent_runtime(
     }
 
 
+def _leading_attachments_end(content: str) -> int:
+    """Index just past a leading ``<attached_files>`` block, or 0.
+
+    The composer sends ``<attached_files>…</attached_files>\\n\\n<text>`` and
+    the ``<use_skill>`` block must follow it (before the user's text), not
+    precede it: the bubble, the editor and the trajectory parser all expect
+    the attachments block to stay at the very start of the message.
+    """
+    opener = "<attached_files>\n"
+    if not content.startswith(opener):
+        return 0
+    close = content.find("\n</attached_files>", len(opener))
+    if close == -1:
+        return 0
+    end = close + len("\n</attached_files>")
+    if content.startswith("\n\n", end):
+        return end + 2
+    if content.startswith("\n", end):
+        return end + 1
+    return end
+
+
+def _attachment_root(project_root: Path, session_id: str | None) -> Path:
+    """Folder a session's relative attachment paths resolve against.
+
+    A worktree session's composer uploads into its checkout, so its relative
+    ``uploads/…`` paths live under the worktree. A brand-new worktree session
+    has no meta yet when its first message arrives — those uploads went to
+    the project folder (and :func:`_absolutize_attachment_paths` points the
+    message at them once the worktree exists).
+    """
+    if session_id:
+        worktree = _session_worktree(project_root, session_id)
+        path = worktree.get("path") if isinstance(worktree, dict) else None
+        if isinstance(path, str) and os.path.isdir(path):
+            return Path(path)
+    return Path(project_root)
+
+
 def _absolutize_attachment_paths(
     content: str, project_root: Path, attachments: list[dict],
 ) -> str:
     """Point an ``<attached_files>`` block at the project's absolute paths.
 
-    In a worktree session a chat upload still lands in the project folder, so
+    First message of a brand-new worktree session: the composer uploaded
+    before the worktree existed, so the file landed in the project folder and
     its workspace-relative name would miss from the worktree. The read tools
     keep the project folder as a read root, so the absolute path works.
     """
@@ -446,8 +492,20 @@ def create_app() -> FastAPI:
         workspace = body.get("workspace")
         agent_name = body.get("agent_name")
         memory_root = body.get("memory_root")
+        pin_present = "default_pinned_target" in body
+        explicit_pin = body.get("default_pinned_target")
         if not isinstance(name, str) or not name.strip():
             raise HTTPException(status_code=400, detail="name is required")
+        if pin_present and explicit_pin is not None:
+            if not isinstance(explicit_pin, str) or not explicit_pin.strip():
+                raise HTTPException(
+                    status_code=400,
+                    detail="default_pinned_target must be a slug or null",
+                )
+            explicit_pin = explicit_pin.strip()
+            if explicit_pin.lower() in ("manager", "built-in") or not is_cli_slug(explicit_pin):
+                raise HTTPException(
+                    status_code=422, detail=f"unknown sub-agent {explicit_pin!r}")
         if agent_name is not None and not isinstance(agent_name, str):
             raise HTTPException(
                 status_code=400, detail="agent_name must be a string or null"
@@ -469,12 +527,28 @@ def create_app() -> FastAPI:
             or not os.path.isdir(workspace)
         ):
             raise HTTPException(status_code=400, detail="Workspace path does not exist")
+        # New projects default to a single strong installed CLI agent direct
+        # (explicit switch: `default_pinned_target: null` keeps the Manager,
+        # a slug pins that worker; clearing/project routing rules can always
+        # switch back later).
+        if pin_present:
+            pinned_target = explicit_pin
+        else:
+            pinned_target = await asyncio.to_thread(
+                sub_agent_setup.default_direct_target)
+        workers = (
+            (DEFAULT_WORKER, pinned_target)
+            if isinstance(pinned_target, str) and pinned_target
+            else None
+        )
         try:
             project = register_project(
                 Path(workspace),
                 name=name.strip(),
+                workers=workers,
                 agent_name=agent_name,
                 memory_root=memory_root,
+                default_pinned_target=pinned_target,
             )
         except RegistryError as exc:
             message = str(exc)
@@ -510,6 +584,30 @@ def create_app() -> FastAPI:
         agent_name = body.get("agent_name")
         memory_present = "memory_root" in body
         memory_root = body.get("memory_root")
+        verify_commands_present = "verify_commands" in body
+        verify_commands = body.get("verify_commands")
+        verify_max_retries_present = "verify_max_retries" in body
+        verify_max_retries = body.get("verify_max_retries")
+        verify_timeout_present = "verify_timeout_seconds" in body
+        verify_timeout = body.get("verify_timeout_seconds")
+        verify_deadline_present = "verify_deadline_seconds" in body
+        verify_deadline = body.get("verify_deadline_seconds")
+        if verify_commands_present and not isinstance(verify_commands, list):
+            raise HTTPException(
+                status_code=400,
+                detail="verify_commands must be a list of argv arrays",
+            )
+        for field_name, present, value in (
+            ("verify_max_retries", verify_max_retries_present, verify_max_retries),
+            ("verify_timeout_seconds", verify_timeout_present, verify_timeout),
+            ("verify_deadline_seconds", verify_deadline_present, verify_deadline),
+        ):
+            if present and (
+                isinstance(value, bool) or not isinstance(value, int)
+            ):
+                raise HTTPException(
+                    status_code=400, detail=f"{field_name} must be an integer"
+                )
         if agent_present and agent_name is not None and not isinstance(agent_name, str):
             raise HTTPException(
                 status_code=400, detail="agent_name must be a string or null"
@@ -574,6 +672,10 @@ def create_app() -> FastAPI:
             or pin_present
             or agent_present
             or memory_present
+            or verify_commands_present
+            or verify_max_retries_present
+            or verify_timeout_present
+            or verify_deadline_present
         ):
             try:
                 updated = set_project(
@@ -601,6 +703,20 @@ def create_app() -> FastAPI:
                         else (None if agent_present else UNSET)
                     ),
                     memory_root=memory_root if memory_present else UNSET,
+                    verify_commands=(
+                        verify_commands if verify_commands_present else None
+                    ),
+                    verify_max_retries=(
+                        verify_max_retries
+                        if verify_max_retries_present
+                        else None
+                    ),
+                    verify_timeout_seconds=(
+                        verify_timeout if verify_timeout_present else None
+                    ),
+                    verify_deadline_seconds=(
+                        verify_deadline if verify_deadline_present else None
+                    ),
                 )
             except RegistryError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1412,6 +1528,53 @@ def create_app() -> FastAPI:
                                exc_info=True)
         return {"status": "deleted", "session_id": deleted}
 
+    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/worktree/restore")
+    async def restore_session_worktree(project_id: str, session_id: str):
+        """状态还原：丢弃会话的 keeper worktree，会话回到项目目录。
+
+        这是显式的“放弃这次运行”：不检查 dirty/unmerged，直接删 worktree
+        和它自己的分支；主工作区从头到尾没被改过。校验与删除逻辑在
+        ``keeper.services.restore_session_worktree``，与 CLI / 提议批准共用。
+        """
+        from keeper import services
+
+        project = _project(project_id)
+        runtime = runtimes.get_session(project_id, session_id)
+        if _session_is_running(runtime):
+            raise HTTPException(status_code=409, detail="session_running")
+        project_root = Path(project.root)
+        try:
+            await asyncio.to_thread(
+                services.restore_session_worktree, project_root, session_id
+            )
+        except services.ServiceError as exc:
+            if exc.code == "session_not_found":
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            if exc.code == "no_worktree":
+                raise HTTPException(
+                    status_code=422,
+                    detail="no keeper worktree for this session",
+                ) from exc
+            if exc.code == "in_use":
+                raise HTTPException(
+                    status_code=409, detail="worktree_in_use"
+                ) from exc
+            raise HTTPException(
+                status_code=409, detail=f"worktree_{exc.code}"
+            ) from exc
+
+        if runtime is not None:
+            def clear_runtime_meta() -> None:
+                runtime.session.set_worktree(None)
+                runtime._rebuild_registry()
+
+            await asyncio.to_thread(clear_runtime_meta)
+        ws_manager.broadcast(project_id, {
+            "type": "workbench.changed",
+            "project_id": project_id,
+        })
+        return {"status": "restored", "session_id": session_id}
+
     @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/fork")
     async def fork_session(project_id: str, session_id: str, request: Request):
         """Copy history before an edited row (default) or through any message."""
@@ -1441,6 +1604,15 @@ def create_app() -> FastAPI:
                 at=at, name=name, mode=mode, role=role)
         except session_admin.SessionAdminError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.code) from exc
+        # A fork is a new session file: tell open clients so their session
+        # list (and the new session's heading) picks up the row at once.
+        forked_id = result.get("session_id") if isinstance(result, dict) else None
+        if isinstance(forked_id, str) and forked_id:
+            ws_manager.broadcast(project_id, {
+                "type": "session.created",
+                "project_id": project_id,
+                "session_id": forked_id,
+            })
         return result
 
     # ---- /tree: session-internal branches (ported from pi's session tree) --
@@ -1669,12 +1841,20 @@ def create_app() -> FastAPI:
         project = _project(project_id)
         # Image attachments travel to the manager as content blocks (text
         # path + image_url). A worker target still gets the text path block
-        # and opens the files with its own tools.
+        # and opens the files with its own tools. Relative paths resolve
+        # against the session's working folder: a worktree session's uploads
+        # live in its checkout, not the project folder.
+        body_session_id = body.get("session_id")
+        attachment_root = await asyncio.to_thread(
+            _attachment_root,
+            Path(project.root),
+            body_session_id if isinstance(body_session_id, str) and body_session_id else None,
+        )
         try:
             attachments = await asyncio.to_thread(
                 normalize_attachments,
                 body.get("attachments"),
-                project.root,
+                attachment_root,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1698,8 +1878,11 @@ def create_app() -> FastAPI:
             if not inside_root(project.root, entry["path"]):
                 inline_body = await asyncio.to_thread(
                     read_skill_body, entry["path"])
-            content = format_skill_prefix(
-                entry["name"], entry["path"], inline_body=inline_body) + content
+            prefix = format_skill_prefix(
+                entry["name"], entry["path"], inline_body=inline_body)
+            # Wire order: attachments block → skill block → user text.
+            cut = _leading_attachments_end(content)
+            content = content[:cut] + prefix + content[cut:]
         if not content:
             raise HTTPException(status_code=400, detail="content is required")
         target_present = "target" in body
@@ -1925,7 +2108,12 @@ def create_app() -> FastAPI:
             project_id, project.root, project.card_id,
             pinned_target=effective)
         session_id = runtime.session.session_id
-        return {"status": "ok", "session_id": session_id, "session_uuid": session_id}
+        return {
+            "status": "ok",
+            "session_id": session_id,
+            "session_uuid": session_id,
+            "pinned_target": runtime.session.pinned_target,
+        }
 
     @app.get("/api/v2/agents/{project_id}/run-status")
     async def agent_run_status(project_id: str, session_id: str | None = None):
@@ -2103,6 +2291,8 @@ def create_app() -> FastAPI:
     register_project_skills_routes(app)
     # Real Settings → Connectors routes (custom MCP servers over HTTP).
     register_connector_routes(app, runtimes)
+    # External-agent proposals (approval-gated writes from `keeper mcp`).
+    register_proposal_routes(app)
     # Cloud execution: dispatch preflight, control-plane proxy and local
     # fetch/diff/checkout/merge acceptance.
     register_cloud_routes(app)

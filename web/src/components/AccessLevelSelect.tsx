@@ -14,24 +14,30 @@
  */
 
 import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Check, ChevronDown, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Check, ChevronDown, GitBranch, Lock, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useT } from '../i18n/useT';
 import { COMPOSER_DD, COMPOSER_DD_DANGER } from './composerControls';
 import { menuRows, nextMenuRow } from './PinTargetSelect';
 import type { PermissionMode } from '../hooks/usePermissionMode';
 
+/** Project write with a new session worktree is a composer-level variant. */
+export type AccessLevel = PermissionMode | 'workspace-write-worktree';
+
 interface AccessLevelSelectProps {
-  /** The global permission mode this selector edits. */
-  value: PermissionMode;
+  /** The global permission mode (or its worktree variant) this selector edits. */
+  value: AccessLevel;
   /** Save the pick; resolves false when the save failed. */
-  onChange: (mode: PermissionMode) => Promise<boolean> | void;
+  onChange: (mode: AccessLevel) => Promise<boolean> | void;
   disabled?: boolean;
+  /** Whether the project can start a new session worktree. */
+  showWorktree?: boolean;
 }
 
 interface ModeMeta {
-  value: PermissionMode;
+  value: AccessLevel;
   labelKey: 'global.permissionMode.readOnly'
     | 'global.permissionMode.workspaceWrite'
+    | 'global.permissionMode.workspaceWriteWorktree'
     | 'global.permissionMode.fullAccess';
   Icon: typeof ShieldCheck;
   danger?: boolean;
@@ -40,10 +46,11 @@ interface ModeMeta {
 const MODES: ModeMeta[] = [
   { value: 'read-only', labelKey: 'global.permissionMode.readOnly', Icon: Lock },
   { value: 'workspace-write', labelKey: 'global.permissionMode.workspaceWrite', Icon: ShieldCheck },
+  { value: 'workspace-write-worktree', labelKey: 'global.permissionMode.workspaceWriteWorktree', Icon: GitBranch },
   { value: 'full-access', labelKey: 'global.permissionMode.fullAccess', Icon: ShieldAlert, danger: true },
 ];
 
-export default function AccessLevelSelect({ value, onChange, disabled = false }: AccessLevelSelectProps) {
+export default function AccessLevelSelect({ value, onChange, disabled = false, showWorktree = true }: AccessLevelSelectProps) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -97,14 +104,17 @@ export default function AccessLevelSelect({ value, onChange, disabled = false }:
     next.focus();
   };
 
-  const pick = (next: PermissionMode) => {
+  const pick = (next: AccessLevel) => {
     // A keyboard pick leaves the focus on the trigger, not on <body>.
     if (rootRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
     setOpen(false);
     if (next !== value) void onChange(next);
   };
 
-  const active = MODES.find((m) => m.value === value) ?? MODES[1];
+  const visibleModes = showWorktree
+    ? MODES
+    : MODES.filter((m) => m.value !== 'workspace-write-worktree');
+  const active = visibleModes.find((m) => m.value === value) ?? visibleModes[1] ?? MODES[1];
   const ActiveIcon = active.Icon;
   const row = 'flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-left text-body hover:bg-card-hover/50 focus-visible:outline-none focus-visible:bg-card-hover/50 max-md:min-h-[44px]';
 
@@ -115,7 +125,7 @@ export default function AccessLevelSelect({ value, onChange, disabled = false }:
         ref={triggerRef}
         data-testid="composer-access"
         onKeyDown={onTriggerKeyDown}
-        data-level={value}
+        data-level={active.value}
         onClick={() => setOpen(!open)}
         disabled={disabled}
         aria-haspopup="menu"
@@ -138,7 +148,7 @@ export default function AccessLevelSelect({ value, onChange, disabled = false }:
           aria-label={t('global.permissionMode.title')}
           className="surface-float-pop absolute bottom-full left-0 z-50 mb-2 flex min-w-[200px] flex-col p-1"
         >
-          {MODES.map(({ value: mode, labelKey, Icon, danger }) => {
+          {visibleModes.map(({ value: mode, labelKey, Icon, danger }) => {
             const checked = mode === value;
             return (
               <button

@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse
 from keeper import credentials, provider_catalog
 from keeper.config import load_config
 from keeper.llm import _USER_AGENT, _opencode_headers, create_client
+from keeper.model_windows import infer_context_window
 
 logger = logging.getLogger(__name__)
 
@@ -236,6 +237,19 @@ def _redact(message: str, api_key: str) -> str:
     return message
 
 
+def _model_details(models: list[str]) -> list[dict]:
+    """Per-model display info; the picker uses ``context_window`` to fill the
+    card's window when the user selects a known model."""
+    return [
+        {
+            "id": model,
+            "display_name": None,
+            "context_window": infer_context_window(model),
+        }
+        for model in models
+    ]
+
+
 async def check_connection(body: dict, *, card: dict | None = None) -> dict:
     """The ProviderCheckResult shape (types.ts:116); a failure is 200 too."""
     try:
@@ -247,6 +261,7 @@ async def check_connection(body: dict, *, card: dict | None = None) -> dict:
             "code": "invalid_request",
             "message": str(exc),
             "models": [],
+            "model_details": [],
             "default_model": None,
             "models_source": None,
         }
@@ -275,6 +290,7 @@ async def check_connection(body: dict, *, card: dict | None = None) -> dict:
                 "code": "missing_model",
                 "message": "This provider lists no models. Enter a model name.",
                 "models": [],
+                "model_details": [],
                 "default_model": None,
                 "models_source": models_source,
             }
@@ -289,6 +305,7 @@ async def check_connection(body: dict, *, card: dict | None = None) -> dict:
             "code": code,
             "message": _redact(message, setup["api_key"]),
             "models": models,
+            "model_details": _model_details(models),
             "default_model": setup["model"],
             "models_source": models_source,
         }
@@ -298,6 +315,7 @@ async def check_connection(body: dict, *, card: dict | None = None) -> dict:
         "code": None,
         "message": "",
         "models": models,
+        "model_details": _model_details(models),
         "default_model": setup["model"],
         "models_source": models_source,
     }
@@ -341,7 +359,7 @@ def register_provider_routes(app: FastAPI) -> None:
             models = []
         if not models:
             models = list(setup["suggested_models"])
-        return {"models": models, "details": []}
+        return {"models": models, "details": _model_details(models)}
 
     @app.post("/api/v2/providers/test")
     async def providers_test(request: Request):

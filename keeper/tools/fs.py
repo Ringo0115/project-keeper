@@ -178,7 +178,7 @@ class ReadFileTool(Tool):
     )
     snippet: ClassVar[str] = "读取项目里的文本文件，返回带行号的内容"
     guidelines: ClassVar[tuple[str, ...]] = (
-        "读文件用 read_file，不要用 shell 的 cat / sed。",
+        "读文件用 read_file。",
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",
@@ -392,7 +392,7 @@ class WriteFileTool(Tool):
     )
     snippet: ClassVar[str] = "新建或覆盖项目文件"
     guidelines: ClassVar[tuple[str, ...]] = (
-        "整文件重写用 write_file；覆盖已有文件前会请求用户确认。",
+        "整文件重写用 write_file。",
     )
     parameters: ClassVar[dict[str, Any]] = {
         "type": "object",

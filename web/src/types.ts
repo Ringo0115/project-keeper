@@ -289,6 +289,11 @@ export interface Project {
    * no pick of its own. Absent = follow Settings.
    */
   sub_agent_params?: Record<string, { model?: string; effort?: string }>;
+  /** Pre-completion verification argv arrays (each command is an argv list). */
+  verify_commands?: string[][];
+  verify_max_retries?: number;
+  verify_timeout_seconds?: number;
+  verify_deadline_seconds?: number;
 }
 
 /** One TOFU network-access ask (Plan 2), as carried by
@@ -377,6 +382,11 @@ export interface ProjectUpdateRequest {
   /** Keyless onboarding — see Project.default_pinned_target. Omitted =
    *  untouched; null = clear (keeper). */
   default_pinned_target?: string | null;
+  /** Pre-completion verification argv arrays (each command is an argv list). */
+  verify_commands?: string[][];
+  verify_max_retries?: number;
+  verify_timeout_seconds?: number;
+  verify_deadline_seconds?: number;
 }
 
 /** PUT /projects response field carrying the reset outcome (codes only). */
@@ -1442,6 +1452,13 @@ export interface WorkbenchChangedEvent {
   project_id: string;
 }
 
+/** A session file was created outside the chat runtime (fork / move). */
+export interface SessionCreatedEvent {
+  type: 'session.created';
+  project_id: string;
+  session_id: string;
+}
+
 /** Durable four-bucket token accounting; reasoning is already inside output. */
 export interface SessionTokenUsage {
   uncachedInputTokens: number;
@@ -1636,6 +1653,7 @@ export interface TrajectoryPayload {
 export type WebSocketEvent =
   | AgentStatusEvent
   | WorkbenchChangedEvent
+  | SessionCreatedEvent
   | ChatStatsEvent
   | BudgetSpendUpdatedEvent
   | StreamDeltaEvent

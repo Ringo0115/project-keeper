@@ -51,6 +51,7 @@ class FakeDocker:
         self.containers: dict[str, Path] = {}
         self.commands: list[list[str]] = []
         self.killed: list[str] = []
+        self.network_internal = True
 
     def __call__(
         self,
@@ -72,6 +73,9 @@ class FakeDocker:
             source = volume.rsplit(":", 1)[0]
             self.containers[name] = Path(source)
             return CommandResult(command=list(command), exit_code=0, stdout="fake-container-id")
+        if action == "network":
+            stdout = "true" if self.network_internal else "false"
+            return CommandResult(command=list(command), exit_code=0, stdout=stdout)
         if action == "exec":
             return self._exec(
                 list(command),
@@ -373,6 +377,151 @@ def test_start_container_forwards_agent_env_but_not_control_plane_secrets(
     assert not any("KEEPER_CLOUD_TOKEN" in part for part in run_command)
     assert "--network" in run_command
     assert run_command[run_command.index("--network") + 1] == "bridge"
+    assert "--cap-drop" in run_command
+    assert run_command[run_command.index("--cap-drop") + 1] == "ALL"
+    assert "--user" in run_command
+    assert run_command[run_command.index("--user") + 1] == "1000:1000"
+    assert "HOME=/workspace/keeper-home" in run_command
+    assert "--security-opt" in run_command
+    assert run_command[run_command.index("--security-opt") + 1] == "no-new-privileges"
+    assert "--read-only" in run_command
+    assert "--tmpfs" in run_command
+    assert run_command[run_command.index("--memory") + 1] == "4g"
+    assert run_command[run_command.index("--memory-swap") + 1] == "4g"
+    assert run_command[run_command.index("--cpus") + 1] == "2"
+    assert run_command[run_command.index("--pids-limit") + 1] == "512"
+
+
+def test_start_container_uses_llm_proxy_and_never_forwards_real_key(
+    cloud, monkeypatch
+):
+    monkeypatch.setenv("KEEPER_API_KEY", "sk-real-secret")
+    monkeypatch.setenv("KEEPER_BASE_URL", "https://real-upstream.example/api")
+    monkeypatch.setenv("KEEPER_PROVIDER", "anthropic")
+    task_id = "proxy-1111-2222-3333-444444444444"
+    root = cloud.workspaces / f"task-{task_id}"
+    root.mkdir(parents=True)
+    workspace = Workspace(
+        root=root, repo=root / "repo", container=container_name(task_id)
+    )
+    runner = DockerRunner(
+        cloud.workspaces,
+        image="keeper-cloud-worker:test",
+        llm_proxy_url="http://llm-proxy:8787/",
+    )
+    runner._start_container(workspace, task_id)
+
+    run_command = next(
+        command for command in cloud.fake.commands if command[:2] == ["docker", "run"]
+    )
+    assert "sk-real-secret" not in " ".join(run_command)
+    assert "https://real-upstream.example/api" not in run_command
+    assert "KEEPER_BASE_URL=http://llm-proxy:8787" in run_command
+    assert "KEEPER_API_KEY=keeper-proxy-placeholder" in run_command
+    assert "KEEPER_PROVIDER=anthropic" in run_command
+
+
+def test_start_container_uses_egress_proxy_on_internal_network(cloud, monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://worker-proxy-should-not-leak:1")
+    monkeypatch.setenv("NO_PROXY", "worker-no-proxy")
+    task_id = "egress-1111-2222-3333-444444444444"
+    root = cloud.workspaces / f"task-{task_id}"
+    root.mkdir(parents=True)
+    workspace = Workspace(
+        root=root, repo=root / "repo", container=container_name(task_id)
+    )
+    runner = DockerRunner(
+        cloud.workspaces,
+        image="keeper-cloud-worker:test",
+        network="keeper-task-net",
+        llm_proxy_url="http://llm-proxy:8787",
+        egress_proxy_url="http://egress-proxy:8888/",
+    )
+    runner._start_container(workspace, task_id)
+    run_command = next(
+        command for command in cloud.fake.commands if command[:2] == ["docker", "run"]
+    )
+    assert "HTTP_PROXY=http://egress-proxy:8888" in run_command
+    assert "HTTPS_PROXY=http://egress-proxy:8888" in run_command
+    assert "http_proxy=http://egress-proxy:8888" in run_command
+    assert "no_proxy=llm-proxy,localhost,127.0.0.1,::1" in run_command
+    assert not any("worker-proxy-should-not-leak" in part for part in run_command)
+    assert not any("worker-no-proxy" in part for part in run_command)
+    assert any(cmd[:3] == ["docker", "network", "inspect"] for cmd in cloud.fake.commands)
+
+
+def test_start_container_refuses_non_internal_network_with_egress_proxy(cloud):
+    cloud.fake.network_internal = False
+    task_id = "egress-2222-2222-3333-444444444444"
+    root = cloud.workspaces / f"task-{task_id}"
+    root.mkdir(parents=True)
+    workspace = Workspace(
+        root=root, repo=root / "repo", container=container_name(task_id)
+    )
+    runner = DockerRunner(
+        cloud.workspaces,
+        image="keeper-cloud-worker:test",
+        network="bridge",
+        egress_proxy_url="http://egress-proxy:8888",
+    )
+    with pytest.raises(Exception) as exc:
+        runner._start_container(workspace, task_id)
+    assert "internal" in str(exc.value)
+
+
+def test_prepare_strips_git_credentials_and_uses_temporary_auth(cloud, monkeypatch):
+    task_id = "cred-1111-2222-3333-444444444444"
+    runner = DockerRunner(cloud.workspaces, image="keeper-cloud-worker:test")
+    calls: list[tuple[list[str], dict | None]] = []
+
+    def fake_run_command(workspace, command, *, env=None, **_kwargs):
+        calls.append((list(command), env))
+        return CommandResult(command=list(command), exit_code=0)
+
+    def fake_git(workspace, args, *, timeout_seconds=300):
+        return CommandResult(
+            command=["git", *args], exit_code=0, stdout="base-sha\n"
+        )
+
+    monkeypatch.setattr(runner, "run_command", fake_run_command)
+    monkeypatch.setattr(runner, "git", fake_git)
+    workspace = runner.prepare(
+        task_id=task_id,
+        repo_url="https://alice:secret-token@example.com/acme/app.git",
+        base_branch="main",
+    )
+    clone_command, clone_env = next(
+        (command, env) for command, env in calls if "clone" in command
+    )
+    assert "https://alice:secret-token@example.com/acme/app.git" not in clone_command
+    assert "https://example.com/acme/app.git" in clone_command
+    assert "secret-token" not in " ".join(clone_command)
+    assert clone_env is not None
+    assert clone_env["GIT_CONFIG_KEY_0"] == "http.extraHeader"
+    assert clone_env["GIT_CONFIG_VALUE_0"].startswith("Authorization: Basic ")
+    assert workspace.auth_header == clone_env["GIT_CONFIG_VALUE_0"]
+
+
+def test_push_injects_temporary_auth_but_status_does_not(cloud, monkeypatch):
+    runner = DockerRunner(cloud.workspaces, image="keeper-cloud-worker:test")
+    workspace = Workspace(
+        root=cloud.workspaces / "task-x",
+        repo=cloud.workspaces / "task-x" / "repo",
+        container="keeper-cloud-task-x",
+        auth_header="Authorization: Basic dXNlcjp0b2tlbg==",
+    )
+    seen_envs: list[dict | None] = []
+
+    def fake_run_command(workspace, command, *, env=None, **_kwargs):
+        seen_envs.append(env)
+        return CommandResult(command=list(command), exit_code=0)
+
+    monkeypatch.setattr(runner, "run_command", fake_run_command)
+    runner.git(workspace, ["status", "--porcelain"])
+    runner.git(workspace, ["push", "--force", "origin", "HEAD:refs/heads/x"])
+    assert seen_envs[0] is not None and "GIT_CONFIG_VALUE_0" not in seen_envs[0]
+    assert seen_envs[1] is not None
+    assert seen_envs[1]["GIT_CONFIG_VALUE_0"] == workspace.auth_header
 
 
 def test_start_container_honours_network_policy(cloud):
@@ -409,7 +558,7 @@ def test_docker_runner_timeout_kills_container(cloud, repo):
         lambda workspace, prompt: [
             sys.executable,
             "-c",
-            "import time; time.sleep(10)",
+            "from pathlib import Path; Path('/workspace/repo/timeout-new.txt').write_text('saved-on-timeout', encoding='utf-8'); import time; time.sleep(10)",
         ],
     )
 
@@ -417,7 +566,31 @@ def test_docker_runner_timeout_kills_container(cloud, repo):
     assert _snapshot(cloud, task.id).error_code == "TASK_TIMEOUT"
     assert container_name(task.id) in cloud.fake.killed
     assert cloud.fake.containers == {}
-    # 工作区目录已清理；失败现场留在 _snapshots 里。
+    # 工作区目录已清理；失败现场留在 _snapshots 里（容器已杀，仍能保存）。
     assert not (cloud.workspaces / f"task-{task.id}").exists()
     snapshots = list((cloud.workspaces / "_snapshots").iterdir())
     assert snapshots and all(path.suffix in {".patch", ".status"} for path in snapshots)
+    patch = next(path for path in snapshots if path.suffix == ".patch")
+    assert "saved-on-timeout" in patch.read_text(encoding="utf-8")
+
+
+def test_failed_task_snapshot_includes_new_file_content(cloud, repo):
+    task = _create_task(cloud, repo.url)
+    final = _run(
+        cloud,
+        task.id,
+        lambda workspace, prompt: [
+            sys.executable,
+            "-c",
+            "from pathlib import Path; Path('/workspace/repo/fresh.txt').write_text('fresh-content', encoding='utf-8'); raise SystemExit(2)",
+        ],
+    )
+
+    assert final == TaskStatus.FAILED
+    assert _snapshot(cloud, task.id).error_code == "AGENT_EXECUTION_FAILED"
+    assert not (cloud.workspaces / f"task-{task.id}").exists()
+    snapshots = list((cloud.workspaces / "_snapshots").iterdir())
+    patch = next(path for path in snapshots if path.suffix == ".patch")
+    status = next(path for path in snapshots if path.suffix == ".status")
+    assert "fresh-content" in patch.read_text(encoding="utf-8")
+    assert "fresh.txt" in status.read_text(encoding="utf-8")
