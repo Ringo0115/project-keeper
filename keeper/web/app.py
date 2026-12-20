@@ -64,6 +64,7 @@ from keeper.web.pinned_memory import PinnedMemoryCoordinator
 from keeper.web.queue import queue_item, queue_snapshot
 from keeper.web.usage import project_usage_payload
 from keeper.web.project_skills_routes import register_project_skills_routes
+from keeper.web.proposal_routes import register_proposal_routes
 from keeper.web.provider_routes import register_provider_routes
 from keeper.web.queue_runner import QueueRunnerRegistry
 from keeper.web.remote_access import register_remote_access
@@ -1532,43 +1533,42 @@ def create_app() -> FastAPI:
         """状态还原：丢弃会话的 keeper worktree，会话回到项目目录。
 
         这是显式的“放弃这次运行”：不检查 dirty/unmerged，直接删 worktree
-        和它自己的分支；主工作区从头到尾没被改过。
+        和它自己的分支；主工作区从头到尾没被改过。校验与删除逻辑在
+        ``keeper.services.restore_session_worktree``，与 CLI / 提议批准共用。
         """
+        from keeper import services
+
         project = _project(project_id)
         runtime = runtimes.get_session(project_id, session_id)
         if _session_is_running(runtime):
             raise HTTPException(status_code=409, detail="session_running")
         project_root = Path(project.root)
-        worktree = await asyncio.to_thread(
-            _session_worktree, project_root, session_id)
-        if not isinstance(worktree, dict) or worktree.get("keeper") is not True:
+        try:
+            await asyncio.to_thread(
+                services.restore_session_worktree, project_root, session_id
+            )
+        except services.ServiceError as exc:
+            if exc.code == "session_not_found":
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            if exc.code == "no_worktree":
+                raise HTTPException(
+                    status_code=422,
+                    detail="no keeper worktree for this session",
+                ) from exc
+            if exc.code == "in_use":
+                raise HTTPException(
+                    status_code=409, detail="worktree_in_use"
+                ) from exc
             raise HTTPException(
-                status_code=422, detail="no keeper worktree for this session")
-        path = worktree.get("path")
-        if isinstance(path, str) and _worktree_path_in_use(
-            project_root, path, except_session=session_id
-        ):
-            raise HTTPException(status_code=409, detail="worktree_in_use")
-        status = await asyncio.to_thread(
-            worktrees.discard_worktree, worktree)
-        if status != "discarded":
-            raise HTTPException(status_code=409, detail=f"worktree_{status}")
+                status_code=409, detail=f"worktree_{exc.code}"
+            ) from exc
 
-        def clear_meta() -> None:
-            if runtime is not None:
+        if runtime is not None:
+            def clear_runtime_meta() -> None:
                 runtime.session.set_worktree(None)
                 runtime._rebuild_registry()
-                return
-            session = Session.load(
-                project_root / SESSIONS_DIR / f"{session_id}.jsonl",
-                project_root,
-            )
-            try:
-                session.set_worktree(None)
-            finally:
-                session.close()
 
-        await asyncio.to_thread(clear_meta)
+            await asyncio.to_thread(clear_runtime_meta)
         ws_manager.broadcast(project_id, {
             "type": "workbench.changed",
             "project_id": project_id,
@@ -2291,6 +2291,8 @@ def create_app() -> FastAPI:
     register_project_skills_routes(app)
     # Real Settings → Connectors routes (custom MCP servers over HTTP).
     register_connector_routes(app, runtimes)
+    # External-agent proposals (approval-gated writes from `keeper mcp`).
+    register_proposal_routes(app)
     # Cloud execution: dispatch preflight, control-plane proxy and local
     # fetch/diff/checkout/merge acceptance.
     register_cloud_routes(app)

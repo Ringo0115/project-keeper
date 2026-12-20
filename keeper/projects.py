@@ -401,6 +401,30 @@ def _clean_int_option(value: Any, name: str, *, minimum: int) -> int:
     return value
 
 
+def validate_verify_config(**fields: Any) -> dict[str, Any]:
+    """校验项目验收配置字段并返回清理后的值（不读写注册表）。
+
+    ``set_project``、Web 设置与 MCP 配置提议共用这里的同一套规则；调用方
+    只传需要修改的字段，未知字段直接拒绝，避免拼错字段名被静默忽略。
+    """
+    cleaners = {
+        "verify_commands": lambda value: _clean_verify_commands(value),
+        "verify_max_retries": lambda value: _clean_int_option(
+            value, "verify_max_retries", minimum=0
+        ),
+        "verify_timeout_seconds": lambda value: _clean_int_option(
+            value, "verify_timeout_seconds", minimum=1
+        ),
+        "verify_deadline_seconds": lambda value: _clean_int_option(
+            value, "verify_deadline_seconds", minimum=1
+        ),
+    }
+    unknown = sorted(set(fields) - set(cleaners))
+    if unknown:
+        raise RegistryError(f"不支持的验收配置字段: {', '.join(unknown)}")
+    return {name: cleaners[name](value) for name, value in fields.items()}
+
+
 def project_for_root(root: Path) -> Project | None:
     """按工作区路径查已注册项目；注册表损坏时返回 None。"""
     try:
@@ -571,31 +595,27 @@ def set_project(
         if memory_root is UNSET
         else _clean_memory_root(memory_root)
     )
-    updated_verify_commands = (
-        project.verify_commands
-        if verify_commands is None
-        else _clean_verify_commands(verify_commands)
-    )
-    updated_verify_max_retries = (
-        project.verify_max_retries
-        if verify_max_retries is None
-        else _clean_int_option(
-            verify_max_retries, "verify_max_retries", minimum=0
+    verify_updates = validate_verify_config(**{
+        key: value
+        for key, value in (
+            ("verify_commands", verify_commands),
+            ("verify_max_retries", verify_max_retries),
+            ("verify_timeout_seconds", verify_timeout_seconds),
+            ("verify_deadline_seconds", verify_deadline_seconds),
         )
+        if value is not None
+    })
+    updated_verify_commands = verify_updates.get(
+        "verify_commands", project.verify_commands
     )
-    updated_verify_timeout = (
-        project.verify_timeout_seconds
-        if verify_timeout_seconds is None
-        else _clean_int_option(
-            verify_timeout_seconds, "verify_timeout_seconds", minimum=1
-        )
+    updated_verify_max_retries = verify_updates.get(
+        "verify_max_retries", project.verify_max_retries
     )
-    updated_verify_deadline = (
-        project.verify_deadline_seconds
-        if verify_deadline_seconds is None
-        else _clean_int_option(
-            verify_deadline_seconds, "verify_deadline_seconds", minimum=1
-        )
+    updated_verify_timeout = verify_updates.get(
+        "verify_timeout_seconds", project.verify_timeout_seconds
+    )
+    updated_verify_deadline = verify_updates.get(
+        "verify_deadline_seconds", project.verify_deadline_seconds
     )
     updated = Project(
         id=project.id,

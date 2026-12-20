@@ -1316,27 +1316,149 @@ def _worktree_main(argv: list[str]) -> int:
         print(f"error: session not found: {session_id}", file=sys.stderr)
         return 2
 
-    session = Session.load(path, root)
+    from keeper import services
+
     try:
-        worktree = session.worktree
-        if not isinstance(worktree, dict) or worktree.get("keeper") is not True:
-            print(
-                "error: this session has no keeper worktree",
-                file=sys.stderr,
+        services.restore_session_worktree(root, session_id)
+    except services.ServiceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return (
+            1
+            if exc.code in {"no_worktree", "in_use", "discard_failed"}
+            else 2
+        )
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    print(f"restored session {session_id} to the project folder")
+    return 0
+
+
+def _mcp_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="keeper mcp", description="keeper 标准 MCP Server（stdio / Streamable HTTP）"
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="项目根目录；默认已选项目，否则当前目录",
+    )
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "streamable-http"],
+        default="stdio",
+        help="传输方式：stdio（默认）或仅绑定 127.0.0.1 的 streamable-http",
+    )
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="streamable-http 监听端口（默认 8765）",
+    )
+    args = parser.parse_args(argv)
+    root = _resolve_root(args.root)
+    if not root.is_dir():
+        print(f"error: root is not a directory: {root}", file=sys.stderr)
+        return 2
+    try:
+        from keeper import mcp_server
+
+        if args.transport == "stdio":
+            mcp_server.run_stdio(root)
+        else:
+            mcp_server.run_streamable_http(
+                root,
+                port=(
+                    args.port
+                    if args.port is not None
+                    else mcp_server.DEFAULT_HTTP_PORT
+                ),
             )
-            return 1
-        verdict = worktrees.discard_worktree(worktree)
-        if verdict not in {"discarded", "missing"}:
-            print(
-                f"error: cannot discard worktree: {verdict}",
-                file=sys.stderr,
-            )
-            return 1
-        session.set_worktree(None)
-        print(f"restored session {session_id} to the project folder")
         return 0
-    finally:
-        session.close()
+    except KeyboardInterrupt:
+        return 130
+    except (RuntimeError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+def _proposal_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="keeper proposal", description="审批外部 Agent 的待处理提议"
+    )
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--root",
+        type=Path,
+        default=None,
+        help="项目根目录；默认已选项目，否则当前目录",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    list_parser = sub.add_parser("list", parents=[common], help="列出提议")
+    list_parser.add_argument(
+        "--status",
+        choices=["pending", "approved", "rejected", "failed"],
+        help="按状态过滤",
+    )
+    show_parser = sub.add_parser("show", parents=[common], help="查看一条提议（JSON）")
+    show_parser.add_argument("id", help="提议 id")
+    approve_parser = sub.add_parser(
+        "approve", parents=[common], help="批准并执行一条 pending 提议"
+    )
+    approve_parser.add_argument("id", help="提议 id")
+    reject_parser = sub.add_parser(
+        "reject", parents=[common], help="拒绝一条 pending 提议"
+    )
+    reject_parser.add_argument("id", help="提议 id")
+    reject_parser.add_argument("--reason", default="", help="拒绝原因")
+
+    args = parser.parse_args(argv)
+    root = _resolve_root(args.root)
+    if not root.is_dir():
+        print(f"error: root is not a directory: {root}", file=sys.stderr)
+        return 2
+    from keeper import services
+
+    try:
+        if args.command == "list":
+            items = services.list_proposals(root, status=args.status)
+            if not items:
+                print("no proposals")
+                return 0
+            for item in items:
+                print(
+                    f"{item['id']}\t{item['status']}\t{item['kind']}\t"
+                    f"{item.get('summary', '')}"
+                )
+            return 0
+        if args.command == "show":
+            print(json.dumps(
+                services.get_proposal(root, args.id),
+                ensure_ascii=False,
+                indent=2,
+                default=str,
+            ))
+            return 0
+        if args.command == "approve":
+            proposal = services.approve_proposal(root, args.id)
+            print(f"approved {proposal['id']}: {proposal['kind']}")
+            if proposal.get("result") is not None:
+                print(json.dumps(
+                    proposal["result"], ensure_ascii=False, indent=2, default=str
+                ))
+            return 0
+        if args.command == "reject":
+            proposal = services.reject_proposal(root, args.id, reason=args.reason)
+            print(f"rejected {proposal['id']}")
+            return 0
+    except services.ServiceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except Exception as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    return 2
 
 
 def _memory_main(argv: list[str]) -> int:
@@ -1677,6 +1799,24 @@ def main(argv: list[str] | None = None) -> int:
                 "a backup exists under keeper/backups/.",
                 file=sys.stderr,
             )
+            return 130
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    if raw and raw[0] == "mcp":
+        try:
+            return _mcp_main(raw[1:])
+        except KeyboardInterrupt:
+            return 130
+        except ValueError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 2
+
+    if raw and raw[0] == "proposal":
+        try:
+            return _proposal_main(raw[1:])
+        except KeyboardInterrupt:
             return 130
         except ValueError as exc:
             print(f"error: {exc}", file=sys.stderr)

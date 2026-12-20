@@ -88,6 +88,7 @@
 | D-075 | 2026-12-14 | 云端任务容器加固与资源上限 | accepted |
 | D-076 | 2026-12-16 | 模型窗口自动推断；分支树扁平化与去工具噪声 | accepted |
 | D-077 | 2026-12-20 | 拆出 confine 适配层；Linux 接入 bwrap → Landlock 执行链 | accepted |
+| D-078 | 2026-12-20 | 暴露 keeper 标准 MCP Server（stdio / Streamable HTTP、提议审批与验收钩子） | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1517,3 +1518,27 @@
 - 已知限制：Landlock 回退只治理文件写，不隔离 PID 命名空间；bwrap 的 `workspace-write` 把 `/tmp` 换成私有 tmpfs（Landlock 回退写宿主 `/tmp`）；`KEEPER_EXTRA_WRITABLE_ROOTS` 仍未传给 shell 的 OS 级边界；进程内探测结果缓存不随环境变化失效（探测失败会一直 fail-closed 到进程退出）。
 - 取代：无。
 - 链接：[sandbox.py](../keeper/sandbox.py) · [sandbox_linux_landlock.py](../keeper/sandbox_linux_landlock.py) · [test_sandbox.py](../tests/test_sandbox.py)
+
+## D-078 暴露 keeper 标准 MCP Server（stdio / Streamable HTTP）
+
+- 日期：2026-12-20
+- 状态：accepted
+- 背景：keeper 的定位是给 Coding Agent 用的「项目工位」，但外部 agent（Claude Code / Codex / pi）此前只能靠手抄路径去读项目记忆和 `.agent/tasks.json`；阶段 1 的验收钩子与阶段 4 的 worktree 状态还原也没有标准外部入口。需要在不破坏现有 Web / CLI 行为的前提下，把项目记忆、任务队列、验收与 worktree 以标准 MCP 暴露出去。
+- 选项：
+  1. 只做 stdio 的临时工具脚本，不统一底层逻辑。
+  2. 新增 `keeper/mcp_server.py`，用仓库已安装的 MCP SDK（`mcp>=2.3,<3`，实际 2.3.0 的 `MCPServer` API）提供 stdio + Streamable HTTP；抽 `keeper/services.py` 让 Web / CLI / MCP 共用记忆、任务、验收、worktree 服务；外部写操作统一走持久化提议，人在 CLI / Web 批准后执行（采用）。
+  3. 引入额外 MCP 框架或另写 JSON-RPC 协议实现。
+- 结论：
+  1. **共享服务层** `keeper/services.py`：统一项目记忆读取/写入（`apply_memory_update` 复用 `plan_update` + `TidyLock` + `apply_plan`）、任务列表/详情/活跃与最近失败快照、统一完成判定（`complete_task_verified` 复用阶段 1 `evaluate_task_verification`）、项目验收触发（`run_project_verification`，固定 workspace-write，可指定会话 worktree）、会话 worktree 列表与回滚（`list_session_worktrees` / `restore_session_worktree`）。`UpdateMemoryTool`、`CompleteTaskTool`、`BlockTaskTool`、CLI `worktree restore`、Web 的 worktree restore 路由与 Web 提议路由都改走这里；项目验收配置校验在 `projects.validate_verify_config()` 统一，`set_project` 与 MCP 提议共用。
+  2. **`keeper mcp` 入口**（`keeper/mcp_server.py` + `cli.py`）：默认 `--transport stdio`；`--transport streamable-http` 强制只绑定 `127.0.0.1`，路径 `/mcp`（默认端口 8765）。HTTP 每个请求都必须带 `Authorization: Bearer <token>`（外层 ASGI 中间件，`hmac.compare_digest` 比较），无 token / 错 token 返回 401；token 由 `secrets.token_urlsafe(32)` 生成并原子写入 `KEEPER_HOME/mcp_server_token.json`（POSIX 0600），`KEEPER_MCP_TOKEN` 可覆盖；损坏的 token 文件明确报错而不是静默轮换。SDK 自带 localhost DNS rebinding 保护（allowed hosts 限定 `127.0.0.1:*` / `localhost:*`）。
+  3. **资源**：`keeper://memory/decisions`、`keeper://memory/lessons`、`keeper://memory/project_state`、`keeper://memory/index`（四份记忆 Markdown）；`keeper://tasks/active`（running / queued 任务快照 JSON）与 `keeper://tasks/recent-failures`（blocked / failed / interrupted 或带验收失败计数的最近任务快照 JSON）。
+  4. **工具**：只读 `project_info` / `read_memory` / `list_tasks` / `get_task` / `list_worktrees` / `list_proposals`；执行 `run_verification`（触发验收）、`complete_task`（走验收钩子）、`block_task`；提议 `propose_memory_update` / `propose_project_config_update` / `propose_worktree_restore`。只读与提议工具的 MCP `readOnlyHint` 诚实标注，破坏性提议标 `destructiveHint`。
+  5. **审批边界**：外部 Agent 的写项目记忆、改项目验收配置（含 `verify_commands`）、回滚会话 worktree 只调用 `propose_*`，校验后写入项目 `.agent/proposals.json`（`keeper/proposals.py`，跨进程文件锁 + 原子写；损坏拒绝覆盖），不直接改文件/注册表/删 worktree。批准路径为 `keeper proposal list|show|approve|reject [--root DIR]` 与 Web API `/api/v2/projects/{project_id}/proposals[/{id}][/approve|/reject]`；批准才执行，执行失败标 `failed` 并记录错误，只有 pending 可批准/拒绝。
+  6. **完成钩子不可绕过**：MCP `complete_task` 调用 `services.complete_task` → `complete_task_verified` → `evaluate_task_verification`，验收失败返回 `is_error` 工具错误并持久化 `Task.verify_failures`，不会写 done；超过上限转 blocked。MCP 不暴露任何直接的 `store.complete` 写入口。
+  7. **依赖**：复用 `pyproject.toml` 已有的 `mcp>=2.3,<3`（SDK 2.3.0 的 `mcp.server.mcpserver.MCPServer`），不增加新依赖；MCP SDK 在 `build_server` 内延迟导入，CLI 启动不受影响。
+- 理由：keeper 已依赖 MCP SDK 做客户端连接器（D-045 / D-056），服务端复用同一版本最省依赖与心智负担；把所有写操作收成「提议 → 人批准 → 共享服务执行」与 keeper 既有的不可逆操作审批原则一致，也不把审批责任外包给某个外部 Agent 的权限配置；完成钩子只有一条共享路径，测试才能确定性证明 MCP 无法绕过阶段 1 验收。
+- 影响：新增 `keeper/mcp_server.py`、`keeper/services.py`、`keeper/proposals.py`、`keeper/web/proposal_routes.py`、`tests/test_mcp_server.py`；修改 `keeper/projects.py`（`validate_verify_config`）、`keeper/tools/memory.py`、`keeper/tools/tasks.py`、`keeper/cli.py`（`keeper mcp` / `keeper proposal`、`worktree restore` 走共享服务）、`keeper/web/app.py`（提议路由注册、worktree restore 走共享服务）；更新 `docs/DECISIONS.md`、`docs/REQUIREMENTS.md`、`README.md`、`CHANGELOG.md`。
+- 验证：新增 `tests/test_mcp_server.py` 13 个用例；用真实 MCP 客户端（SDK 的 `stdio_client` + `ClientSession`、`streamable_http_client` + `httpx2`）验证：stdio 子进程挂载（列工具 12 个 / 读 6 个资源 / 读工具 / 提议不落地）、Streamable HTTP 挂载（uvicorn 仅 127.0.0.1，无 token 与错 token 均 401，带 Bearer 可初始化并调用）、经 MCP `complete_task` 验收失败不标记完成且重试耗尽转 blocked、验收通过后才会 done；另覆盖 token 持久化/覆盖/损坏报错、CLI 分发、提议 CLI/Web 审批与拒绝、项目配置与 worktree 提议校验、Web worktree restore。全量 `pytest -q` = 1354 passed, 20 skipped。
+- 已知限制：MCP Server 绑定单个项目 root（每个进程/连接一个项目），不是多项目路由；`complete_task` / `block_task` 只接受 running 任务，且 MCP 无法启动/重试任务（沿用现有任务队列入口）；`propose_memory_update` 一次只改一个记忆文件，INDEX 仍由写入逻辑自动生成；项目配置提议目前只覆盖 `verify_*` 四个验收字段，不覆盖 workers/routing 等其它设置；worktree 回滚提议的批准不检查运行中的 Web 会话是否仍在用该 worktree（Web 路由保留 session_running 检查，CLI/MCP 按服务层检查路径占用）；`run_verification` 固定 workspace-write 沙箱，read-only 场景需调用方自行判断；HTTP token 是本机共享静态 bearer token，没有多用户/细粒度作用域；MCP 工具错误文本带 SDK 的 `Error executing tool <name>:` 前缀。
+- 取代：无。
+- 链接：[mcp_server.py](../keeper/mcp_server.py) · [services.py](../keeper/services.py) · [proposals.py](../keeper/proposals.py) · [proposal_routes.py](../keeper/web/proposal_routes.py) · [test_mcp_server.py](../tests/test_mcp_server.py)

@@ -5,7 +5,9 @@
 """update_memory 工具：提议更新目标项目的 keeper/。
 
 工具本身不做审批；loop 的审批门会在执行前调用 memory.plan_update 生成
-diff。execute 永不抛异常，失败返回 ``ERROR:`` 文本。
+diff。实际规划、写盘锁与错误归因在 ``keeper.services.apply_memory_update``，
+与提议批准等入口共用同一套逻辑。execute 永不抛异常，失败返回 ``ERROR:``
+文本。
 """
 
 from __future__ import annotations
@@ -13,16 +15,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, ClassVar
 
-from keeper.memory import (
-    MemoryOpError,
-    apply_plan,
-    plan_update,
-)
+from keeper.services import apply_memory_update
 from keeper.tools.base import Tool, ToolResult, error
-
-
-def _label(path: Path) -> str:
-    return f"keeper/{path.name}"
 
 
 class UpdateMemoryTool(Tool):
@@ -89,52 +83,7 @@ class UpdateMemoryTool(Tool):
         self.root = Path(root).resolve()
 
     def execute(self, args: dict[str, Any]) -> ToolResult:
-        try:
-            plan = plan_update(self.root, args)
-        except MemoryOpError as exc:
-            return error(str(exc))
-        except Exception as exc:  # 兜底：规划阶段的 bug 也不能弄死 loop
-            return error(f"cannot plan memory update: {type(exc).__name__}: {exc}")
-
-        if not plan.changes:
-            return ToolResult(ok=True, content="memory unchanged")
-
-        # 局部导入：切断 keeper.tidy -> keeper.tools 包初始化
-        # -> keeper.tools.memory -> keeper.tidy 的循环导入。
-        # 失败推迟到执行期是故意的：execute 永不抛异常。
-        try:
-            from keeper.tidy import TidyLock
-        except Exception as exc:
-            return error(
-                f"cannot initialize memory lock: {type(exc).__name__}: {exc}"
-            )
-        lock = TidyLock(self.root)
-        if not lock.acquire():
-            return error(
-                "memory is being tidied; retry after it finishes "
-                "(the tidy pass holds the same lock)"
-            )
-        try:
-            result = apply_plan(plan)
-        except Exception as exc:  # 兜底：execute 永不抛异常
-            return error(f"memory write crashed: {type(exc).__name__}: {exc}")
-        finally:
-            lock.release()
-        if result.failed is not None:
-            written = ", ".join(_label(c.path) for c in result.written) or "(none)"
-            not_written = (
-                ", ".join(_label(c.path) for c in result.not_written) or "(none)"
-            )
-            if result.failed.path.name == "INDEX.md":
-                return error(
-                    "memory 已更新，INDEX 刷新失败: "
-                    f"{result.error}. 已写: {written}; 未写: {not_written}. "
-                    "请重试 update_memory 刷新 INDEX。"
-                )
-            return error(
-                f"memory write failed at {_label(result.failed.path)}: "
-                f"{result.error}. 已写: {written}; 未写: {not_written}."
-            )
-
-        written = ", ".join(_label(c.path) for c in result.written)
-        return ToolResult(ok=True, content=f"memory updated: {written}")
+        result = apply_memory_update(self.root, args)
+        if not result.ok:
+            return error(result.message)
+        return ToolResult(ok=True, content=result.message)

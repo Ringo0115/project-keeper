@@ -24,6 +24,7 @@ keeper 是本地运行的 AI agent 工作台：Web 界面 + Windows 桌面壳，
 | **文件历史与回滚** | 工作区文件按内容寻址留存版本；可查看历史、恢复；聊天消息支持 fork 和 rewind 代码 |
 | **技能** | 全局 `~/.keeper/skills` 与项目 `<root>/keeper/skills`；项目技能遮蔽同名全局技能；启用的技能注入管理者上下文 |
 | **MCP 连接器** | stdio / SSE / Streamable HTTP；静态 headers；OAuth 2.1；工具按项目启用，写工具逐次审批 |
+| **MCP Server** | `keeper mcp` 暴露项目记忆、任务队列、验收与 worktree（stdio / 仅本机 Streamable HTTP + Bearer token）；写操作先提议，审批后执行 |
 | **模型设置** | 直连四种协议：OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Gemini API；凭据卡管理 key、上下文窗口、缓存选项 |
 | **手机访问** | 通过 Tailscale serve 访问桌面版，不需要公网端口或云端中继 |
 
@@ -156,6 +157,25 @@ KEEPER_LIVE_DAEMON_TESTS=1 pytest -m live_daemon
 ## 其他入口
 
 `keeper` 命令行入口仍然保留，适合脚本和自动化；Web / 桌面是主要形态。
+
+### 给外部 Coding Agent 挂载 keeper（MCP）
+
+```bash
+# stdio（Claude Code / Codex 的常规接法）
+python -m keeper mcp --root /path/to/project
+
+# Streamable HTTP：只监听 127.0.0.1:8765/mcp
+python -m keeper mcp --root /path/to/project --transport streamable-http --port 8765
+```
+
+stdio 模式供外部 Agent 以子进程方式挂载；Streamable HTTP 每个请求必须带 `Authorization: Bearer <token>`，token 在 `~/.keeper/mcp_server_token.json`（可用 `KEEPER_MCP_TOKEN` 覆盖）。Resource URI 为 `keeper://memory/{decisions,lessons,project_state,index}`、`keeper://tasks/active`、`keeper://tasks/recent-failures`。外部 Agent 可以读取记忆、查询/标记任务状态、触发验收和查看 worktree；写项目记忆、改项目验收配置、回滚会话 worktree 只会创建待审批提议：
+
+```bash
+python -m keeper proposal list --root /path/to/project
+python -m keeper proposal approve <proposal-id> --root /path/to/project
+```
+
+标记完成（`complete_task`）仍会经过项目验收钩子，验收不通过不会标记 done。详见 [DECISIONS.md](docs/DECISIONS.md) 的 D-078。
 
 ## License
 

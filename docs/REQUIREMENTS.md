@@ -1,7 +1,7 @@
 # keeper 需求与验收
 
 > 状态：生效中
-> 最后更新：2026-11-25
+> 最后更新：2026-12-20
 > 本文只写「要什么、为什么值得做、怎么验收」。代码行为以 `keeper/` + `tests/` 为准；决策理由见 [DECISIONS.md](DECISIONS.md)；维护流程见 [MAINTENANCE.md](MAINTENANCE.md)。
 
 ## 1. 是什么
@@ -80,6 +80,7 @@ keeper 是本地项目的「长期在岗」上下文层与 AI 管家。它以项
 - **M5 记忆治理**：条目 id、软 / 硬预算、注入折叠、自动整理 pass（会话结束边界触发；当前由 CLI 入口执行）、备份与守恒、M5.1a 会话证据、M5.1b pinned / checkpoint / 自适应冷却 / 预算缩放（后台整理不做，D-024）。
 - **M6 项目上下文层与任务路由**：项目注册表；每项目一个管理 agent；worker 名册（内置 loop + Claude Code / Codex / 外部 pi）；单发与 fanout 2–5 并行；共享项目记忆 + recap + 完成记录；运行结束自动记忆记录回合；队列指派与重试。来源接入（飞书 / GitHub / 日历）不在 M6。
 - **M7 可观测 + eval**：本地 trace；固定样本；量化指标（原 M6）。
+- **标准 MCP Server（阶段 3）**：`keeper mcp` 支持 stdio 与仅 127.0.0.1 的 Streamable HTTP（Bearer token）；资源暴露四份项目记忆与任务快照，工具支持读取/提议更新记忆、查询/标记任务状态、触发验收、查看/提议回滚 worktree；写操作只生成待审批提议（D-078）。
 - **M4 最小压缩**：token 阈值 + 切点 + 六段摘要 + JSONL compaction。
 
 ### 5.2 不做
@@ -264,6 +265,18 @@ keeper 是本地项目的「长期在岗」上下文层与 AI 管家。它以项
   - 指标有报告；失败有分类。
   - `pytest -q` 全绿。
 
+### 标准 MCP Server（阶段 3，已完成 2026-12-20）
+
+目标：让外部 Coding Agent（Claude Code / Codex / pi）无需手抄路径，直接读取项目记忆、查询/推进任务和触发验收，同时不绕过 keeper 的审批与验收边界。
+
+- 入口：`keeper mcp [--root DIR] [--transport stdio|streamable-http] [--port 8765]`；stdio 为默认传输；Streamable HTTP 强制只绑定 `127.0.0.1`，每个请求必须带 `Authorization: Bearer <token>`（token 存 `KEEPER_HOME/mcp_server_token.json`，POSIX 0600；`KEEPER_MCP_TOKEN` 可覆盖；缺失自动生成，损坏明确报错）。
+- Resources：`keeper://memory/{decisions,lessons,project_state,index}`、`keeper://tasks/active`、`keeper://tasks/recent-failures`。
+- Tools：只读 `project_info` / `read_memory` / `list_tasks` / `get_task` / `list_worktrees` / `list_proposals`；执行 `run_verification` / `complete_task` / `block_task`；提议 `propose_memory_update` / `propose_project_config_update` / `propose_worktree_restore`。
+- 审批边界：写项目记忆、改项目验收配置（含 `verify_commands`）与回滚会话 worktree 只创建 `.agent/proposals.json` 提议，需用户在 `keeper proposal approve/reject` 或 Web API 明确批准后执行；只读列表/查看与触发验收直接开放；回滚是破坏性操作，外部 Agent 不能直接执行。
+- 完成钩子：MCP `complete_task` 与内置工具、外部 worker 共用 `keeper/services.py:complete_task_verified`，必经阶段 1 验收；失败不会写 done，超限转 blocked。
+- 共享服务：`keeper/services.py` 统一 Web / CLI / MCP 的项目记忆、任务、验收与 worktree 逻辑与校验；项目验收配置校验在 `projects.validate_verify_config()` 共用。
+- 验收：真实 MCP 客户端验证 stdio 与 Streamable HTTP 挂载；未带 token / 错 token 的本地 HTTP 请求被拒绝（401）；经 MCP 标记完成任务无法绕过验收钩子；`pytest -q` 全绿。
+
 ## 7. 非功能约束
 
 - Windows 11 + Python 3.11；本地 Web 服务 + 桌面壳 / 浏览器前端是主形态，CLI 保留为入口之一；不做常驻后台 daemon。
@@ -330,6 +343,9 @@ keeper 是本地项目的「长期在岗」上下文层与 AI 管家。它以项
 - M6：worker 私有 `MEMORY.md` 与项目共享记忆是两层；worker 不能写四个项目记忆文件。
 - M6：记忆记录回合自动执行，不逐条审批；安全网是备份 + id 守恒 + run record。
 - M6：来源接入（飞书 / GitHub / 日历）不在本里程碑；原草案的 `Run.context_version` 不做，attempt 记录 worker、会话、结果、摘要和 transcript 即可。
+- MCP：`keeper mcp` 绑定单个项目 root；`complete_task` / `block_task` 只接受 running 任务，不提供启动/重试任务工具；验收失败的 `complete_task` 在 MCP 侧表现为 `is_error` 工具错误。
+- MCP：写项目记忆、改项目验收配置、回滚会话 worktree 只生成 `.agent/proposals.json` 中的待审批提议；批准后执行失败会标 `failed`（不自动重试），只有 pending 提议可批准或拒绝。项目配置提议目前只覆盖 `verify_*` 四个验收字段。
+- MCP：`run_verification` 固定 workspace-write 沙箱；可选 `session_id` 在其 worktree 里执行，否则在项目根目录执行。HTTP token 为本机共享静态 bearer token，没有多用户/作用域区分。
 
 ## 9. 链接
 
