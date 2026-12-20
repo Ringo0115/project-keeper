@@ -23,6 +23,7 @@
  */
 
 import { useEffect, useId, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { GitBranch, X } from 'lucide-react';
 import { api, ApiError } from '../../config';
 import { useT } from '../../i18n/useT';
@@ -348,7 +349,11 @@ export default function SessionTreeDialog({
     }
   }
 
-  return (
+  // Portalled to <body>: inside the chat this dialog sits in a wrapper with
+  // `view-transition-name`, whose stacking context confines `z-50` below the
+  // project column (z-1) — the column then painted over the dialog's left
+  // edge and swallowed clicks on its search box and checkboxes.
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onMouseDown={(event) => {
@@ -482,6 +487,7 @@ export default function SessionTreeDialog({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

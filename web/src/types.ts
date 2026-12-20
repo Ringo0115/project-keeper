@@ -1442,6 +1442,13 @@ export interface WorkbenchChangedEvent {
   project_id: string;
 }
 
+/** A session file was created outside the chat runtime (fork / move). */
+export interface SessionCreatedEvent {
+  type: 'session.created';
+  project_id: string;
+  session_id: string;
+}
+
 /** Durable four-bucket token accounting; reasoning is already inside output. */
 export interface SessionTokenUsage {
   uncachedInputTokens: number;
@@ -1636,6 +1643,7 @@ export interface TrajectoryPayload {
 export type WebSocketEvent =
   | AgentStatusEvent
   | WorkbenchChangedEvent
+  | SessionCreatedEvent
   | ChatStatsEvent
   | BudgetSpendUpdatedEvent
   | StreamDeltaEvent

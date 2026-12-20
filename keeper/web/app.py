@@ -245,12 +245,52 @@ def _stop_sub_agent_runtime(
     }
 
 
+def _leading_attachments_end(content: str) -> int:
+    """Index just past a leading ``<attached_files>`` block, or 0.
+
+    The composer sends ``<attached_files>…</attached_files>\\n\\n<text>`` and
+    the ``<use_skill>`` block must follow it (before the user's text), not
+    precede it: the bubble, the editor and the trajectory parser all expect
+    the attachments block to stay at the very start of the message.
+    """
+    opener = "<attached_files>\n"
+    if not content.startswith(opener):
+        return 0
+    close = content.find("\n</attached_files>", len(opener))
+    if close == -1:
+        return 0
+    end = close + len("\n</attached_files>")
+    if content.startswith("\n\n", end):
+        return end + 2
+    if content.startswith("\n", end):
+        return end + 1
+    return end
+
+
+def _attachment_root(project_root: Path, session_id: str | None) -> Path:
+    """Folder a session's relative attachment paths resolve against.
+
+    A worktree session's composer uploads into its checkout, so its relative
+    ``uploads/…`` paths live under the worktree. A brand-new worktree session
+    has no meta yet when its first message arrives — those uploads went to
+    the project folder (and :func:`_absolutize_attachment_paths` points the
+    message at them once the worktree exists).
+    """
+    if session_id:
+        worktree = _session_worktree(project_root, session_id)
+        path = worktree.get("path") if isinstance(worktree, dict) else None
+        if isinstance(path, str) and os.path.isdir(path):
+            return Path(path)
+    return Path(project_root)
+
+
 def _absolutize_attachment_paths(
     content: str, project_root: Path, attachments: list[dict],
 ) -> str:
     """Point an ``<attached_files>`` block at the project's absolute paths.
 
-    In a worktree session a chat upload still lands in the project folder, so
+    First message of a brand-new worktree session: the composer uploaded
+    before the worktree existed, so the file landed in the project folder and
     its workspace-relative name would miss from the worktree. The read tools
     keep the project folder as a read root, so the absolute path works.
     """
@@ -1489,6 +1529,15 @@ def create_app() -> FastAPI:
                 at=at, name=name, mode=mode, role=role)
         except session_admin.SessionAdminError as exc:
             raise HTTPException(status_code=exc.status, detail=exc.code) from exc
+        # A fork is a new session file: tell open clients so their session
+        # list (and the new session's heading) picks up the row at once.
+        forked_id = result.get("session_id") if isinstance(result, dict) else None
+        if isinstance(forked_id, str) and forked_id:
+            ws_manager.broadcast(project_id, {
+                "type": "session.created",
+                "project_id": project_id,
+                "session_id": forked_id,
+            })
         return result
 
     # ---- /tree: session-internal branches (ported from pi's session tree) --
@@ -1717,12 +1766,20 @@ def create_app() -> FastAPI:
         project = _project(project_id)
         # Image attachments travel to the manager as content blocks (text
         # path + image_url). A worker target still gets the text path block
-        # and opens the files with its own tools.
+        # and opens the files with its own tools. Relative paths resolve
+        # against the session's working folder: a worktree session's uploads
+        # live in its checkout, not the project folder.
+        body_session_id = body.get("session_id")
+        attachment_root = await asyncio.to_thread(
+            _attachment_root,
+            Path(project.root),
+            body_session_id if isinstance(body_session_id, str) and body_session_id else None,
+        )
         try:
             attachments = await asyncio.to_thread(
                 normalize_attachments,
                 body.get("attachments"),
-                project.root,
+                attachment_root,
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1746,8 +1803,11 @@ def create_app() -> FastAPI:
             if not inside_root(project.root, entry["path"]):
                 inline_body = await asyncio.to_thread(
                     read_skill_body, entry["path"])
-            content = format_skill_prefix(
-                entry["name"], entry["path"], inline_body=inline_body) + content
+            prefix = format_skill_prefix(
+                entry["name"], entry["path"], inline_body=inline_body)
+            # Wire order: attachments block → skill block → user text.
+            cut = _leading_attachments_end(content)
+            content = content[:cut] + prefix + content[cut:]
         if not content:
             raise HTTPException(status_code=400, detail="content is required")
         target_present = "target" in body

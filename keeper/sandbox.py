@@ -249,6 +249,16 @@ def run_sandboxed(
     finally:
         if job is not None:
             _close_job(job)
+        if confined:
+            # The sandboxed process got this folder as its TEMP; drop it once
+            # it is empty (rmdir refuses a non-empty folder, so a command's
+            # leftovers stay and a concurrent run is never pulled out from
+            # under it) instead of leaving an internal dot-dir in the
+            # workspace.
+            try:
+                temp_dir.rmdir()
+            except OSError:
+                pass
 
 
 def _run_and_collect(

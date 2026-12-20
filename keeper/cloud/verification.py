@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 import shlex
+import time
 from dataclasses import dataclass
 
 from keeper.cloud.runners.base import (
@@ -80,21 +81,38 @@ def run_verification(
     *,
     env: dict[str, str] | None = None,
     timeout_seconds: float,
+    deadline: float | None = None,
     should_stop: StopCheck | None = None,
     on_output: OutputCallback | None = None,
 ) -> VerificationOutcome:
-    """在任务工作区依次执行验收命令；首个失败即停并返回失败详情。"""
+    """在任务工作区依次执行验收命令；首个失败即停并返回失败详情。
+
+    ``timeout_seconds`` 是单条命令的上限；给了 ``deadline``（``time.monotonic``
+    时间点）时，每条命令只能用剩余时间，预算耗尽直接按超时返回，不让多条
+    命令各拿一份完整超时把任务总时限撑破。
+    """
 
     for raw in commands:
         argv = split_command(raw)
         if not argv:
             continue
+        budget = float(timeout_seconds)
+        if deadline is not None:
+            budget = min(budget, deadline - time.monotonic())
+            if budget <= 0:
+                return VerificationOutcome(
+                    passed=False,
+                    command=raw,
+                    exit_code=None,
+                    output="task deadline reached before the command could run",
+                    timed_out=True,
+                )
         try:
             result = runner.run_command(
                 workspace,
                 argv,
                 env=env,
-                timeout_seconds=timeout_seconds,
+                timeout_seconds=budget,
                 on_output=on_output,
                 should_stop=should_stop,
             )
@@ -120,7 +138,7 @@ def run_verification(
                 command=raw,
                 exit_code=result.exit_code,
                 output=(
-                    f"command timed out after {timeout_seconds:.0f}s\n"
+                    f"command timed out after {budget:.0f}s\n"
                     + clean_failure_output(result.stdout, result.stderr)
                 ),
                 timed_out=True,

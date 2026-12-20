@@ -73,6 +73,7 @@ import {
 } from '../../hooks/useWorkbenchFeed';
 import { skillSendParts, type SkillCatalogEntry } from '../../lib/skill-catalog';
 import { buildSkillBlock } from '../../lib/skill-parsing';
+import { buildAttachmentsBlock } from '../../lib/attachment-parsing';
 
 /**
  * Batch 1118: does the text start with a command (`/compact`, `/review 12`)?
@@ -352,8 +353,14 @@ export async function sendWorkbenchTask(choice: SendChoice, deps: SendDeps): Pro
     // The chat composer's skill parts: a payload the daemon re-resolves plus
     // the pointer block the echo and the optimistic bubble share.
     const parts = skillSendParts(skill, buildSkillBlock);
+    // The attachments block travels inside `content` (the daemon stores what
+    // it receives, and prepends the skill block after it); the payload still
+    // rides along so image attachments become content blocks.
+    const content = attachments && attachments.length > 0
+      ? buildAttachmentsBlock(attachments) + text
+      : text;
     await deps.injectMessage(
-      projectId, text, target, nonce,
+      projectId, content, target, nonce,
       attachments && attachments.length > 0 ? attachments : undefined,
       sessionId, !!target, parts.payload, undefined, routedBy,
     );

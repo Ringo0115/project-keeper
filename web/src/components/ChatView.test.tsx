@@ -449,6 +449,7 @@ import {
 } from '../hooks/useAnnotations';
 import type { Annotation } from '../utils/annotations';
 import { formatQuotes } from '../utils/annotations';
+import { buildAttachmentsBlock } from '../lib/attachment-parsing';
 import { markFreshSession } from '../utils/freshSession';
 import { __resetForkSendsForTests } from '../utils/editMessage';
 import { useAgent } from '../hooks/useAgent';
@@ -1370,10 +1371,69 @@ describe('ChatView composer attachments', () => {
     expect(injectCalls[0][4]).toEqual([
       { path: 'uploads/notes.txt', mime: 'text/plain', size: 4 },
     ]);
+    // The block rides in `content` too: the daemon stores what it receives,
+    // and the model needs the path in the message text.
+    expect(injectCalls[0][1]).toBe(
+      buildAttachmentsBlock([{ path: 'uploads/notes.txt', mime: 'text/plain', size: 4 }]) +
+        'look at this',
+    );
     // Composer chips clear on send, and the optimistic bubble renders the
-    // attachment — which only happens if the client-built block went inline.
+    // attachment from that same block.
     expect(container.querySelector('[data-testid="chip-strip"]')).toBeNull();
     expect(container.textContent ?? '').toContain('notes.txt');
+  });
+
+  it('keeps the skill block out of content — the daemon prepends it after the attachments block', async () => {
+    const TASK = {
+      key: 'task planning',
+      name: 'Task Planning',
+      description: '',
+      source: 'project',
+      path: '/ws/keeper/skills/task-planning/SKILL.md',
+      dir_name: 'task-planning',
+    };
+    skillCatalogResponse = [TASK];
+    uploadFileMock = async () => ({ path: 'uploads/notes.txt', size: 4 });
+    await renderChat({ agentStatus: 'idle', sessionId: 's1' });
+    await flushEffects();
+    // Pick the skill through the `/` menu (first Enter picks it).
+    await act(async () => { typeInComposer('/tas'); });
+    await flushEffects();
+    const ta = container.querySelector('textarea') as HTMLTextAreaElement;
+    const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    await act(async () => { ta.dispatchEvent(enter); });
+    await flushEffects();
+    await act(async () => {
+      pickFile();
+    });
+    await flushEffects();
+    await act(async () => {
+      typeInComposer('check this');
+    });
+    const send = container.querySelector('button[aria-label="Send"]') as HTMLButtonElement;
+    await act(async () => {
+      send.click();
+      await Promise.resolve();
+    });
+    await flushEffects();
+
+    expect(injectCalls.length).toBe(1);
+    const [, content, , , attachments, , , skill] = injectCalls[0] as unknown[];
+    // The attachment block is the message's prefix; the skill travels as the
+    // payload object only (the daemon builds its block after the attachments).
+    expect(content).toBe(
+      buildAttachmentsBlock([{ path: 'uploads/notes.txt', mime: 'text/plain', size: 4 }]) +
+        'check this',
+    );
+    expect(content).not.toContain('<use_skill');
+    expect(attachments).toEqual([
+      { path: 'uploads/notes.txt', mime: 'text/plain', size: 4 },
+    ]);
+    expect(skill).toEqual({ key: TASK.key, path: TASK.path });
+    // The optimistic bubble carries both blocks, so both chips show.
+    const bubble = container.querySelector('[data-testid="user-message"]')!;
+    expect(bubble.querySelector('[data-testid="message-skill-chip"]')).toBeTruthy();
+    expect(bubble.textContent).toContain('notes.txt');
   });
 
   it('desktop app: the attach button picks by local path and sends it marked local, no upload', async () => {
@@ -1402,6 +1462,11 @@ describe('ChatView composer attachments', () => {
       expect(injectCalls[0][4]).toEqual([
         { path: '/Users/me/big.bin', mime: 'application/octet-stream', size: big, local: true },
       ]);
+      expect(injectCalls[0][1]).toBe(
+        buildAttachmentsBlock([{
+          path: '/Users/me/big.bin', mime: 'application/octet-stream', size: big, local: true,
+        }]) + 'how big?',
+      );
       expect(uploaded).toBe(false);
       expect(container.textContent ?? '').toContain('big.bin');
     } finally {
@@ -4220,9 +4285,12 @@ describe('Spec 078 ChatView: sending annotations', () => {
 
     expect(injectCalls.length).toBe(1);
     // injectMessage(projectId, content, target, nonce, attachments, sessionId)
+    // The marked-up PNG leads as an <attached_files> block in the message
+    // text, so the agent's read tool can see it by path.
     const content = injectCalls[0][1] as string;
     expect(content).toBe(
-      `which one do I click?\n\n${formatQuotes([browserAnnotation, textAnnotation])}`,
+      buildAttachmentsBlock([{ path: 'uploads/2026-annotation-1.png', mime: 'image/png', size: 3 }]) +
+        `which one do I click?\n\n${formatQuotes([browserAnnotation, textAnnotation])}`,
     );
 
     // Only the image-bearing annotation is uploaded, under annotation-<n>.png.
@@ -4232,8 +4300,8 @@ describe('Spec 078 ChatView: sending annotations', () => {
     expect(params.file.type).toBe('image/png');
     expect(params.projectId).toBe('p1');
 
-    // …and rides the attachments list, so the backend's <attached_files>
-    // prefix names it and the agent's read tool can see the marked-up image.
+    // …and rides the attachments list too, so the image becomes a content
+    // block for the model (and a chip on the bubble).
     expect(injectCalls[0][4]).toEqual([
       { path: 'uploads/2026-annotation-1.png', mime: 'image/png', size: 3 },
     ]);

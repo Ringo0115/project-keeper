@@ -144,3 +144,44 @@ describe('sendWorkbenchTask — a signed-out agent (batch 1123)', () => {
     expect(d.injectMessage.mock.calls[0][9]).toBe('agent');
   });
 });
+
+describe('sendWorkbenchTask — attachments', () => {
+  it('sends the uploaded files as a leading <attached_files> block in content', async () => {
+    const injectMessage = vi.fn<SendDeps['injectMessage']>(() => Promise.resolve({}));
+    const newSession = vi.fn<SendDeps['newSession']>(() =>
+      Promise.resolve({ session_id: 'S1', pinned_target: 'codex' }));
+    const uploaded = [
+      { path: 'uploads/a.txt', mime: 'text/plain', size: 26 },
+      { path: 'uploads/b.png', mime: 'image/png', size: 70 },
+    ];
+    const uploadAll = vi.fn<NonNullable<SendDeps['uploadAll']>>(async () => uploaded);
+    const d: SendDeps = { injectMessage, newSession, uploadAll };
+
+    const out = await sendWorkbenchTask(
+      {
+        text: '看看附件',
+        projectId: 'p1',
+        agent: 'codex',
+        files: [{ id: 'f1', filename: 'a.txt' }, { id: 'f2', filename: 'b.png' }],
+      },
+      d,
+    );
+
+    expect(out).toEqual({ ok: true, projectId: 'p1', sessionId: 'S1' });
+    expect(uploadAll).toHaveBeenCalledWith('p1', ['f1', 'f2']);
+    const call = injectMessage.mock.calls[0];
+    // The block is part of `content` so the daemon stores it and the agent
+    // sees the file paths; the payload still carries them for image blocks.
+    expect(call[1]).toBe(
+      '<attached_files>\n- uploads/a.txt (text/plain, 26 B)\n- uploads/b.png (image/png, 70 B)\n</attached_files>\n\n看看附件',
+    );
+    expect(call[4]).toEqual(uploaded);
+  });
+
+  it('content stays plain text without attachments', async () => {
+    const d = deps();
+    await sendWorkbenchTask({ text: 'write the weekly report', projectId: 'p1', agent: null }, d);
+    expect(d.injectMessage.mock.calls[0][1]).toBe('write the weekly report');
+    expect(d.injectMessage.mock.calls[0][4]).toBeUndefined();
+  });
+});

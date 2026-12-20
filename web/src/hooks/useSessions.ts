@@ -80,6 +80,9 @@ const SESSION_LIST_EVENTS: ReadonlyArray<WebSocketEvent['type']> = [
   // Spec 154: a reply checked on another device (or an ask closed) changes
   // a row's `checked_reply_at`, which the unread dot reads.
   'workbench.changed',
+  // A fork creates a session file with no runtime turn behind it: the list
+  // (and the new session's heading) needs the row at once.
+  'session.created',
 ];
 
 // useSessions

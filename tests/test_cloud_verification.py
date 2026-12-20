@@ -232,6 +232,51 @@ def test_run_verification_runs_in_order_and_stops_at_first_failure():
     assert outcome.output == "lint boom"
 
 
+def test_run_verification_deadline_shrinks_each_commands_timeout(monkeypatch):
+    calls: list[tuple[list[str], float]] = []
+
+    class StubRunner:
+        def run_command(self, workspace, command, **kwargs):
+            calls.append((command, kwargs["timeout_seconds"]))
+            return CommandResult(command=command, exit_code=0)
+
+    clock = iter([100.0, 110.0])
+    monkeypatch.setattr("keeper.cloud.verification.time.monotonic", lambda: next(clock))
+    outcome = run_verification(
+        StubRunner(),
+        workspace=SimpleNamespace(),
+        commands=("test -q", "lint"),
+        timeout_seconds=300,
+        deadline=150.0,
+    )
+    assert outcome.passed is True
+    # Each command gets what is left of the task deadline, not a fresh 300s.
+    assert calls == [(["test", "-q"], 50.0), (["lint"], 40.0)]
+
+
+def test_run_verification_deadline_exhausted_fails_without_running(monkeypatch):
+    calls: list[list[str]] = []
+
+    class StubRunner:
+        def run_command(self, workspace, command, **kwargs):
+            calls.append(command)
+            return CommandResult(command=command, exit_code=0)
+
+    monkeypatch.setattr(
+        "keeper.cloud.verification.time.monotonic", lambda: 200.0)
+    outcome = run_verification(
+        StubRunner(),
+        workspace=SimpleNamespace(),
+        commands=("test -q", "lint"),
+        timeout_seconds=300,
+        deadline=150.0,
+    )
+    assert calls == []
+    assert outcome.passed is False
+    assert outcome.timed_out is True
+    assert outcome.command == "test -q"
+
+
 # ------------------------------------------------------------ worker e2e
 
 

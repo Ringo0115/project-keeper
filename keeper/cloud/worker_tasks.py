@@ -570,10 +570,8 @@ def run_cloud_task(
                     workspace,
                     verify_commands,
                     env=agent_run_env,
-                    timeout_seconds=max(
-                        1.0,
-                        min(float(config.verify_timeout_seconds), remaining()),
-                    ),
+                    timeout_seconds=float(config.verify_timeout_seconds),
+                    deadline=deadline,
                     should_stop=lambda: _is_cancelled(session_factory, task_id),
                 )
                 if outcome.cancelled or _is_cancelled(session_factory, task_id):
@@ -587,6 +585,21 @@ def run_cloud_task(
                         f"verification passed ({len(verify_commands)} command(s))"
                     )
                     break
+
+                # 任务总时限耗尽（含验收命令用完了剩余时间）：按超时收尾，
+                # 不要记成验收失败或再起一轮自修。
+                if remaining() <= 0:
+                    final = _finish(
+                        session_factory,
+                        context,
+                        TaskStatus.FAILED,
+                        redact=redact,
+                        error_code="TASK_TIMEOUT",
+                        error_message=f"task exceeded {config.task_timeout_seconds}s",
+                        exit_code=outcome.exit_code,
+                    )
+                    logs.system(f"task finished: {final}")
+                    return final
 
                 failures += 1
                 command_label = _one_line(outcome.command or "", 120)
@@ -612,18 +625,6 @@ def run_cloud_task(
                     )
                     logs.system(
                         "verification retries exhausted; handing off to a human"
-                    )
-                    logs.system(f"task finished: {final}")
-                    return final
-                if remaining() <= 0:
-                    final = _finish(
-                        session_factory,
-                        context,
-                        TaskStatus.FAILED,
-                        redact=redact,
-                        error_code="TASK_TIMEOUT",
-                        error_message=f"task exceeded {config.task_timeout_seconds}s",
-                        exit_code=outcome.exit_code,
                     )
                     logs.system(f"task finished: {final}")
                     return final

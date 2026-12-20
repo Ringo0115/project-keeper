@@ -4889,13 +4889,16 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
     // Build the same prefix the backend will emit, so the optimistic local
     // user_message has the identical wire content as the WS echo will.
-    // The skill block follows the attachments block, as on the backend. (A
-    // safe-mode manager gets the body inlined server-side; the echo then
-    // differs from this bubble, which the nonce dedup tolerates.)
+    // The attachments block goes out in `content` (the daemon stores what it
+    // receives); the skill block is built by the daemon from `skill`, after
+    // that attachments block and before the user's text. (A safe-mode manager
+    // gets the body inlined server-side; the echo then differs from this
+    // bubble, which the nonce dedup tolerates.)
+    const attachmentsBlock = buildAttachmentsBlock(attachmentsPayload);
     const skillParts = skillSendParts(skill, buildSkillBlock);
     const skillPayload = skillParts.payload;
-    const wireContent =
-      buildAttachmentsBlock(attachmentsPayload) + skillParts.pointerBlock + content;
+    const wireContent = attachmentsBlock + skillParts.pointerBlock + content;
+    const sendContent = attachmentsBlock + content;
 
     if (answerText === undefined) {
       setInputText('');
@@ -4927,7 +4930,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
 
     await postToInject({
       sessionId: sendSessionId,
-      content,
+      content: sendContent,
       wireContent,
       target,
       pinned: resolved.pinned,

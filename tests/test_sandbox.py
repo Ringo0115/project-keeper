@@ -262,6 +262,18 @@ def test_workspace_write_confines_writes_to_the_workspace(tmp_path: Path) -> Non
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows ACL backend")
+def test_confined_run_leaves_no_temp_dir_in_the_workspace(tmp_path: Path) -> None:
+    tool = ShellTool(tmp_path, permission_mode=PermissionMode.WORKSPACE_WRITE)
+
+    result = tool.execute({"argv": ["python", "-c", "print('ok')"]})
+
+    assert result.ok, result.content
+    # The sandbox lent the command `.keeper-tmp` as TEMP; it must not linger
+    # in the user's workspace once the command is done.
+    assert not (tmp_path / ".keeper-tmp").exists()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows ACL backend")
 def test_read_only_confines_all_writes(tmp_path: Path) -> None:
     tool = ShellTool(tmp_path, permission_mode=PermissionMode.READ_ONLY)
     result = tool.execute(
