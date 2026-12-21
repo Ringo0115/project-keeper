@@ -75,7 +75,8 @@ class WebApprover:
         self.current = {
             "tool_call_id": call_id,
             "tool_name": request.tool,
-            "tool_args": {},
+            "tool_args": dict(request.tool_args or {}),
+            "detail": request.detail or "",
             "what": request.summary or request.tool or "tool",
             "recent_activity": [],
             "source": "management",
@@ -155,7 +156,7 @@ class SessionRuntime:
         except Exception:
             registered = None
         self.is_scratch = bool(registered is not None and registered.is_scratch)
-        self.config = load_config(card_id=card_id)
+        self.config = load_config(card_id=card_id, root=self.root)
         # One chat session, two kinds of actor (Orbital's model): the
         # management loop and one worker transport per pinned slug share this
         # session. ``status`` aggregates them so the composer's stop button
@@ -206,17 +207,14 @@ class SessionRuntime:
     def working_root(self) -> Path:
         """The session's working folder: its git worktree when it exists,
         else the project folder. Sessions JSONL and project memory stay in
-        ``self.root`` either way."""
+        ``self.root`` either way; unmanaged or forged worktree paths fall
+        back to the project folder."""
+        from keeper.services import _working_root_from_meta
+
         worktree = getattr(self.session, "worktree", None)
-        path = worktree.get("path") if isinstance(worktree, dict) else None
-        if isinstance(path, str) and path:
-            try:
-                candidate = Path(path).resolve()
-            except OSError:
-                candidate = None
-            if candidate is not None and candidate.is_dir():
-                return candidate
-        return self.root
+        return _working_root_from_meta(
+            self.root, {"worktree": worktree} if isinstance(worktree, dict) else {}
+        )
 
     def _rebuild_registry(self) -> None:
         """Rebuild tools and the loop's working folder after a session or
@@ -451,7 +449,7 @@ class SessionRuntime:
                 self.card_id = project.card_id
         except Exception:
             pass
-        config = load_config(card_id=self.card_id)
+        config = load_config(card_id=self.card_id, root=self.root)
         self.config = config
         self.llm = _make_llm(config)
         self.loop.llm = self.llm
@@ -891,7 +889,7 @@ class RuntimeRegistry:
         if latest is None:
             runtime = self._runtime_for(
                 project_id, root,
-                Session.create(root, load_config(card_id=card_id).model),
+                Session.create(root, load_config(card_id=card_id, root=root).model),
                 card_id)
         else:
             runtime = self._runtime_for(
@@ -924,7 +922,7 @@ class RuntimeRegistry:
         root = Path(root).resolve()
         session = Session.create(
             root,
-            load_config(card_id=card_id).model,
+            load_config(card_id=card_id, root=root).model,
             agent=agent,
             pinned_target=pinned_target,
             worktree=worktree,
@@ -1028,7 +1026,7 @@ class RuntimeRegistry:
         """Create a chat session (``agent="manager"``); its pin only routes."""
         root = Path(root).resolve()
         session = Session.create(
-            root, load_config(card_id=card_id).model,
+            root, load_config(card_id=card_id, root=root).model,
             agent="manager", pinned_target=pinned_target, worktree=worktree,
         )
         runtime = self._runtime_for(project_id, root, session, card_id)

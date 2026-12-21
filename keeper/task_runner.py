@@ -100,21 +100,12 @@ def _attached_files_block(file_refs: list[str], root: Path) -> str:
 
 
 def _worktree_root_from_meta(root: Path, meta: object) -> Path:
-    """从会话 meta 的 worktree 记录解析实际工作目录；不可用时回落 root。"""
-    resolved = Path(root).resolve()
-    if isinstance(meta, dict):
-        worktree = meta.get("worktree")
-    else:
-        worktree = None
-    path = worktree.get("path") if isinstance(worktree, dict) else None
-    if isinstance(path, str) and path:
-        try:
-            candidate = Path(path).resolve()
-        except OSError:
-            candidate = None
-        if candidate is not None and candidate.is_dir():
-            return candidate
-    return resolved
+    """从会话 meta 的 worktree 记录解析实际工作目录；非法时回落 root。"""
+    from keeper.services import _working_root_from_meta
+
+    return _working_root_from_meta(
+        Path(root), meta if isinstance(meta, dict) else {}
+    )
 
 
 def session_working_root(root: Path, session: Session | None) -> Path:

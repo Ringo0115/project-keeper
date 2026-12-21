@@ -919,6 +919,8 @@ export interface ApprovalRequestEvent {
   tool_name: string;
   tool_call_id: string;
   tool_args: Record<string, unknown>;
+  /** Backend-rendered preview for the call (e.g. shell command + cwd). */
+  detail?: string;
   recent_activity: ChatMessage[];
   reasoning?: string;
   /** Spec 117 D4: `"unsandboxed_run"` when the sandbox blocked a shell

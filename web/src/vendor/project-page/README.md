@@ -1,8 +1,8 @@
 # The project page (shared): edit it in the upstream plugin repo, `web/src/project-page/`
 
-> The keeper app carries a byte-identical copy of this folder at `web/src/vendor/project-page/`, written only by the
-> app's `scripts/sync_project_page.py`. **Never edit the copy**: the app's test `tests/unit/test_project_page_vendor.py`
-> fails when a copied file differs from its manifest. Edit here, then run the sync in the app.
+> The keeper app carries a copy of this folder at `web/src/vendor/project-page/`, vendored from the upstream
+> Orbital plugin repository and locally modified for keeper branding. **Do not hand-edit the copy**: `MANIFEST.json`
+> records the current file hashes and byte sizes for this tree; update them whenever a vendored file changes.
 
 One body of code for a project's page: the upstream plugin's dashboard (`#project=<id>`) and the keeper app's project
 landing (above the composer) both render `ProjectPage` from this folder. It holds both pictures (the 30° turning tree
@@ -68,14 +68,15 @@ fails the other side's test until it follows (change `data.ts`, `sample.json` an
 
 ## How the app gets it
 
-`scripts/sync_project_page.py` in the app repo copies every file of this folder into `web/src/vendor/project-page/`
-and writes `MANIFEST.json` there (the source, its commit, a SHA-256 per file). `--from <plugin checkout>` reads the
-files as they are on disk; `--commit <ref>` reads them from the plugin's git history; `--check` compares and writes
-nothing. The app imports `@keeper/project-page/…`, which Vite and TypeScript point at the copy.
+The keeper app carries this folder at `web/src/vendor/project-page/` with `MANIFEST.json` recording the upstream
+source, its commit and a SHA-256 plus byte size per file. The copy has local keeper modifications, so the manifest
+hashes describe the current tree; update `MANIFEST.json` whenever a file in the copy changes. The app imports
+`@keeper/project-page/…`, which Vite and TypeScript point at the copy.
 
 To see one edit in both hosts while working: start the app's Vite with
 `KEEPER_PROJECT_PAGE_SRC=<plugin checkout>/web/src/project-page`; `@keeper/project-page` then points at the plugin's
-own folder (live reload), and the copy is left alone. Off by default. Run the sync before committing the app.
+own folder (live reload), and the copy is left alone. Off by default. Update `MANIFEST.json` before committing a
+change to the copy.
 
 ## Tests
 

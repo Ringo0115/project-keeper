@@ -22,6 +22,7 @@ interface PendingApproval {
   tool_name: string;
   tool_call_id: string;
   tool_args: Record<string, unknown>;
+  detail?: string;
   recent_activity: Array<{ role: string; content: string | null }>;
   reasoning?: string;
   kind?: string;
@@ -36,6 +37,7 @@ function fromRequest(e: ApprovalRequestEvent): PendingApproval {
     tool_name: e.tool_name,
     tool_call_id: e.tool_call_id,
     tool_args: e.tool_args ?? {},
+    detail: e.detail,
     recent_activity: (e.recent_activity ?? []) as PendingApproval['recent_activity'],
     reasoning: e.reasoning,
     kind: e.kind,
@@ -104,6 +106,7 @@ export default function QueueApprovalPanel({ projectId }: { projectId: string })
             tool_name: data.tool_name ?? '',
             tool_call_id: data.tool_call_id!,
             tool_args: data.tool_args ?? {},
+            detail: data.detail,
             recent_activity: (data.recent_activity ?? []) as PendingApproval['recent_activity'],
             reasoning: data.reasoning,
             kind: data.kind,

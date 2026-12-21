@@ -17,14 +17,11 @@ import logging
 import re
 import uuid
 
-import anthropic
-import openai
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from keeper import credentials, provider_catalog
 from keeper.config import load_config
-from keeper.llm import _USER_AGENT, _opencode_headers, create_client
 from keeper.model_windows import infer_context_window
 
 logger = logging.getLogger(__name__)
@@ -48,6 +45,9 @@ async def _json_body(request: Request) -> dict:
 
 def _classify(exc: Exception) -> tuple[int | None, str, str]:
     """Map a provider failure to keeper's CredentialCardError codes."""
+    import anthropic
+    import openai
+
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         return None, "provider_unreachable", "Request timed out"
     status = getattr(exc, "status_code", None)
@@ -156,6 +156,8 @@ def resolve_request(
 
 
 async def _live_models(setup: dict) -> list[str]:
+    from keeper.llm import _USER_AGENT, _opencode_headers
+
     headers = {
         "User-Agent": _USER_AGENT,
         **_opencode_headers(
@@ -163,6 +165,8 @@ async def _live_models(setup: dict) -> list[str]:
         ),
     }
     if setup["protocol"] in ("openai", "openai-responses"):
+        import openai
+
         client = openai.AsyncOpenAI(
             base_url=setup["base_url"],
             api_key=setup["api_key"] or "not-needed",
@@ -197,6 +201,8 @@ async def _live_models(setup: dict) -> list[str]:
         finally:
             await client.aio.aclose()
 
+    import anthropic
+
     client = anthropic.AsyncAnthropic(
         base_url=setup["base_url"],
         api_key=setup["api_key"] or "not-needed",
@@ -212,6 +218,8 @@ async def _live_models(setup: dict) -> list[str]:
 
 
 async def _minimal_completion(setup: dict) -> None:
+    from keeper.llm import create_client
+
     client = create_client(
         provider=setup["protocol"],
         base_url=setup["base_url"],
@@ -368,6 +376,7 @@ def register_provider_routes(app: FastAPI) -> None:
         card_id = body.get("card_id")
         if isinstance(card_id, str) and card_id:
             card = credentials.raw_card(card_id, load_config())
+        setup: dict | None = None
         try:
             setup = resolve_request(body, card=card)
             await _minimal_completion(setup)
@@ -378,9 +387,15 @@ def register_provider_routes(app: FastAPI) -> None:
             ) from exc
         except Exception as exc:
             _, code, message = _classify(exc)
+            api_key = str(setup.get("api_key") or "") if setup is not None else ""
+            if not api_key:
+                raw_key = body.get("api_key")
+                if not isinstance(raw_key, str):
+                    raw_key = str((card or {}).get("api_key") or "")
+                api_key = raw_key
             raise HTTPException(
                 status_code=400,
-                detail={"code": code, "message": message},
+                detail={"code": code, "message": _redact(message, api_key)},
             ) from exc
         return {"ok": True}
 

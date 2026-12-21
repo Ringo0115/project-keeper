@@ -321,11 +321,43 @@ def slugify(text: str | None, fallback: str) -> str:
     return slug or "session"
 
 
+def managed_worktrees_root() -> Path:
+    """keeper 管理的 worktree 根目录：``~/.keeper/worktrees``。"""
+    return keeper_home() / "worktrees"
+
+
 def worktrees_home(project_id: str) -> Path:
     """keeper 自己创建的 worktree 放在 ``~/.keeper/worktrees/<project>``，
     永远不在仓库或项目目录里。"""
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", project_id or "project")
-    return keeper_home() / "worktrees" / safe
+    return managed_worktrees_root() / safe
+
+
+def _managed_path(path: str | os.PathLike[str]) -> str | None:
+    """解析后的路径必须位于受管 worktree 根目录内（不含根本身）。"""
+    try:
+        managed = managed_worktrees_root().resolve()
+        candidate = Path(path).expanduser().resolve()
+    except (OSError, RuntimeError):
+        return None
+    if candidate == managed or not _inside(candidate, managed):
+        return None
+    return str(candidate)
+
+
+def _anchor_from_path(path: str) -> str | None:
+    """从 checkout 自己的 git common dir 求主仓库目录，不信任 meta.repo。"""
+    common = (
+        _out(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+        or ""
+    ).strip()
+    if not common:
+        return None
+    anchor = (
+        os.path.dirname(common)
+        if os.path.basename(common) == ".git" else common
+    )
+    return anchor if os.path.isdir(anchor) else None
 
 
 def _branch_exists(cwd: str, branch: str) -> bool:
@@ -556,29 +588,46 @@ def discard_worktree(meta: dict) -> str:
 
     与 :func:`remove_worktree` 不同，这里**故意不要** clean/merged 检查：
     调用方是在“放弃这次运行”的明确动作里。主工作区不受影响。只接受
-    ``keeper: true`` 的记录，避免误删用户自己的 checkout。
+    ``keeper: true`` 且 ``path`` 位于受管 worktree 根目录内的记录，避免
+    误删用户自己的 checkout 或项目外目录。
+
+    monorepo 会话的 ``path`` 是 worktree 内的项目子目录：先通过
+    ``git rev-parse --show-toplevel`` 求真实 worktree 根，再移除整棵
+    worktree，避免只删子目录而留下 worktree 登记和分支。
     """
     if not isinstance(meta, dict) or meta.get("keeper") is not True:
         return "not_keeper"
     path = meta.get("path")
     if not isinstance(path, str) or not path.strip():
         return "missing"
-    path = os.path.abspath(path)
-    anchor = _worktree_anchor(meta)
-    if not os.path.isdir(path):
+    resolved = _managed_path(path)
+    if resolved is None:
+        return "refused"
+    if not os.path.isdir(resolved):
+        anchor = _worktree_anchor(meta)
         if anchor:
             run_git(anchor, "worktree", "prune")
         _drop_branch(anchor, meta.get("branch"))
         return "missing"
+
+    top = (_out(resolved, "rev-parse", "--show-toplevel") or "").strip()
+    if top:
+        root = _managed_path(top)
+        if root is None:
+            return "refused"
+    else:
+        root = resolved
+    # 主仓库锚点优先从 checkout 自己的 git 元数据求，不依赖可伪造的 meta.repo。
+    anchor = _anchor_from_path(root) or _worktree_anchor(meta)
     removed = False
     if anchor:
         result = run_git(
-            anchor, "worktree", "remove", "--force", path, timeout=ADD_TIMEOUT
+            anchor, "worktree", "remove", "--force", root, timeout=ADD_TIMEOUT
         )
         removed = result is not None and result.returncode == 0
     if not removed:
-        shutil.rmtree(path, ignore_errors=True)
-        removed = not os.path.exists(path)
+        shutil.rmtree(root, ignore_errors=True)
+        removed = not os.path.exists(root)
         if anchor:
             run_git(anchor, "worktree", "prune")
     if not removed:

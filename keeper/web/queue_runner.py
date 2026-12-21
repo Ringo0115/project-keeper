@@ -78,7 +78,8 @@ class ThreadApprover:
         current = {
             "tool_call_id": call_id,
             "tool_name": getattr(request, "tool", None),
-            "tool_args": {},
+            "tool_args": dict(getattr(request, "tool_args", None) or {}),
+            "detail": getattr(request, "detail", None) or "",
             "what": (
                 getattr(request, "summary", None)
                 or getattr(request, "tool", None)
@@ -154,7 +155,7 @@ class QueueRunner:
         self.root = Path(root).resolve()
         self.ws = ws_manager
         self.card_id = card_id
-        self.config = load_config(card_id=card_id)
+        self.config = load_config(card_id=card_id, root=self.root)
         # The chat panel's permission selector is the single user-facing
         # switch (D-031/D-033). Queue runs must follow it too; env
         # ``KEEPER_PERMISSION_MODE`` is only the fallback for runners created
@@ -278,7 +279,7 @@ class QueueRunner:
 
     def _apply_card(self, card_id: str | None) -> None:
         self.card_id = card_id
-        self.config = load_config(card_id=card_id)
+        self.config = load_config(card_id=card_id, root=self.root)
         self._pending_card_id = _NO_PENDING
 
     # ---------- permission mode ----------

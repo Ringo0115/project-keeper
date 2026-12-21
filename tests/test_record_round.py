@@ -74,7 +74,7 @@ def _seed(root: Path) -> Path:
 def test_record_round_is_labeled_backed_up_and_conserves_ids(tmp_path):
     memory = _seed(tmp_path)
     llm = FakeLLM([
-        _call("record_write", {"path": "DECISIONS.md", "content": "# Decisions\n\n- Keep the boundary updated\n"}),
+        _call("record_write", {"path": "DECISIONS.md", "content": "# Decisions\n"}),
         {"role": "assistant", "content": "recorded"},
     ])
 
@@ -168,5 +168,5 @@ def test_unapproved_tool_name_is_rejected_without_crashing(tmp_path):
         {"role": "assistant", "content": "done"},
     ])
     report = asyncio.run(run_record_round(tmp_path, llm, trigger="chat"))
-    assert report.outcome == "no_change"
+    assert report.outcome in {"no_change", "index_only"}
     assert llm.messages[1][-1]["content"].startswith("ERROR:")

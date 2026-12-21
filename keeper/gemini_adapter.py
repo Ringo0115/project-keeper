@@ -19,10 +19,11 @@ import json
 import re
 import time
 import uuid
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 from urllib.parse import urlparse
 
-from google.genai import types
+if TYPE_CHECKING:
+    from google.genai import types
 
 _IMAGE_OMITTED = "[image omitted: Gemini needs a data URL or file URI]"
 
@@ -33,6 +34,8 @@ _VERSIONED_BASE = re.compile(r"/v\d+(?:alpha|beta)?\d*$")
 
 def http_options(base_url: str | None, *, timeout_seconds: float = 600.0):
     """SDK HTTP options that keep a custom versioned base URL intact."""
+    from google.genai import types
+
     options: dict[str, Any] = {
         "base_url": base_url or None,
         "timeout": int(timeout_seconds * 1000),
@@ -76,6 +79,8 @@ def _text_of(content: Any) -> str:
 
 
 def _image_part(url: str) -> types.Part | None:
+    from google.genai import types
+
     if url.startswith("data:"):
         header, _, data = url.partition(",")
         mime = header[5:].split(";", 1)[0] or "image/png"
@@ -90,6 +95,8 @@ def _image_part(url: str) -> types.Part | None:
 
 
 def _user_parts(content: Any) -> list[types.Part]:
+    from google.genai import types
+
     if isinstance(content, str):
         return [types.Part(text=content)]
     if not isinstance(content, list):
@@ -138,6 +145,8 @@ def translate_messages_to_gemini(
     tools: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return ``system_instruction``, ``contents`` and ``tools`` for Gemini."""
+    from google.genai import types
+
     system_parts: list[str] = []
     contents: list[types.Content] = []
     call_names: dict[str, str] = {}

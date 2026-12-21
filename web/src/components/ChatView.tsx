@@ -1366,6 +1366,7 @@ interface PendingApproval {
   tool_name: string;
   tool_call_id: string;
   tool_args: Record<string, unknown>;
+  detail?: string;
   recent_activity: ChatMessageType[];
   reasoning?: string;
   resolved?: 'approved' | 'denied';
@@ -2304,6 +2305,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       tool_call_id?: string;
       tool_name?: string;
       tool_args?: Record<string, unknown>;
+      detail?: string;
       what?: string;
       recent_activity?: ChatMessageType[];
       reasoning?: string;
@@ -2338,6 +2340,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
             tool_name: result.tool_name ?? '',
             tool_call_id: result.tool_call_id!,
             tool_args: result.tool_args ?? {},
+            detail: result.detail,
             recent_activity: result.recent_activity ?? [],
             reasoning: result.reasoning,
             kind: result.kind,
@@ -3863,6 +3866,7 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
           tool_name: e.tool_name,
           tool_call_id: e.tool_call_id,
           tool_args: e.tool_args,
+          detail: e.detail,
           recent_activity: e.recent_activity,
           reasoning: e.reasoning,
           kind: e.kind,

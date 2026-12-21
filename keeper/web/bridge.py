@@ -138,7 +138,8 @@ class EventBridge:
                 "session_id": self.session_id,
                 "tool_call_id": data.get("call_id"),
                 "tool_name": data.get("tool"),
-                "tool_args": {},
+                "tool_args": data.get("tool_args") or {},
+                "detail": data.get("detail") or "",
                 "what": data.get("summary") or data.get("tool") or "tool",
                 "recent_activity": [],
                 "source": "management",
@@ -188,6 +189,7 @@ class EventBridge:
             "tool_name": tool_name,
             "tool_call_id": request_id,
             "tool_args": data.get("tool_input") or {},
+            "detail": data.get("detail") or "",
             "recent_activity": [],
             "source": source,
         }]

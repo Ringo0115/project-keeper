@@ -106,16 +106,12 @@ class WorkerSessionRuntime:
         self.working_root = self._resolve_working_root()
 
     def _resolve_working_root(self) -> Path:
+        from keeper.services import _working_root_from_meta
+
         worktree = getattr(self.session, "worktree", None)
-        path = worktree.get("path") if isinstance(worktree, dict) else None
-        if isinstance(path, str) and path:
-            try:
-                candidate = Path(path).resolve()
-            except OSError:
-                candidate = None
-            if candidate is not None and candidate.is_dir():
-                return candidate
-        return self.root
+        return _working_root_from_meta(
+            self.root, {"worktree": worktree} if isinstance(worktree, dict) else {}
+        )
 
     # ---------- session / lifecycle ----------
 
@@ -516,6 +512,7 @@ class WorkerSessionRuntime:
                 "tool_call_id": request_id,
                 "tool_name": event.data.get("tool_name"),
                 "tool_args": event.data.get("tool_input") or {},
+                "detail": event.data.get("detail") or "",
                 "what": event.data.get("tool_name") or "tool",
                 "recent_activity": [],
                 "source": self.agent,

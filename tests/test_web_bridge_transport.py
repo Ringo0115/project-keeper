@@ -31,6 +31,7 @@ def test_permission_request_maps_to_approval_request() -> None:
         "tool_name": "Bash",
         "tool_call_id": "req-1",
         "tool_args": {"command": "echo hi"},
+        "detail": "",
         "recent_activity": [],
         "source": "claude-code",
     }]

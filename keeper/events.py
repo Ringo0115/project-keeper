@@ -92,6 +92,7 @@ class ApprovalRequest(Event):
     tool: str = ""
     summary: str = ""
     detail: str = ""
+    tool_args: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass

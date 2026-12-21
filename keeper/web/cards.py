@@ -224,6 +224,36 @@ def register_card_routes(
         merged["base_url"] = base_url
         merged["protocol"] = protocol
         merged["provider"] = provider_id
+        # Moving a card to another endpoint/protocol/provider must never
+        # replay the stored key to that address: require the key again.
+        existing_provider_id = str(
+            existing.get("provider") or provider_catalog.CUSTOM
+        ).strip().lower()
+        try:
+            existing_base_url, existing_protocol = provider_catalog.resolve_endpoint(
+                existing_provider_id,
+                base_url=existing.get("base_url"),
+                protocol=existing.get("protocol") or existing.get("sdk"),
+            )
+        except ValueError:
+            existing_base_url = existing.get("base_url")
+            existing_protocol = str(
+                existing.get("protocol") or existing.get("sdk") or ""
+            ).strip().lower()
+        endpoint_changed = (
+            base_url != existing_base_url
+            or protocol != existing_protocol
+            or provider_id != existing_provider_id
+        )
+        supplied_key = changes.get("api_key")
+        if endpoint_changed and not (
+            isinstance(supplied_key, str) and supplied_key.strip()
+        ):
+            raise _coded(
+                400,
+                "reverify_required",
+                "Changing the endpoint requires re-entering the API key.",
+            )
         model = str(merged.get("model") or "").strip()
         if not model and provider.suggested_models:
             model = provider.suggested_models[0]

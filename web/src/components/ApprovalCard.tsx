@@ -21,6 +21,8 @@ interface ApprovalCardProps {
     tool_name: string;
     tool_call_id: string;
     tool_args: Record<string, unknown>;
+    /** Backend-rendered preview for the call (e.g. `$ <argv>\ncwd: ...`). */
+    detail?: string;
     recent_activity: Array<{ role: string; content: string | null }>;
     reasoning?: string;
     /** Spec 117 D4/D5: `"unsandboxed_run"` — the sandbox blocked `command`
@@ -46,12 +48,28 @@ interface ApprovalCardProps {
   askerName?: string;
 }
 
-function renderToolArgs(toolName: string, toolArgs: Record<string, unknown>, t: TFunc) {
+function shellDisplay(
+  toolArgs: Record<string, unknown>,
+  detail?: string,
+): string {
+  if (typeof detail === 'string' && detail.trim()) return detail;
+  if (Array.isArray(toolArgs.argv) && toolArgs.argv.length > 0) {
+    return toolArgs.argv.join(' ');
+  }
+  return String(toolArgs.command ?? '');
+}
+
+function renderToolArgs(
+  toolName: string,
+  toolArgs: Record<string, unknown>,
+  t: TFunc,
+  detail?: string,
+) {
   switch (toolName) {
     case 'shell':
       return (
         <code className="block text-caption font-mono bg-[#1a1a2e] text-green-400 rounded-lg p-3 overflow-x-auto whitespace-pre-wrap max-h-40">
-          {String(toolArgs.command ?? '')}
+          {shellDisplay(toolArgs, detail)}
         </code>
       );
     case 'read':
@@ -291,7 +309,7 @@ export default function ApprovalCard({
               )}
             </div>
           ) : (
-            renderToolArgs(approval.tool_name, approval.tool_args, t)
+            renderToolArgs(approval.tool_name, approval.tool_args, t, approval.detail)
           )}
         </details>
 

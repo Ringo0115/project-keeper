@@ -49,6 +49,10 @@ python -m uvicorn keeper.web.app:create_app --factory --port 8123
 ### 桌面安装包
 
 ```powershell
+python -m pip install -e ".[desktop-build]"
+cd web
+npm ci
+cd ..
 powershell -File scripts/build-desktop.ps1
 # 需要 Python 3.11+、Node 20+；安装包额外需要 Inno Setup 6
 ```

@@ -32,12 +32,12 @@ This distribution includes portions derived from other works:
     keeper/loop.py, keeper/message_queue.py.
     The full MIT permission notice is reproduced in ATTRIBUTION.md.
 
-  * The project page under web/src/vendor/project-page/ is a byte-identical
-    vendored copy from the Orbital plugin repository, commit 5017abe,
-    licensed under GPL-3.0-or-later and copyright 2026 Orbital Contributors.
-    That repository has no public URL; the copy was obtained through
-    Orbital's vendor directory. It is guarded by MANIFEST.json and is not
-    edited in this tree.
+  * The project page under web/src/vendor/project-page/ is vendored from
+    the Orbital plugin repository, commit 5017abe, licensed under
+    GPL-3.0-or-later and copyright 2026 Orbital Contributors, and locally
+    modified for keeper branding. That repository has no public URL; the
+    copy was obtained through Orbital's vendor directory. MANIFEST.json
+    records the current file hashes and guards this tree.
 
 keeper is an independent project and is not affiliated with, endorsed by,
 or sponsored by the Orbital or pi-agent projects.

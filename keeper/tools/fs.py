@@ -28,6 +28,10 @@ MAX_OUTPUT_BYTES = 50 * 1024
 
 IGNORED_DIRS = DEFAULT_IGNORED_DIRS
 PROTECTED_WRITE_DIRS = {".git", ".agent", "keeper"}
+_PROTECTED_WRITE_DIRS_NORM = frozenset(
+    os.path.normcase(name) for name in PROTECTED_WRITE_DIRS
+)
+_GIT_DIR_NORM = os.path.normcase(".git")
 
 DEFAULT_MAX_ENTRIES = 200
 HARD_MAX_ENTRIES = 1000
@@ -97,15 +101,21 @@ def _relative_posix(root: Path, path: Path) -> str:
 def ensure_writable(root: Path, path: Path, raw_path: str) -> str | None:
     """受保护目录内的目标返回错误文本，否则 ``None``。
 
-    ``full-access`` / 额外可写根下的根外路径不受根内保护目录约束（与旧
-    ``write_file`` 的行为一致）。
+    目录名按 ``os.path.normcase`` 规范化比较：Windows 的大小写变体
+    （``.AGENT`` / ``Keeper`` / ``.GIT``）同样受保护；任意嵌套层级的
+    ``.git`` 段也拒绝写入。``full-access`` / 额外可写根下的根外路径不受
+    根内保护目录约束（与旧 ``write_file`` 的行为一致）。
     """
     try:
         rel = path.relative_to(Path(root).resolve())
     except ValueError:
         return None
-    if rel.parts and rel.parts[0] in PROTECTED_WRITE_DIRS:
-        return f"refusing to write inside '{rel.parts[0]}': {raw_path}"
+    parts = rel.parts
+    if parts and os.path.normcase(parts[0]) in _PROTECTED_WRITE_DIRS_NORM:
+        return f"refusing to write inside '{parts[0]}': {raw_path}"
+    for part in parts:
+        if os.path.normcase(part) == _GIT_DIR_NORM:
+            return f"refusing to write inside '.git': {raw_path}"
     return None
 
 

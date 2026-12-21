@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "keeper"
-version = "0.4.0"
+version = "0.5.0"
 description = "项目级持久化 Agent（桌面 / Web / CLI）"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -39,6 +39,9 @@ cloud = [
     "psycopg[binary]>=3.1",
     "celery>=5.4",
     "pydantic>=2.0",
+]
+desktop-build = [
+    "pyinstaller>=6",
 ]
 
 [project.urls]

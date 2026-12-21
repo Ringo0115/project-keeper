@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from dotenv import load_dotenv
 
@@ -110,6 +111,7 @@ def load_config(
     max_steps: int | None = None,
     card_id: str | None = None,
     permission_mode: str | None = None,
+    root: Path | str | None = None,
 ) -> Config:
     """显式参数 > 用户在设置页配的卡片 > 环境变量 > 默认值（D-030）。
 
@@ -117,8 +119,19 @@ def load_config(
     card, that card is what runs. ``.env`` is only the starting value, used
     while no card exists. ``card_id`` is a project's chosen card; a
     missing/deleted one falls back to the global default.
+
+    With ``root`` the project's own ``<root>/.env`` is loaded (when present);
+    without it the current working directory's ``.env`` is used. Real
+    environment variables still win over ``.env`` (``override=False``). The
+    package source directory is never searched, so a developer checkout's
+    ``.env`` cannot leak into unrelated projects.
     """
-    load_dotenv()
+    if root is not None:
+        env_path = Path(root).expanduser() / ".env"
+    else:
+        env_path = Path.cwd() / ".env"
+    if env_path.is_file():
+        load_dotenv(env_path, override=False)
     api_key = os.getenv("KEEPER_API_KEY") or os.getenv("DEEPSEEK_API_KEY") or ""
     base_url = (os.getenv("KEEPER_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
     model_name = model or os.getenv("KEEPER_MODEL") or DEFAULT_MODEL

@@ -155,7 +155,7 @@ def memory_payload(project: Project) -> dict[str, Any]:
     """Only the memory block: the usage page needs this without re-reading
     every session title the full context payload also builds."""
     root = Path(project.root)
-    context_window = load_config().context_window
+    context_window = load_config(root=root).context_window
     files = [
         _memory_file(root, key, file_name, internal_key, context_window)
         for key, file_name, internal_key in _MEMORY_FILES

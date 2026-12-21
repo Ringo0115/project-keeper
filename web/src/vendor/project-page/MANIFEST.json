@@ -1,5 +1,5 @@
 {
-  "about": "Written by scripts/sync_project_page.py. Do not edit this folder: edit web/src/project-page/ in the upstream plugin repo, then run the script again.",
+  "about": "Vendored from the Orbital plugin repository at commit 5017abe876521cefe01f14b5c82383d34a6b81fa, locally modified for keeper branding. Hashes reflect the current files in this tree; do not edit by hand.",
   "plugin_repo": "upstream",
   "source": "web/src/project-page",
   "commit": "5017abe876521cefe01f14b5c82383d34a6b81fa",
@@ -12,23 +12,23 @@
     },
     {
       "path": "ProjectPage.tsx",
-      "sha256": "855b5904db5dc6d9135aec8a5555d2bcb0fa46c6e0d7b34b18b3149534cfc0aa",
-      "bytes": 21874
+      "sha256": "3bd278dbec0efa7265d3a9c631eb01c106a859fadcb22964f3fe1e2bbb0eb3d1",
+      "bytes": 21873
     },
     {
       "path": "README.md",
-      "sha256": "61ac89af652d14a9b5215b9061b422c347b9249b7dc0a107db66fbbd7ace0540",
-      "bytes": 7494
+      "sha256": "dc51cb007e8b09360e5f558b12cf772e7440f9c8d5512757128ea5d49dfb0780",
+      "bytes": 7476
     },
     {
       "path": "Tree.tsx",
-      "sha256": "f2efd4c86f70deaebe2a0329c9d50952f2450c815e63cbfcacfa9b521ac3f546",
-      "bytes": 12396
+      "sha256": "cd6c6a082e662b2d1fd038899bd89dcbbce9af226cd0fedbccafe573762c7507",
+      "bytes": 12395
     },
     {
       "path": "agents.ts",
-      "sha256": "9dfd1c9f0c35bc79d1a1222436ef7e9828f048e0b0979b62b786c7199a790ff0",
-      "bytes": 1342
+      "sha256": "b4ee3dfa5813220392daa98a3539ac1efcba5dd5672f8fa6808e2e7dbe29fa5d",
+      "bytes": 1340
     },
     {
       "path": "bits.ts",
@@ -37,8 +37,8 @@
     },
     {
       "path": "canopy/agents.ts",
-      "sha256": "038463bcf3801085d8dad3f7cf92466feebb4a218d58b5edbb9f3a6a5cefee7c",
-      "bytes": 8732
+      "sha256": "d2e0a2a245562912a83a5694716779b4721bad52364c069c74ae8896d1cc689f",
+      "bytes": 8729
     },
     {
       "path": "canopy/layouts.ts",
@@ -72,8 +72,8 @@
     },
     {
       "path": "data.ts",
-      "sha256": "64537d407c7815fb9624368609a517cd09463f9dbbbf0ae21df488d271ca6a73",
-      "bytes": 3477
+      "sha256": "8e5d96a12a261b76ccd8bc03307d548983442e025f528db9725a97b25b64b37f",
+      "bytes": 3476
     },
     {
       "path": "host.ts",
@@ -87,8 +87,8 @@
     },
     {
       "path": "model.ts",
-      "sha256": "bc8da07fdddcd5e61407685520667754cd2fd0e21e97fd895c4388b785164132",
-      "bytes": 11097
+      "sha256": "7b26842d298368a4550cb7f0e78c61661639854d96e9e6e43725deb8141659c5",
+      "bytes": 11096
     },
     {
       "path": "orbit/choice.ts",
@@ -132,13 +132,13 @@
     },
     {
       "path": "orbit/scale.ts",
-      "sha256": "a936bfe08daa2d757dd3cb6aa48ee9a3271f0e45b9549bf157da8217092a5321",
-      "bytes": 1956
+      "sha256": "59a35efaea628b016179b76d177c32ba5f0316ed260f6aa2d8209f75c7a2c129",
+      "bytes": 1955
     },
     {
       "path": "orbit/sphere.ts",
-      "sha256": "2546014adf82810bfccef6bcfd3d63953dcedbf973f76c50585dfa90c4457ca0",
-      "bytes": 7357
+      "sha256": "6e10e57dbbef6ab0bc21376af2cb3f9d2caf8cae9841ce520605178a24319db2",
+      "bytes": 7356
     },
     {
       "path": "orbit/strip.ts",
@@ -167,8 +167,8 @@
     },
     {
       "path": "sample.json",
-      "sha256": "5231ad2b80f42673b715db9b95ca359e384755809e43805332a79435751477d9",
-      "bytes": 2925
+      "sha256": "076feaba4a5d99bf3608a7c23864a25113e55b6edf5cfdcdd399210f91592be2",
+      "bytes": 2923
     },
     {
       "path": "strings.ts",
@@ -177,8 +177,8 @@
     },
     {
       "path": "tests/galaxy.test.ts",
-      "sha256": "a5ec5e31fca846d6c215183259e38bb2742056ae5a1f9f7bf571afbade712823",
-      "bytes": 13056
+      "sha256": "873805f30e6f1b9aea9455090db7612ffaf4686323b65354cb2edf1b5cc48d95",
+      "bytes": 13054
     },
     {
       "path": "tests/harness.ts",
@@ -187,13 +187,13 @@
     },
     {
       "path": "tests/layouts.test.ts",
-      "sha256": "da96ff9c2ecf8bd1cfd9a614415b0d8341de084a1c43918566ae8ebfe0c70e48",
-      "bytes": 15764
+      "sha256": "4719d5d0b434f59fc7db5ec6e4009f1e8e6470ca02240004fac40c9dc1bd13af",
+      "bytes": 15762
     },
     {
       "path": "tests/model.test.ts",
-      "sha256": "12a731bce92be236013ebed3449c2537a467442fadb96379b88f636e1b4d5b7a",
-      "bytes": 16041
+      "sha256": "54153fe00d369177d96855c3633c5fe84ba5676a04d3ed817efecc36193943e3",
+      "bytes": 16029
     },
     {
       "path": "tests/roots.test.ts",

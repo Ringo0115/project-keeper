@@ -2,8 +2,8 @@
 # Copyright (C) 2026 keeper contributors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# keeper desktop build — mirrors keeper's scripts/build-desktop.sh
-# (SPA copy step from line 26: the frozen app resolves web/ next to the exe).
+# keeper desktop build — SPA copy step (the frozen app resolves web/ next to
+# the exe).
 # Run from anywhere: powershell -File scripts/build-desktop.ps1
 #
 # PowerShell 5.1 does not stop on a native executable's non-zero exit code
@@ -42,11 +42,22 @@ if (-not (Get-Command $Python -ErrorAction SilentlyContinue)) {
     throw "Python not found: '$Python'. Pass -Python <path> or set KEEPER_PYTHON."
 }
 & $Python -c "import PyInstaller"
-Assert-NativeSuccess "PyInstaller import check"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "PyInstaller is not installed for '$Python'." -ForegroundColor Yellow
+    Write-Host 'Install desktop build dependencies with: pip install -e ".[desktop-build]"'
+    Assert-NativeSuccess "PyInstaller import check"
+}
 Write-Host "Using Python: $Python"
 
 # 1. Build the React SPA
 if (Get-Command npm -ErrorAction SilentlyContinue) {
+    if (-not (Test-Path "web/node_modules") -or -not (Test-Path "web/node_modules/.bin/tsc.cmd")) {
+        Write-Host "Installing web dependencies (npm ci)..."
+        Push-Location web
+        npm ci
+        Assert-NativeSuccess "npm ci"
+        Pop-Location
+    }
     Write-Host "[1/4] Building React SPA..."
     Push-Location web
     npm run build

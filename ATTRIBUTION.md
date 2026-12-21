@@ -135,8 +135,9 @@ SOFTWARE.
 
 ## Orbital plugin — vendored project page
 
-`web/src/vendor/project-page/` is a byte-identical vendored copy of the
-project-page component from the Orbital plugin repository.
+`web/src/vendor/project-page/` is vendored from the project-page
+component of the Orbital plugin repository, with local modifications for
+keeper branding.
 
 - License: GPL-3.0-or-later
 - Copyright: 2026 Orbital Contributors
@@ -144,9 +145,10 @@ project-page component from the Orbital plugin repository.
 - That repository has no public URL. The copy was obtained through
   Orbital's vendor directory.
 
-The copy is guarded by `MANIFEST.json` (SHA-256 per file) and is not edited
-in keeper; its files carry the SPDX GPL identifier. Update it with the
-upstream sync script, never by hand.
+The copy is guarded by `MANIFEST.json` (SHA-256 and byte size per file,
+reflecting the current keeper-modified tree); its files carry the SPDX GPL
+identifier. Do not edit the copy by hand; whenever a vendored file changes,
+recompute its entry in `MANIFEST.json`.
 
 ## Design references (no copied code)
 

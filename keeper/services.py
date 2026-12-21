@@ -388,24 +388,136 @@ def _valid_session_id(session_id: Any) -> str:
     return session_id
 
 
-def _working_root_from_meta(root: Path, meta: dict[str, Any]) -> Path:
+def _path_key(path: str | os.PathLike[str]) -> str:
+    return os.path.normcase(os.path.realpath(path))
+
+
+def _same_path(
+    left: str | os.PathLike[str], right: str | os.PathLike[str]
+) -> bool:
+    return _path_key(left) == _path_key(right)
+
+
+def _path_within(
+    child: str | os.PathLike[str], parent: str | os.PathLike[str]
+) -> bool:
+    child_key = _path_key(child)
+    parent_key = _path_key(parent).rstrip(os.sep)
+    return child_key == parent_key or child_key.startswith(
+        parent_key + os.sep
+    )
+
+
+def _worktree_path_problem(
+    root: Path, worktree: dict[str, Any]
+) -> tuple[Path | None, str]:
+    """校验会话 meta 的 ``worktree``；返回 ``(解析路径, 问题)``。
+
+    合法路径位于项目根内，或位于受管 worktree 根目录且确实是本项目仓库
+    ``git worktree list`` 登记的工作树；声明了 ``repo`` 时必须与项目仓库
+    toplevel 一致（monorepo 时是仓库根，而不是项目子目录）。
+    """
+    raw = worktree.get("path")
+    if not isinstance(raw, str) or not raw.strip():
+        return None, "worktree path is empty"
+    try:
+        candidate = Path(raw).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        return None, f"cannot resolve worktree path: {exc}"
+
+    managed_root = worktrees.managed_worktrees_root()
+    try:
+        managed = managed_root.resolve()
+    except (OSError, RuntimeError, ValueError):
+        managed = managed_root
+    inside_project = _path_within(candidate, root)
+    inside_managed = (
+        not _same_path(candidate, managed)
+        and _path_within(candidate, managed)
+    )
+    if not inside_project and not inside_managed:
+        return None, (
+            "worktree path is outside the project root and managed "
+            f"worktrees: {raw}"
+        )
+
+    repo = worktrees.repo_info(root)
+    declared_repo = worktree.get("repo")
+    if isinstance(declared_repo, str) and declared_repo.strip():
+        if repo is None:
+            return None, (
+                "worktree declares a repo but the project is not a git repository"
+            )
+        if not _same_path(declared_repo, repo.toplevel):
+            return None, (
+                f"worktree repo {declared_repo!r} does not match the project "
+                f"repository {repo.toplevel!r}"
+            )
+    if inside_managed and repo is None:
+        return None, (
+            "managed worktree requires the project to be a git repository"
+        )
+
+    if repo is not None and candidate.is_dir():
+        result = worktrees.run_git(candidate, "rev-parse", "--show-toplevel")
+        toplevel = (
+            (result.stdout or "").strip()
+            if result is not None and result.returncode == 0
+            else ""
+        )
+        if not toplevel:
+            return None, f"worktree path is not inside a git checkout: {raw}"
+        if not _path_within(candidate, toplevel):
+            return None, f"worktree path is outside its checkout: {raw}"
+        registered = {
+            _path_key(item["root"])
+            for item in worktrees.list_worktrees(repo.toplevel)
+            if item.get("root")
+        }
+        if _path_key(toplevel) not in registered:
+            return None, (
+                f"worktree checkout {toplevel!r} is not registered in the "
+                "project repository"
+            )
+    return candidate, ""
+
+
+def _working_root_from_meta(
+    root: Path, meta: dict[str, Any], *, strict: bool = False
+) -> Path:
     root = Path(root).resolve()
     worktree = meta.get("worktree")
-    path = worktree.get("path") if isinstance(worktree, dict) else None
-    if isinstance(path, str) and path:
-        try:
-            candidate = Path(path).resolve()
-        except OSError:
-            candidate = None
-        if candidate is not None and candidate.is_dir():
-            return candidate
+    if not isinstance(worktree, dict):
+        return root
+    try:
+        candidate, problem = _worktree_path_problem(root, worktree)
+    except Exception as exc:
+        if strict:
+            raise ServiceError(
+                f"invalid worktree: {type(exc).__name__}: {exc}",
+                code="invalid_worktree",
+            ) from exc
+        return root
+    if problem:
+        if strict:
+            raise ServiceError(
+                f"invalid worktree: {problem}", code="invalid_worktree"
+            )
+        return root
+    if candidate is not None and candidate.is_dir():
+        return candidate
     return root
 
 
 def session_working_root(
     root: Path, session_id: str, *, strict: bool = False
 ) -> Path:
-    """会话实际改代码的目录：worktree 存在时是它，否则项目根。"""
+    """会话实际改代码的目录：worktree 存在时是它，否则项目根。
+
+    ``strict=True`` 时，越界 / 未登记 / repo 不一致的 worktree meta 直接
+    抛 :class:`ServiceError`，绝不回退或在伪造目录里跑验收；非严格模式
+    回退项目根。
+    """
     session_id = _valid_session_id(session_id)
     path = _session_file(root, session_id)
     if not path.is_file():
@@ -422,7 +534,7 @@ def session_working_root(
                 f"cannot read session meta: {session_id}", code="invalid"
             ) from None
         return Path(root).resolve()
-    return _working_root_from_meta(root, meta)
+    return _working_root_from_meta(root, meta, strict=strict)
 
 
 def task_working_root(root: Path, task: Task) -> Path:
@@ -455,6 +567,19 @@ def complete_task_verified(
     CompleteTaskTool 与 MCP ``complete_task`` 都调用这里；验收失败时不会
     写 done，而是按阶段 1 的判定返回 retry / blocked。
     """
+    try:
+        task = store.get(task_id)
+    except TaskStoreError as exc:
+        return TaskCompletion(False, "error", str(exc))
+    if task is None:
+        return TaskCompletion(False, "error", f"任务不存在: {task_id}")
+    if task.status != "running":
+        return TaskCompletion(
+            False,
+            "error",
+            f"任务 {task_id} 当前状态为 {task.status}，只有 running 任务可以标记完成",
+        )
+
     note = ""
     if project is not None:
         try:
@@ -526,7 +651,18 @@ def complete_task(
     task = store.get(task_id)
     if task is None:
         raise ServiceError(f"任务不存在: {task_id}", code="not_found")
+    if task.status != "running":
+        raise ServiceError(
+            f"任务 {task_id} 当前状态为 {task.status}，只有 running 任务可以标记完成",
+            code="invalid",
+        )
     project = _registered_project_strict(root)
+    if project is None:
+        raise ServiceError(
+            f"项目未注册：{root}；请先运行 keeper project register {root}"
+            "（project is not registered）",
+            code="not_registered",
+        )
     working_root = task_working_root(root, task)
     result = complete_task_verified(
         project,
@@ -749,6 +885,19 @@ def _restorable_worktree(root: Path, session_id: str) -> dict[str, Any]:
     if not isinstance(worktree, dict) or worktree.get("keeper") is not True:
         raise ServiceError(
             "no keeper worktree for this session", code="no_worktree"
+        )
+    # 提议 / 实际删除前都先校验 meta：伪造的 worktree.path 不能进入
+    # discard_worktree，更不能删项目外目录。
+    try:
+        _, problem = _worktree_path_problem(root.resolve(), worktree)
+    except Exception as exc:
+        raise ServiceError(
+            f"invalid worktree: {type(exc).__name__}: {exc}",
+            code="invalid_worktree",
+        ) from exc
+    if problem:
+        raise ServiceError(
+            f"invalid worktree: {problem}", code="invalid_worktree"
         )
     path = worktree.get("path")
     if isinstance(path, str):

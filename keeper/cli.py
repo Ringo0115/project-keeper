@@ -13,7 +13,11 @@ import sys
 import threading
 from itertools import chain
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import TYPE_CHECKING, Any, Callable, Iterable
+
+if TYPE_CHECKING:
+    from keeper.llm import ChatClient
+    from keeper.loop import AgentLoop
 
 from keeper import __version__
 from keeper import worktrees
@@ -42,9 +46,7 @@ from keeper.events import (
     ToolCallEvent,
     ToolResultEvent,
 )
-from keeper.llm import ChatClient, create_client
 from keeper.locate_answer import LocateAnswerError, parse_locate_answer
-from keeper.loop import AgentLoop
 from keeper.projects import (
     UNSET,
     RegistryError,
@@ -295,9 +297,9 @@ def _manager_main(argv: list[str]) -> int:
     if not root.is_dir():
         print(f"error: root is not a directory: {root}", file=sys.stderr)
         return 2
-    config = load_config(model=args.model, max_steps=args.max_steps)
+    config = load_config(model=args.model, max_steps=args.max_steps, root=root)
     if not config.api_key:
-        print(_api_key_error(), file=sys.stderr)
+        print(_api_key_error(root), file=sys.stderr)
         return 2
     session = Session.create(root, config.model)
     llm = _make_llm(config)
@@ -327,6 +329,8 @@ def _manager_main(argv: list[str]) -> int:
                  llm=llm,
                  max_steps=config.max_steps,
              )]
+    from keeper.loop import AgentLoop
+
     loop = AgentLoop(llm=llm, registry=Registry(tools), session=session, root=root,
                      max_steps=config.max_steps, approver=approver,
                      permission_mode=config.permission_mode,
@@ -542,6 +546,13 @@ def _task_events(changes: Iterable) -> list[TaskEvent]:
     ]
 
 
+def create_client(*args: Any, **kwargs: Any) -> ChatClient:
+    """惰性代理：避免顶层导入 keeper.llm（模块级仍可被测试 monkeypatch）。"""
+    from keeper.llm import create_client as _create_client
+
+    return _create_client(*args, **kwargs)
+
+
 def _make_llm(config: Config) -> ChatClient:
     # A keyless local endpoint (Ollama, LM Studio) is a valid custom card;
     # the SDKs still want a non-empty string, so send a conventional dummy.
@@ -580,11 +591,13 @@ def _make_llm(config: Config) -> ChatClient:
     return client
 
 
-def _api_key_error() -> str:
+def _api_key_error(root: Path | None = None) -> str:
+    env_path = (Path(root).expanduser() if root is not None else Path.cwd()) / ".env"
     return (
         "error: 没有找到 API key。\n"
-        "请在项目根目录创建 .env（参考 .env.example），"
-        "或设置环境变量 KEEPER_API_KEY / DEEPSEEK_API_KEY。"
+        f"请在项目根目录的 .env 文件（{env_path}，参考 .env.example）中设置 "
+        "KEEPER_API_KEY，或设置环境变量 KEEPER_API_KEY / DEEPSEEK_API_KEY；"
+        "也可以在 Web 界面「设置 → 模型服务 → 添加模型服务」添加凭据卡。"
     )
 
 
@@ -742,7 +755,7 @@ def _execute_task_worker(
     try:
         if spec.kind == "built-in":
             if not config.api_key:
-                print(_api_key_error(), file=sys.stderr)
+                print(_api_key_error(root), file=sys.stderr)
                 return 2
             llm = _make_llm(config)
         record = run_task_worker(
@@ -884,14 +897,16 @@ def _task_main(argv: list[str]) -> int:
         except WorkerError as exc:
             print(f"error: {exc}", file=sys.stderr)
             return 2
-        config = load_config(model=args.model, max_steps=args.max_steps)
+        config = load_config(
+            model=args.model, max_steps=args.max_steps, root=root
+        )
         return _execute_task_worker(
             root, store, task, config, worker_slug, retry=True,
             no_tidy=args.no_tidy,
         )
 
     # run
-    config = load_config(model=args.model, max_steps=args.max_steps)
+    config = load_config(model=args.model, max_steps=args.max_steps, root=root)
     no_tidy = args.no_tidy
 
     if args.id:
@@ -919,7 +934,7 @@ def _task_main(argv: list[str]) -> int:
         )
 
     if not config.api_key:
-        print(_api_key_error(), file=sys.stderr)
+        print(_api_key_error(root), file=sys.stderr)
         return 2
 
     _startup_tidy_hint(
@@ -1489,7 +1504,7 @@ def _memory_main(argv: list[str]) -> int:
         print(f"error: root is not a directory: {root}", file=sys.stderr)
         return 2
 
-    config = load_config(model=args.model)
+    config = load_config(model=args.model, root=root)
     context_window = config.context_window
 
     if args.check:
@@ -1506,7 +1521,7 @@ def _memory_main(argv: list[str]) -> int:
         return 0
 
     if not config.api_key:
-        print(_api_key_error(), file=sys.stderr)
+        print(_api_key_error(root), file=sys.stderr)
         return 2
 
     llm = _make_llm(config)
@@ -1651,9 +1666,10 @@ def _chat_main(argv: list[str]) -> int:
         model=args.model,
         max_steps=args.max_steps,
         permission_mode=args.permission_mode,
+        root=root,
     )
     if not config.api_key:
-        print(_api_key_error(), file=sys.stderr)
+        print(_api_key_error(root), file=sys.stderr)
         return 2
 
     no_tidy = args.no_tidy
@@ -1694,6 +1710,8 @@ def _chat_main(argv: list[str]) -> int:
         input_pause=input_pause,
         keyboard_lock=keyboard_lock,
     )
+    from keeper.loop import AgentLoop
+
     loop = AgentLoop(
         llm=llm,
         registry=registry,

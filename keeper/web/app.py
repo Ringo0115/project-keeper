@@ -60,6 +60,7 @@ from keeper.web.history import read_left_off, read_messages, resolve_session_pat
 from keeper.web.history_routes import register_history_routes
 from keeper.web.live_models import augment_sub_agents
 from keeper.web.platform import register_platform_routes
+from keeper.web.net_guard import WebSecurityMiddleware, websocket_rejection
 from keeper.web.pinned_memory import PinnedMemoryCoordinator
 from keeper.web.queue import queue_item, queue_snapshot
 from keeper.web.usage import project_usage_payload
@@ -141,7 +142,7 @@ def _tree_from_file(path: Path) -> dict:
 
 def _project_payload(project) -> dict:
     try:
-        config = load_config(card_id=project.card_id)
+        config = load_config(card_id=project.card_id, root=project.root)
         manager_ready = bool(config.api_key) or config.api_key_source == "card"
     except Exception:
         manager_ready = False
@@ -400,6 +401,9 @@ def create_app() -> FastAPI:
                 service.stop()
 
     app = FastAPI(title="keeper", version="2.0", lifespan=_lifespan)
+    # Host / Origin / Content-Type guard for the browser-facing API. Pure ASGI
+    # middleware: it inspects headers only and never reads or buffers a body.
+    app.add_middleware(WebSecurityMiddleware)
     ws_manager = WebSocketManager()
 
     # Agent-held connectors (the MCP servers a pinned Claude/Codex session
@@ -411,6 +415,12 @@ def create_app() -> FastAPI:
     # 8. WebSocket endpoint
     @app.websocket("/ws")
     async def websocket_endpoint(websocket: WebSocket):
+        # Browser WebSockets are not covered by the HTTP middleware and are
+        # exempt from the same-origin policy: refuse a foreign Host / Origin
+        # before accepting so no subscription or event reaches the caller.
+        if websocket_rejection(websocket.headers) is not None:
+            await websocket.close(code=1008)
+            return
         await websocket.accept()
         ws_manager.connect(websocket)
 
@@ -1341,8 +1351,8 @@ def create_app() -> FastAPI:
     # a confidently wrong number.
     @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/context")
     async def session_context(project_id: str, session_id: str):
-        _project(project_id)
-        config = load_config()
+        project = _project(project_id)
+        config = load_config(root=project.root)
         runtime = runtimes.get_session(project_id, session_id)
         used = None
         if runtime is not None:

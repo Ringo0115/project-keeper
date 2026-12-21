@@ -11,16 +11,14 @@ import hashlib
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
-import anthropic
 import httpx
-import openai
-from google import genai
-from google.genai import errors as genai_errors
-from google.genai import types as genai_types
 
 from keeper import __version__
+
+if TYPE_CHECKING:
+    from google.genai import types as genai_types
 from keeper.anthropic_adapter import (
     translate_messages_to_anthropic,
     translate_response_to_openai,
@@ -227,6 +225,8 @@ class LLMResponse:
 
 def _classify_error(exc: Exception) -> None:
     """按 keeper provider 层的分类将 SDK 异常转为 LLMError。"""
+    import openai
+
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         raise LLMError("Request timed out") from exc
 
@@ -402,6 +402,8 @@ class LLMClient:
         self._session_affinity_format = session_affinity_format
         self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
         # Official SDK retry policy (two automatic retries) follows keeper.
+        import openai
+
         self._client = openai.AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -426,6 +428,8 @@ class LLMClient:
         stream: bool = False,
         on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
+        import openai
+
         prompt_cache_key, prompt_cache_retention = _chat_cache_fields(
             cache=cache,
             session_id=session_id,
@@ -613,6 +617,8 @@ class AnthropicClient:
         self._supports_cache_control_on_tools = supports_cache_control_on_tools
         self._session_affinity_format = session_affinity_format
         self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
+        import anthropic
+
         self._client = anthropic.AsyncAnthropic(
             base_url=_anthropic_base_url(base_url),
             api_key=api_key,
@@ -637,6 +643,8 @@ class AnthropicClient:
         stream: bool = False,
         on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
+        import anthropic
+
         # Anthropic 协议没有 prompt_cache_key 一类的字段；session_id 通过
         # 兼容网关的亲和头使用（见 _session_affinity_headers）。
         translated = translate_messages_to_anthropic(
@@ -720,6 +728,8 @@ class AnthropicClient:
         首个 ``content_block_delta`` 的 text/thinking 就是 decode 的起点；
         tool-only 的响应没有文本块，速度读数按口径隐藏。
         """
+        import anthropic
+
         first_token_at: float | None = None
         try:
             async with client.messages.stream(**kwargs) as stream:
@@ -796,6 +806,8 @@ class ResponsesClient:
         self._supports_explicit_prompt_cache_mode = supports_explicit_prompt_cache_mode
         self._session_affinity_format = session_affinity_format
         self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
+        import openai
+
         self._client = openai.AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -820,6 +832,8 @@ class ResponsesClient:
         stream: bool = False,
         on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
+        import openai
+
         translated = translate_messages_to_responses(messages, tools)
         kwargs: dict[str, Any] = {
             "model": self._model,
@@ -900,6 +914,8 @@ class ResponsesClient:
         on_text_delta: Callable[[str], None] | None = None,
     ) -> LLMResponse:
         """Consume the event stream, keeping the completed response object."""
+        import openai
+
         first_token_at: float | None = None
         final: Any = None
         try:
@@ -949,6 +965,8 @@ class ResponsesClient:
 
 
 def _classify_gemini_error(exc: Exception) -> None:
+    from google.genai import errors as genai_errors
+
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
         raise LLMError("Request timed out") from exc
     if isinstance(exc, genai_errors.APIError):
@@ -987,6 +1005,8 @@ class GeminiClient:
         self._temperature = temperature
         self._max_tokens = max_tokens
         self._reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
+        from google import genai
+
         self._client = genai.Client(
             api_key=api_key or "not-needed",
             http_options=gemini_http_options(base_url, timeout_seconds=timeout),
@@ -1001,6 +1021,8 @@ class GeminiClient:
         temperature: float | None,
         max_tokens: int | None,
     ) -> genai_types.GenerateContentConfig:
+        from google.genai import types as genai_types
+
         kwargs: dict[str, Any] = {
             "max_output_tokens": max_tokens or self._max_tokens,
             # keeper owns the tool loop; the SDK must not execute calls itself.

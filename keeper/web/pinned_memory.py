@@ -45,7 +45,7 @@ def _default_record(project_id: str, root: Path, session_id: str) -> None:
         card_id = project.card_id if project is not None else None
     except Exception:
         card_id = None
-    config = load_config(card_id=card_id)
+    config = load_config(card_id=card_id, root=root)
     if not getattr(config, "memory_auto", True):
         return
     llm = _make_llm(config)

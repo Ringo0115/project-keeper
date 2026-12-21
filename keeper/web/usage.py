@@ -334,7 +334,7 @@ def project_usage_payload(project: Project) -> dict[str, Any]:
     except (OSError, ValueError):
         pricing = {}
     try:
-        config = load_config(card_id=project.card_id)
+        config = load_config(card_id=project.card_id, root=project.root)
         provider_hint = config.provider_id or config.provider or ""
     except Exception:
         provider_hint = ""

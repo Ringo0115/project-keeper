@@ -1156,6 +1156,7 @@ class AgentLoop:
                     tool=name,
                     summary=verdict.summary,
                     detail=verdict.detail,
+                    tool_args=args,
                 )
                 yield request
                 approved, reason = await self._confirm(request)

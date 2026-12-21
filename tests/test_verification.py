@@ -622,7 +622,9 @@ def test_complete_task_unconfigured_project_behaviour_unchanged(tmp_path: Path):
 
 def test_run_task_once_verifies_in_worktree_working_root(tmp_path: Path):
     root = tmp_path / "repo"
-    work = tmp_path / "worktree"
+    # 会话 meta 的 worktree 路径现在必须落在项目根或受管 worktree 根内
+    # （P1-28）；这里用项目内目录模拟会话工作区，只验证验收 cwd 跟随它。
+    work = root / "worktree"
     root.mkdir()
     work.mkdir()
     (work / "marker.txt").write_text("IN-WORKTREE", encoding="utf-8")
