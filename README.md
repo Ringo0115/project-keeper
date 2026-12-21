@@ -42,6 +42,19 @@ python -m keeper mcp --root /path/to/project
 python -m keeper mcp --root /path/to/project --transport streamable-http --port 8765
 ```
 
+Example MCP client config (e.g. Claude Code `.mcp.json` or Codex MCP config):
+
+```json
+{
+  "mcpServers": {
+    "keeper": {
+      "command": "python",
+      "args": ["-m", "keeper", "mcp", "--root", "/path/to/project"]
+    }
+  }
+}
+```
+
 - **Resources exposed**: `keeper://memory/{decisions,lessons,project_state,index}`, `keeper://tasks/active`, `keeper://tasks/recent-failures`.
 - **Safe write boundary**: External agents can read memory, query/update task status, trigger verification, and inspect worktrees. Mutating project memory, changing verification config, or rolling back a session worktree only creates a pending proposal for human review:
   ```bash
@@ -110,6 +123,8 @@ Open <http://127.0.0.1:8123>.
 | **Mobile Access** | Access your desktop instance over Tailscale serve without public ports or cloud relays |
 
 ## How Project Memory Works
+
+<p align="center"><img src="assets/architecture.svg" alt="keeper architecture" width="900"></p>
 
 Human-readable memory lives under `<project-root>/keeper/`:
 

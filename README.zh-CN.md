@@ -42,6 +42,19 @@ python -m keeper mcp --root /path/to/project
 python -m keeper mcp --root /path/to/project --transport streamable-http --port 8765
 ```
 
+客户端配置示例（如 Claude Code 的 `.mcp.json` 或 Codex 的 MCP 配置）：
+
+```json
+{
+  "mcpServers": {
+    "keeper": {
+      "command": "python",
+      "args": ["-m", "keeper", "mcp", "--root", "/path/to/project"]
+    }
+  }
+}
+```
+
 - **暴露的资源**：`keeper://memory/{decisions,lessons,project_state,index}`、`keeper://tasks/active`、`keeper://tasks/recent-failures`。
 - **安全的写边界**：外部 Agent 可以读取记忆、查询/标记任务状态、触发验收和查看 worktree；写项目记忆、改验收配置、回滚会话 worktree 只会创建待审批提议，经你批准后才执行：
   ```bash
@@ -112,6 +125,8 @@ python -m uvicorn keeper.web.app:create_app --factory --port 8123
 | **手机访问** | 通过 Tailscale serve 访问桌面版，不需要公网端口或云端中继 |
 
 ## 项目记忆机制
+
+<p align="center"><img src="assets/architecture.svg" alt="keeper 架构图" width="900"></p>
 
 记忆正文在项目根的 `keeper/`：
 

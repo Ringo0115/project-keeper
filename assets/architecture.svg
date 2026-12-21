@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 420" width="920" height="420" role="img" aria-label="keeper architecture diagram">
+  <defs>
+    <style>
+      .bg { fill: #ffffff; stroke: #d0d7de; stroke-width: 1.5; }
+      .panel { fill: #f6f8fa; stroke: #d0d7de; stroke-width: 1.2; }
+      .panel-accent { fill: #eef6ff; stroke: #0969da; stroke-width: 1.5; }
+      .panel-green { fill: #effaf3; stroke: #1a7f37; stroke-width: 1.4; }
+      .panel-amber { fill: #fff8e6; stroke: #9a6700; stroke-width: 1.4; }
+      .title { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 700; fill: #1f2328; }
+      .sub { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 12px; fill: #57606a; }
+      .label { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 13px; font-weight: 600; fill: #1f2328; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; fill: #24292f; }
+      .badge { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; fill: #0969da; }
+      .badge-green { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; fill: #1a7f37; }
+      .badge-amber { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; font-size: 11px; font-weight: 600; fill: #9a6700; }
+      .arrow { stroke: #57606a; stroke-width: 1.8; fill: none; }
+      .arrow-blue { stroke: #0969da; stroke-width: 1.8; fill: none; }
+    </style>
+    <marker id="head" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#57606a"/>
+    </marker>
+    <marker id="head-blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0969da"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="908" height="408" rx="14" class="bg"/>
+
+  <text x="32" y="40" class="title">How keeper keeps project context alive across sessions and agents</text>
+  <text x="32" y="60" class="sub">Local-first (127.0.0.1 only) · Git-diffable Markdown memory · Safe write boundary with rollback</text>
+
+  <!-- Left: Project Repository -->
+  <rect x="32" y="84" width="248" height="298" rx="10" class="panel-green"/>
+  <text x="48" y="110" class="badge-green">IN YOUR REPOSITORY</text>
+  <text x="48" y="131" class="label">Project Memory (keeper/)</text>
+
+  <rect x="48" y="144" width="216" height="32" rx="6" fill="#ffffff" stroke="#a7d7b8"/>
+  <text x="60" y="164" class="mono">PROJECT_STATE.md</text>
+  <text x="194" y="164" class="sub">focus</text>
+
+  <rect x="48" y="184" width="216" height="32" rx="6" fill="#ffffff" stroke="#a7d7b8"/>
+  <text x="60" y="204" class="mono">DECISIONS.md</text>
+  <text x="194" y="204" class="sub">why</text>
+
+  <rect x="48" y="224" width="216" height="32" rx="6" fill="#ffffff" stroke="#a7d7b8"/>
+  <text x="60" y="244" class="mono">LESSONS.md</text>
+  <text x="194" y="244" class="sub">rules</text>
+
+  <rect x="48" y="264" width="216" height="32" rx="6" fill="#ffffff" stroke="#a7d7b8"/>
+  <text x="60" y="284" class="mono">INDEX.md</text>
+  <text x="194" y="284" class="sub">map</text>
+
+  <line x1="48" y1="312" x2="264" y2="312" stroke="#c2e5ce" stroke-width="1"/>
+  <text x="48" y="332" class="label">Runtime State (.agent/)</text>
+  <text x="48" y="351" class="mono">tasks.json · sessions/*.jsonl</text>
+  <text x="48" y="369" class="mono">file-history/ · backups</text>
+
+  <!-- Middle: keeper Core -->
+  <rect x="336" y="84" width="256" height="298" rx="10" class="panel-accent"/>
+  <text x="352" y="110" class="badge">KEEPER CORE (LOCAL)</text>
+  <text x="352" y="131" class="label">Context &amp; Governance Layer</text>
+
+  <rect x="352" y="146" width="224" height="54" rx="7" fill="#ffffff" stroke="#9ec5fe"/>
+  <text x="364" y="166" class="label">Budgeted Injection &amp; Auto-Tidy</text>
+  <text x="364" y="185" class="sub">Pre-run backup · ID conservation · pinned</text>
+
+  <rect x="352" y="212" width="224" height="54" rx="7" fill="#ffffff" stroke="#9ec5fe"/>
+  <text x="364" y="232" class="label">Task Queue &amp; Verification Gate</text>
+  <text x="364" y="251" class="sub">Resume across restarts · auto-fix hook</text>
+
+  <rect x="352" y="278" width="224" height="86" rx="7" fill="#ffffff" stroke="#9ec5fe"/>
+  <text x="364" y="298" class="label">Two Entry Points</text>
+  <text x="364" y="318" class="mono">1. keeper mcp (stdio / HTTP)</text>
+  <text x="364" y="337" class="mono">2. Web / Desktop Workbench</text>
+  <text x="364" y="354" class="sub">Trace timeline · file rewind · approvals</text>
+
+  <!-- Right: Coding Agents -->
+  <rect x="648" y="84" width="240" height="298" rx="10" class="panel-amber"/>
+  <text x="664" y="110" class="badge-amber">INTERCHANGEABLE AGENTS</text>
+  <text x="664" y="131" class="label">Switch without losing state</text>
+
+  <rect x="664" y="148" width="208" height="56" rx="7" fill="#ffffff" stroke="#e6c46d"/>
+  <text x="678" y="170" class="label">Claude Code</text>
+  <text x="678" y="189" class="sub">Attach via MCP or dispatch worker</text>
+
+  <rect x="664" y="218" width="208" height="56" rx="7" fill="#ffffff" stroke="#e6c46d"/>
+  <text x="678" y="240" class="label">Codex</text>
+  <text x="678" y="259" class="sub">Attach via MCP or dispatch worker</text>
+
+  <rect x="664" y="288" width="208" height="76" rx="7" fill="#ffffff" stroke="#e6c46d"/>
+  <text x="678" y="310" class="label">Built-in Worker &amp; Manager</text>
+  <text x="678" y="329" class="sub">OpenAI · Responses · Anthropic · Gemini</text>
+  <text x="678" y="347" class="sub">Proposals require human approval</text>
+
+  <!-- Arrows -->
+  <path d="M 284 190 L 332 190" class="arrow-blue" marker-start="url(#head-blue)" marker-end="url(#head-blue)"/>
+  <text x="288" y="180" class="sub">read /</text>
+  <text x="288" y="208" class="sub">tidy</text>
+
+  <path d="M 596 190 L 644 190" class="arrow" marker-start="url(#head)" marker-end="url(#head)"/>
+  <text x="603" y="180" class="sub">MCP /</text>
+  <text x="598" y="208" class="sub">dispatch</text>
+
+  <path d="M 596 320 L 644 320" class="arrow" marker-start="url(#head)" marker-end="url(#head)"/>
+  <text x="600" y="310" class="sub">verify /</text>
+  <text x="598" y="338" class="sub">rewind</text>
+</svg>
