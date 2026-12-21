@@ -1,60 +1,75 @@
 # keeper
 
-[![CI](https://github.com/Ringo0115/project-keeper/actions/workflows/ci.yml/badge.svg)](https://github.com/Ringo0115/project-keeper/actions/workflows/ci.yml)
-[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg)](LICENSE)
+[[https://github.com/Ringo0115/project-keeper/actions/workflows/ci.yml/badge.svg]](https://github.com/Ringo0115/project-keeper/actions/workflows/ci.yml)
+[[https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg]](LICENSE)
 
-> 给本地项目配一个「长期在岗」的 AI 管家。项目记忆写成 Markdown 存在仓库里，换会话、换模型、换 agent 都不丢上下文。
+English | [简体中文](README.zh-CN.md)
 
-keeper 是本地运行的 AI agent 工作台：Web 界面 + Windows 桌面壳，服务只监听 `127.0.0.1`。
+> **Persistent, Git-friendly Markdown memory and a local workbench for AI coding agents.**
+> Keep project state, decisions, and lessons in your repo—so switching sessions, models, or agents (Claude Code, Codex, or built-in workers) never resets context.
 
-通用 coding agent 每次会话都从零开始，但项目状态、决策和教训属于代码库，不属于某次对话。keeper 把这些内容写成可读、可 diff、可手改的 Markdown，放进项目里：任务开始前装进上下文，任务结束后自动整理。人工写入必须经过人审，自动整理靠备份和条目 id 守恒可以回滚。
+**Projects are the primary unit, not chat sessions.** Generic coding agents start from zero every session, even though architectural decisions, current focus, and hard-won lessons belong to the codebase. **keeper** stores that context as readable, diffable, hand-editable Markdown inside your repository: injected before work starts, automatically tidied after runs with backups and ID-conservation rollback, and accessible either through a **local Web / Windows desktop workbench** (`127.0.0.1` only) or directly as an **MCP server** for your existing coding agent.
 
-项目是主对象，会话不是。记忆存在项目里，所以一个 agent 做不下去时，换另一个 agent 读同一份记忆就能接着做。
+<p align="center"><img src="assets/screenshot-web.png" alt="keeper Web UI" width="900"></p>
 
-<p align="center"><img src="assets/screenshot-web.png" alt="keeper Web 界面" width="900"></p>
+## Why keeper?
 
-## 能力
+If you already use Claude Code, Codex, or a hand-maintained `CLAUDE.md`, here is what keeper adds:
 
-| 能力 | 说明 |
-|---|---|
-| **项目记忆** | 四个 Markdown 文件跨会话注入；条目 id、预算与注入折叠；会话结束自动整理，备份 + id 守恒可回滚；`pinned` 保护的条目整理后会被还原 |
-| **管理者与子 agent** | 每个项目一个管理 agent；长任务派给可替换的 worker（内置 loop / Claude Code / Codex）。子 agent 可在会话里直接 pin 住对话，执行中支持审批、插话、取消、停止 |
-| **持久任务队列** | `.agent/tasks.json`；跨进程中断恢复；完成 / 阻塞必须显式标记；可指派 worker、换 worker 重试 |
-| **轨迹视图** | 把会话投影成时间轴：每条消息的模型调用、工具参数与结果、耗时、首字、token 四桶；支持搜索、折叠、虚拟化 |
-| **文件历史与回滚** | 工作区文件按内容寻址留存版本；可查看历史、恢复；聊天消息支持 fork 和 rewind 代码 |
-| **技能** | 全局 `~/.keeper/skills` 与项目 `<root>/keeper/skills`；项目技能遮蔽同名全局技能；启用的技能注入管理者上下文 |
-| **MCP 连接器** | stdio / SSE / Streamable HTTP；静态 headers；OAuth 2.1；工具按项目启用，写工具逐次审批 |
-| **MCP Server** | `keeper mcp` 暴露项目记忆、任务队列、验收与 worktree（stdio / 仅本机 Streamable HTTP + Bearer token）；写操作先提议，审批后执行 |
-| **模型设置** | 直连四种协议：OpenAI Chat Completions / OpenAI Responses / Anthropic Messages / Gemini API；凭据卡管理 key、上下文窗口、缓存选项 |
-| **手机访问** | 通过 Tailscale serve 访问桌面版，不需要公网端口或云端中继 |
+| Pain point | Manual `CLAUDE.md` / generic agent | With **keeper** |
+|---|---|---|
+| **Context resets every session** | Re-explain project status and constraints in every new chat | Automatically injects 4 structured Markdown files (`DECISIONS`, `LESSONS`, `INDEX`, `PROJECT_STATE`) under a token budget |
+| **Memory rots or gets overwritten** | Editing rules by hand is tedious; letting an LLM rewrite them risks silent data loss | Auto-tidies after runs with pre-run backups, strict entry-ID conservation, `pinned` protection, and human-approved writes |
+| **Locked into one agent** | Context is trapped inside a single tool's session history | Memory lives in the repo—hand off work between Claude Code, Codex, and the built-in worker without losing state |
+| **Opaque runs & risky edits** | Hard to inspect tool calls, token breakdown, or undo a bad turn | Timeline trace view (calls, latency, TTFT, 4-bucket tokens) + content-addressed file history, message fork, and code rewind |
+| **High switching cost** | Forces you to abandon your current CLI/IDE workflow | Mount `keeper mcp` into Claude Code or Codex first; open the Web/Desktop workbench when you want visual orchestration |
 
-## 安装
+## Quick Start
 
-### 方式一：Windows 免安装版（推荐）
+### Option 1: Attach to Claude Code / Codex via MCP (Fastest)
 
-1. 从 [Releases](https://github.com/Ringo0115/project-keeper/releases) 下载 `keeper-v<version>-win64.zip`。
-2. 解压到任意目录，运行 `keeper.exe`。
-3. 服务只监听 `127.0.0.1`，端口从 8000 起自动选择空闲端口。Windows 11 自带 WebView2；Windows 10 若缺少运行时，请先安装 [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。
+Give your existing coding agent persistent project memory, a task queue, and verification hooks without changing how you work.
 
-> 本版本未做代码签名，首次运行时 Windows SmartScreen 可能提示「未知发布者」。
+```bash
+git clone https://github.com/Ringo0115/project-keeper.git
+cd project-keeper
+python -m pip install -e .
 
-### 方式二：Windows 安装包（可选）
+# stdio transport (standard for Claude Code / Codex)
+python -m keeper mcp --root /path/to/project
 
-Releases 中若提供 `keeper-Setup-<version>.exe`，双击安装即可（默认目录 `C:\keeper`，需要管理员权限；缺少 WebView2 时安装器会自动引导安装）。
+# Streamable HTTP transport (localhost-only: 127.0.0.1:8765/mcp)
+python -m keeper mcp --root /path/to/project --transport streamable-http --port 8765
+```
 
-也可以自己构建：
+- **Resources exposed**: `keeper://memory/{decisions,lessons,project_state,index}`, `keeper://tasks/active`, `keeper://tasks/recent-failures`.
+- **Safe write boundary**: External agents can read memory, query/update task status, trigger verification, and inspect worktrees. Mutating project memory, changing verification config, or rolling back a session worktree only creates a pending proposal for human review:
+  ```bash
+  python -m keeper proposal list --root /path/to/project
+  python -m keeper proposal approve <proposal-id> --root /path/to/project
+  ```
+- **Verification gate**: `complete_task` runs the project's verification hook and refuses to mark a task done if verification fails (see `D-078` in [docs/DECISIONS.md](docs/DECISIONS.md)).
+- **Auth (Streamable HTTP)**: Requires `Authorization: Bearer <token>` from `~/.keeper/mcp_server_token.json` (override with `KEEPER_MCP_TOKEN`).
+
+### Option 2: Windows Desktop App (Portable)
+
+1. Download `keeper-v<version>-win64.zip` from [Releases](https://github.com/Ringo0115/project-keeper/releases).
+2. Extract anywhere and run `keeper.exe`.
+3. The local server binds strictly to `127.0.0.1` (auto-selecting a free port starting at `8000`). Windows 11 includes WebView2; on Windows 10, install [WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/) if missing.
+
+> Releases are currently unsigned, so Windows SmartScreen may show an "Unknown publisher" warning on first launch.
+
+An optional Windows installer (`keeper-Setup-<version>.exe`, installs to `C:\keeper`) is also published in Releases, or you can build locally:
 
 ```powershell
 powershell -File scripts/build-desktop.ps1
-# 产物：dist/keeper/keeper.exe
-# 安装包：installer/Output/keeper-Setup-<version>.exe（需要 Inno Setup 6）
+# Portable: dist/keeper/keeper.exe
+# Installer: installer/Output/keeper-Setup-<version>.exe (requires Inno Setup 6)
 ```
 
-构建需要 Python 3.11+、Node 20+；安装包额外需要 [Inno Setup 6](https://jrsoftware.org/isinfo.php)。
+### Option 3: Run Web Workbench from Source (Windows / macOS / Linux)
 
-### 方式三：源码运行（Windows / macOS / Linux）
-
-前置：Python 3.11+、Node 20+。
+Requires Python 3.11+ and Node 20+.
 
 ```bash
 git clone https://github.com/Ringo0115/project-keeper.git
@@ -69,64 +84,73 @@ cd ..
 python -m uvicorn keeper.web.app:create_app --factory --port 8123
 ```
 
-打开 <http://127.0.0.1:8123>。
+Open <http://127.0.0.1:8123>.
 
-> `web/dist` 不随仓库提交，源码运行前必须执行一次 `npm run build`。
+> `web/dist` is not committed to the repo—run `npm run build` once before starting the server.
 
-### 首次配置
+### First-Time Model Setup
 
-启动后打开「设置 → 模型 → 大模型设置」添加一张凭据卡：选择协议（OpenAI Chat Completions / OpenAI Responses / Anthropic / Gemini），填 base_url、API key、模型名。
+1. Open **Settings → Models → LLM Settings** and add a credential card: choose a protocol (`OpenAI Chat Completions`, `OpenAI Responses`, `Anthropic Messages`, or `Gemini API`), then enter `base_url`, API key, and model name.
+2. Keys are stored locally in `~/.keeper/credential_cards.json` (`0600` permissions) and never written into your project. Credential cards take precedence over `.env` (see [.env.example](.env.example)).
+3. Create or import a project directory, chat with the project manager agent, approve or steer dispatched sub-agents inline, inspect the **Trace** view, and rewind files or messages anytime.
 
-key 只保存在 `~/.keeper/credential_cards.json`（权限 `0600`），不会写进项目。凭据卡优先于环境变量；不想用界面时也可以用 `.env`，见 [.env.example](.env.example)。
+## Capabilities
 
-## 快速开始
-
-1. 新建项目，或导入一个已有目录。
-2. 在聊天框和项目管理者对话。它自己处理读文件和短改动，把编码、重构这类长任务派给子 agent。
-3. 子 agent 执行时，审批、插话、取消都在界面里完成；结果回到同一个会话。
-4. 打开「轨迹」查看每一步的模型调用、工具、耗时和 token。
-5. 文件改错了，在文件预览里看历史并回滚；消息粒度也可以 rewind。
-
-## 项目记忆
-
-记忆正文在项目根的 `keeper/`：
-
-| 文件 | 内容 |
+| Capability | Details |
 |---|---|
-| `PROJECT_STATE.md` | 现在为真：焦点、进行中、阻塞、下一步 |
-| `DECISIONS.md` | 选了什么 + 为什么 |
-| `LESSONS.md` | 可复用规则、踩过的坑 |
-| `INDEX.md` | 导航，自动生成，不手改 |
+| **Project Memory** | 4 Markdown files injected across sessions with entry IDs, token budgets, and folding; auto-tidy with backups and ID conservation; `pinned` entries are restored if altered |
+| **Manager & Sub-agents** | One manager agent per project; dispatches long tasks to replaceable workers (built-in loop / Claude Code / Codex); pin sub-agent threads, approve, steer, cancel, or stop mid-run |
+| **Persistent Task Queue** | `.agent/tasks.json` survives process restarts; explicit done/blocked states; assign or retry tasks with a different worker |
+| **Trace View** | Session timeline showing model calls, tool inputs/outputs, latency, TTFT, and 4-bucket token counts with search, collapse, and virtualization |
+| **File History & Rewind** | Content-addressed snapshots of workspace edits; inspect diffs, restore versions, fork sessions, and rewind code to any message |
+| **Skills** | Global (`~/.keeper/skills`) and project-level (`<root>/keeper/skills`, shadowing global); enabled skills inject into manager context |
+| **MCP Connectors** | Client support for stdio, SSE, and Streamable HTTP with static headers and OAuth 2.1; per-project tool toggles with per-call approval on write tools |
+| **MCP Server** | `keeper mcp` exposes memory, task queue, verification, and worktrees over stdio or localhost Streamable HTTP + Bearer token |
+| **Direct Model Protocols** | Native clients for OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, and Gemini API with per-card context window & caching options |
+| **Mobile Access** | Access your desktop instance over Tailscale serve without public ports or cloud relays |
 
-`.agent/` 只放运行时状态：
+## How Project Memory Works
 
-| 路径 | 内容 |
+Human-readable memory lives under `<project-root>/keeper/`:
+
+| File | Purpose |
 |---|---|
-| `.agent/sessions/*.jsonl` | 会话记录，只追加，压缩记录也在这里 |
-| `.agent/tasks.json` | 持久任务队列 |
-| `.agent/file-history/` | 内容寻址的文件版本 |
-| `.agent/sub_agents/<slug>/MEMORY.md` | 子 agent 私有笔记，跨派发保留 |
+| `PROJECT_STATE.md` | What is true right now: focus, in-progress work, blockers, next steps |
+| `DECISIONS.md` | What was chosen and why |
+| `LESSONS.md` | Reusable rules and hard-won gotchas |
+| `INDEX.md` | Auto-generated navigation map (not hand-edited) |
 
-全局数据在 `~/.keeper/`：`projects.json`（项目注册表）、`credential_cards.json`（模型凭据）、`skills/`（全局技能）。
+Runtime state lives under `.agent/` (gitignored):
 
-启动注入顺序是 `DECISIONS → LESSONS → INDEX → PROJECT_STATE`。超过预算后先丢缩进细节，再按主题折叠；文件本身不会因为超预算被改写。自动整理只在「超过 soft 预算 + 内容有变化 + 过了冷却」时运行，整理前备份，`DECISIONS` / `LESSONS` 严格校验 id 守恒。完整规则见 [REQUIREMENTS.md](docs/REQUIREMENTS.md) 与 [DECISIONS.md](docs/DECISIONS.md)；权限模型见 [PERMISSION_MODES.md](docs/PERMISSION_MODES.md)。
+| Path | Purpose |
+|---|---|
+| `.agent/sessions/*.jsonl` | Append-only session transcripts and compaction records |
+| `.agent/tasks.json` | Persistent task queue |
+| `.agent/file-history/` | Content-addressed file snapshots |
+| `.agent/sub_agents/<slug>/MEMORY.md` | Private per-worker notes persisted across dispatches |
 
-## 配置
+Global user data lives in `~/.keeper/`: `projects.json` (project registry), `credential_cards.json` (API credentials), and `skills/` (global skills).
 
-常用环境变量；完整列表见 [.env.example](.env.example)。
+**Injection & governance**: Startup injection order is `DECISIONS → LESSONS → INDEX → PROJECT_STATE`. Over-budget content drops indented details first and folds by topic without modifying the files on disk. Auto-tidy runs only when soft budget is exceeded, content changed, and cooldown has elapsed—always backing up first and strictly verifying entry-ID conservation on `DECISIONS` and `LESSONS`. See [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md), [docs/DECISIONS.md](docs/DECISIONS.md), and [docs/PERMISSION_MODES.md](docs/PERMISSION_MODES.md) for full specifications.
 
-| 变量 | 默认值 | 说明 |
+## Configuration
+
+Common environment variables (full list in [.env.example](.env.example)):
+
+| Variable | Default | Description |
 |---|---|---|
-| `KEEPER_API_KEY` / `DEEPSEEK_API_KEY` | 无 | 模型 key；用凭据卡时不需要 |
+| `KEEPER_API_KEY` / `DEEPSEEK_API_KEY` | — | Model API key (not needed when using credential cards) |
 | `KEEPER_PROVIDER` | `openai` | `openai` / `openai-responses` / `anthropic` / `gemini` |
-| `KEEPER_BASE_URL` | `https://api.deepseek.com/v1` | 服务地址；`openai` 带版本号，`anthropic` 不要带 `/v1` |
-| `KEEPER_MODEL` | `deepseek-chat` | 模型名 |
-| `KEEPER_CONTEXT_WINDOW` | `65536` | 模型上下文窗口；凭据卡上填了窗口时以卡片为准 |
+| `KEEPER_BASE_URL` | `https://api.deepseek.com/v1` | Endpoint URL (`openai` includes version path; `anthropic` omits `/v1`) |
+| `KEEPER_MODEL` | `deepseek-chat` | Model name |
+| `KEEPER_CONTEXT_WINDOW` | `65536` | Context window size (overridden by credential card setting) |
 | `KEEPER_PERMISSION_MODE` | `workspace-write` | `read-only` / `workspace-write` / `full-access` |
-| `KEEPER_MEMORY_AUTO` | 开 | 会话 / 任务结束后自动记录并整理记忆；`0` 关闭 |
-| `KEEPER_HOME` | `~/.keeper` | 全局项目注册表、凭据和技能目录 |
+| `KEEPER_MEMORY_AUTO` | on | Auto-record & tidy memory after runs (`0` to disable) |
+| `KEEPER_HOME` | `~/.keeper` | Global registry, credentials, and skills directory |
 
-## 开发
+The `keeper` CLI entry point is also available for scripting and automation.
+
+## Development
 
 ```bash
 python -m pip install -e ".[test]"
@@ -139,53 +163,30 @@ npm test           # vitest
 npm run lint
 ```
 
-CI 在 Ubuntu 上运行后端测试与前端构建；前端单测和 lint 目前是非阻塞步骤。
+CI runs backend tests and frontend build on Ubuntu (frontend unit tests and lint are currently non-blocking).
 
-真实 Claude Code / Codex 进程的集成测试是 opt-in 的：
+Live integration tests against real Claude Code / Codex processes are opt-in:
 
 ```bash
 KEEPER_LIVE_DAEMON_TESTS=1 pytest -m live_daemon
 ```
 
-## 已知限制
+## Known Limitations
 
-- **跨终端误判中断**：在另一个终端执行任意 `keeper task` 命令，可能把本终端正在跑的任务误标为中断——没有跨进程的存活检测。
-- **中断重跑不幂等**：worker 在改动落盘前被中断，恢复后会重新执行同一批改动，可能重复修改文件。
-- **fanout 并发交付误判**：并行子任务的 `allowed` 写范围重叠时，交付判定依据的是全工作区前后指纹差，兄弟任务的写入可能把零改动任务误判成 done + verified；keeper 自己的批次记录与兄弟任务日志也可能被误报为越界改动（仅提示级，不会还原）。管理者验收时须自行核对产物归属；单发派发不受此影响。
-- **队列任务的越界提示误报**：`keeper task run` / `keeper task retry` 不限定可写范围，外部 worker 自己的合法交付会在完成摘要里被提示为「检测到 allowed 范围外改动」。仅提示文字，不影响成功 / 失败判定，也不会还原文件。
-
-## 其他入口
-
-`keeper` 命令行入口仍然保留，适合脚本和自动化；Web / 桌面是主要形态。
-
-### 给外部 Coding Agent 挂载 keeper（MCP）
-
-```bash
-# stdio（Claude Code / Codex 的常规接法）
-python -m keeper mcp --root /path/to/project
-
-# Streamable HTTP：只监听 127.0.0.1:8765/mcp
-python -m keeper mcp --root /path/to/project --transport streamable-http --port 8765
-```
-
-stdio 模式供外部 Agent 以子进程方式挂载；Streamable HTTP 每个请求必须带 `Authorization: Bearer <token>`，token 在 `~/.keeper/mcp_server_token.json`（可用 `KEEPER_MCP_TOKEN` 覆盖）。Resource URI 为 `keeper://memory/{decisions,lessons,project_state,index}`、`keeper://tasks/active`、`keeper://tasks/recent-failures`。外部 Agent 可以读取记忆、查询/标记任务状态、触发验收和查看 worktree；写项目记忆、改项目验收配置、回滚会话 worktree 只会创建待审批提议：
-
-```bash
-python -m keeper proposal list --root /path/to/project
-python -m keeper proposal approve <proposal-id> --root /path/to/project
-```
-
-标记完成（`complete_task`）仍会经过项目验收钩子，验收不通过不会标记 done。详见 [DECISIONS.md](docs/DECISIONS.md) 的 D-078。
+- **Cross-terminal interruption false positives**: Running any `keeper task` command in another terminal may mark an active task in the current terminal as interrupted (no cross-process liveness check yet).
+- **Non-idempotent resume after crash**: If a worker is interrupted before writing changes to disk, resuming re-runs the same batch and may apply duplicate edits.
+- **Overlapping fanout delivery detection**: When parallel fanout sub-tasks have overlapping `allowed` write scopes, workspace-wide diff fingerprinting can misattribute sibling writes (advisory warning only; files are not reverted). Single-task dispatch is unaffected.
+- **Advisory out-of-scope notice on queue tasks**: `keeper task run` / `keeper task retry` does not restrict write scopes, so valid external worker changes may trigger an advisory out-of-scope notice in the completion summary without affecting pass/fail status or reverting files.
 
 ## License
 
-keeper 以 GNU General Public License v3.0 或更高版本发布（`GPL-3.0-or-later`）。完整条款见 [LICENSE](LICENSE)，版权与第三方声明见 [NOTICE](NOTICE) 和 [ATTRIBUTION.md](ATTRIBUTION.md)。
+Released under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [LICENSE](LICENSE), [NOTICE](NOTICE), and [ATTRIBUTION.md](ATTRIBUTION.md).
 
-keeper 是独立项目，与 Orbital、pi-agent 没有隶属或背书关系。
+**keeper** is an independent project and is not affiliated with or endorsed by Orbital or pi-agent.
 
-## 来源与致谢
+## Acknowledgements
 
-- **Orbital**（GPL-3.0-or-later，© 2026 Orbital Contributors）：Web 前端移植自 Orbital 的 Web UI；部分后端工具、provider adapter 和 transport 改编自 Orbital。逐文件版权头保留在源码中，完整清单见 [ATTRIBUTION.md](ATTRIBUTION.md)。
-- **pi-agent**（MIT，© 2025 Mario Zechner）：压缩、消息队列、循环与工具输出的部分实现移植自 pi-agent；MIT 许可全文见 [ATTRIBUTION.md](ATTRIBUTION.md)。
-- **DeepSeek Harness**（MIT）：四种协议与提供商设置的设计参考，未复制代码。
-- `web/src/vendor/project-page/` 是 Orbital plugin 仓库的字节级 vendored copy（commit `5017abe`，GPL-3.0-or-later），由 `MANIFEST.json` 校验，请勿手改。
+- **Orbital** (`GPL-3.0-or-later`, © 2026 Orbital Contributors): Web UI ported from Orbital's web frontend; selected backend tools, provider adapters, and transport adapted from Orbital. Per-file copyright headers are preserved; see [ATTRIBUTION.md](ATTRIBUTION.md).
+- **pi-agent** (`MIT`, © 2025 Mario Zechner): Selected compaction, message queue, loop, and tool output implementations ported from pi-agent; full MIT license included in [ATTRIBUTION.md](ATTRIBUTION.md).
+- **DeepSeek Harness** (`MIT`): Design reference for the 4-protocol provider configuration (no code copied).
+- `web/src/vendor/project-page/` is a byte-identical vendored copy from the Orbital plugin repository (commit `5017abe`, `GPL-3.0-or-later`), verified by `MANIFEST.json`; do not hand-edit.
