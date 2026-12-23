@@ -134,6 +134,16 @@ def extra_writable_roots(mode: PermissionMode) -> tuple[Path, ...]:
     return tuple(resolved)
 
 
+def worktree_isolation_strict() -> bool:
+    """隔离会话（worktree）写越界是否直接拒绝而不是逐次审批。
+
+    默认开启：用户选了 worktree 就是为了隔离，越界写多数是 Agent 的错误。
+    设 ``KEEPER_WORKTREE_STRICT=0`` 可退回「越界写弹审批」。
+    """
+    raw = os.getenv("KEEPER_WORKTREE_STRICT", "1")
+    return raw.strip().lower() not in {"0", "false", "off", "no"}
+
+
 def approval_required(mode: PermissionMode) -> bool:
     """边界内的写 / 执行是否还需要逐次人工确认。
 

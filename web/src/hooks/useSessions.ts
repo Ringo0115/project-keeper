@@ -5,7 +5,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../config';
-import type { SessionListEntry, WebSocketEvent } from '../types';
+import type { SessionListEntry, SessionMergeCheck, WebSocketEvent } from '../types';
 import { SUB_AGENTS_RUNNING_EVENTS } from '../utils/projectStatus';
 import { useWebSocket } from './useWebSocket';
 
@@ -340,6 +340,22 @@ export function useSessions(projectId: string | null) {
     [projectId, refresh],
   );
 
+  // Pre-merge integration check: the backend merges the session's branch into
+  // a temporary target checkout, runs verification, and records the evidence
+  // on the session worktree meta. Rejects on transport/HTTP errors.
+  const checkMergeWorktree = useCallback(
+    async (sessionId: string): Promise<SessionMergeCheck> => {
+      if (!projectId) throw new Error('No project selected');
+      const result = await api<SessionMergeCheck>(
+        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/worktree/merge-check`,
+        { method: 'POST' },
+      );
+      await refresh();
+      return result;
+    },
+    [projectId, refresh],
+  );
+
   // Delete a session (removes its JSONL on disk). Removes the row from the
   // local list + cache on success. Rejects on failure (e.g. 409 for a running
   // session) so the caller can surface an error without mutating the list.
@@ -393,7 +409,7 @@ export function useSessions(projectId: string | null) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId, sessions, optimisticVersion]);
 
-  return { sessions: shown, loading, error, refresh, renameSession, pinSession, pinAgent, restoreWorktree, deleteSession, moveSession };
+  return { sessions: shown, loading, error, refresh, renameSession, pinSession, pinAgent, restoreWorktree, checkMergeWorktree, deleteSession, moveSession };
 }
 
 // Alias for consumers that prefer the more explicit name.

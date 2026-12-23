@@ -66,6 +66,34 @@ def test_create_and_remove_clean_worktree(repo: Path) -> None:
     assert branch == ""
 
 
+def test_created_worktree_is_locked_and_remove_unlocks(repo: Path) -> None:
+    meta = worktrees.create_worktree(
+        repo, project_id="p1", first_message="lock me", session_id="sid-lock")
+    listing = _git(repo, "worktree", "list", "--porcelain").stdout
+    assert "locked keeper:sid-lock" in listing
+
+    assert worktrees.remove_worktree(meta) == "removed"
+    assert not os.path.exists(meta["path"])
+    listing = _git(repo, "worktree", "list", "--porcelain").stdout
+    assert listing.count("worktree ") == 1
+    assert _git(repo, "branch", "--list", meta["branch"]).stdout.strip() == ""
+
+
+def test_discard_unlocks_locked_worktree(repo: Path) -> None:
+    meta = worktrees.create_worktree(
+        repo, project_id="p1", first_message="discard locked", session_id="sid-discard")
+    worktree = Path(meta["path"])
+    (worktree / "scratch.txt").write_text("agent work\n", encoding="utf-8")
+    listing = _git(repo, "worktree", "list", "--porcelain").stdout
+    assert "locked keeper:sid-discard" in listing
+
+    assert worktrees.discard_worktree(meta) == "discarded"
+    assert not worktree.exists()
+    assert _git(repo, "branch", "--list", meta["branch"]).stdout.strip() == ""
+    listing = _git(repo, "worktree", "list", "--porcelain").stdout
+    assert listing.count("worktree ") == 1
+
+
 def test_dirty_or_unmerged_worktree_is_kept(repo: Path) -> None:
     meta = worktrees.create_worktree(
         repo, project_id="p1", first_message=None, session_id="sid")
@@ -229,3 +257,38 @@ def test_registry_roots_files_in_worktree_and_memory_in_project(
     # Memory tools stay rooted at the project, not the worktree.
     memory = registry.get("update_memory")
     assert memory.root == repo.resolve()  # type: ignore[attr-defined]
+
+
+def test_submodule_worktree_clean_removes_and_dirty_kept(repo: Path) -> None:
+    subsrc = repo.parent / f"{repo.name}-subsrc"
+    subsrc.mkdir()
+    _git(subsrc, "init")
+    _git(subsrc, "config", "user.name", "keeper test")
+    _git(subsrc, "config", "user.email", "keeper@example.invalid")
+    (subsrc / "lib.txt").write_text("v1\n", encoding="utf-8")
+    _git(subsrc, "add", "lib.txt")
+    _git(subsrc, "commit", "-m", "sub init")
+    _git(
+        repo, "-c", "protocol.file.allow=always",
+        "submodule", "add", str(subsrc), "vendor/sub",
+    )
+    _git(repo, "commit", "-m", "add submodule")
+
+    meta = worktrees.create_worktree(
+        repo, project_id="p1", first_message="with sub", session_id="sid-sub")
+    worktree = Path(meta["path"])
+    _git(
+        worktree, "-c", "protocol.file.allow=always",
+        "submodule", "update", "--init",
+    )
+    assert worktrees.removal_verdict(meta) == "remove"
+
+    (worktree / "vendor" / "sub" / "scratch.txt").write_text(
+        "uncommitted\n", encoding="utf-8")
+    assert worktrees.removal_verdict(meta) == "dirty"
+
+    (worktree / "vendor" / "sub" / "scratch.txt").unlink()
+    assert worktrees.removal_verdict(meta) == "remove"
+    # git 拒绝普通 remove 含子模块的 worktree；verdict 通过后允许 --force。
+    assert worktrees.remove_worktree(meta) == "removed"
+    assert not worktree.exists()

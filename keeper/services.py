@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -56,6 +58,7 @@ from keeper.tasks import (
 from keeper.verification import (
     VerificationDecision,
     build_retry_message,
+    clean_failure_output,
     evaluate_task_verification,
     run_local_verification,
 )
@@ -939,6 +942,331 @@ def restore_session_worktree(root: Path, session_id: str) -> dict[str, Any]:
         "discard": verdict,
         "worktree": worktree,
     }
+
+
+# ---------------------------------------------------------------------------
+# Pre-merge check
+# ---------------------------------------------------------------------------
+
+
+def _repo_anchor_from_checkout(checkout: Path) -> str | None:
+    """从任一 checkout 求主仓库根目录；不信任 meta 里可伪造的 repo。"""
+    result = worktrees.run_git(
+        checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"
+    )
+    if result is None or result.returncode != 0:
+        return None
+    common = (result.stdout or "").strip()
+    if not common:
+        return None
+    anchor = (
+        os.path.dirname(common)
+        if os.path.basename(common) == ".git" else common
+    )
+    return anchor if os.path.isdir(anchor) else None
+
+
+def _record_merge_check(
+    root: Path, session_id: str, result: dict[str, Any]
+) -> dict[str, Any]:
+    """把合并检查结果挂到会话 worktree meta 下；记录失败不丢检查结果。"""
+    try:
+        session = Session.load(_session_file(root, session_id), root)
+    except Exception as exc:
+        result["recorded"] = False
+        result["record_error"] = f"{type(exc).__name__}: {exc}"
+        return result
+    try:
+        result["recorded"] = bool(session.set_worktree_check(result))
+    except Exception as exc:
+        result["recorded"] = False
+        result["record_error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        session.close()
+    return result
+
+
+def _merge_check_verification(
+    project: Project | None,
+    working_root: Path,
+    permission_mode: PermissionMode,
+) -> dict[str, Any]:
+    """在合并后的临时 checkout 上跑项目验收命令（不经 shell）。"""
+    commands = tuple(getattr(project, "verify_commands", ()) or ())
+    if not commands:
+        return {
+            "configured": False,
+            "passed": True,
+            "skipped": True,
+            "skip_reason": "no verify_commands configured for this project",
+            "command": None,
+            "exit_code": None,
+            "output": "",
+            "timed_out": False,
+            "cancelled": False,
+            "config_error": False,
+        }
+    outcome = run_local_verification(
+        commands,
+        working_root=working_root,
+        permission_mode=permission_mode,
+        timeout_seconds=getattr(project, "verify_timeout_seconds", 120),
+        deadline_seconds=getattr(project, "verify_deadline_seconds", 300),
+    )
+    return {
+        "configured": True,
+        "passed": outcome.passed,
+        "skipped": outcome.skipped,
+        "skip_reason": outcome.skip_reason,
+        "command": outcome.command,
+        "exit_code": outcome.exit_code,
+        "output": outcome.output,
+        "timed_out": outcome.timed_out,
+        "cancelled": outcome.cancelled,
+        "config_error": outcome.config_error,
+    }
+
+
+def check_session_merge(
+    root: Path,
+    session_id: str,
+    *,
+    target_branch: str | None = None,
+    permission_mode: PermissionMode = PermissionMode.WORKSPACE_WRITE,
+) -> dict[str, Any]:
+    """合并前集成检查：临时把候选分支合入目标分支并跑验收，结果写回会话 meta。
+
+    不修改主工作区、不移动任何分支：在系统临时目录建一个 --detach 的
+    临时 worktree 指向目标分支，把候选 HEAD 合进去，跑项目 verify_commands，
+    然后删掉临时 worktree。候选 worktree 有未提交改动时直接判 ``dirty``。
+    """
+    root = Path(root).resolve()
+    session_id = _valid_session_id(session_id)
+    meta = _session_meta(root, session_id)
+    worktree = meta.get("worktree")
+    if not isinstance(worktree, dict):
+        raise ServiceError("no worktree for this session", code="no_worktree")
+    try:
+        _, problem = _worktree_path_problem(root, worktree)
+    except Exception as exc:
+        raise ServiceError(
+            f"invalid worktree: {type(exc).__name__}: {exc}",
+            code="invalid_worktree",
+        ) from exc
+    if problem:
+        raise ServiceError(
+            f"invalid worktree: {problem}", code="invalid_worktree"
+        )
+
+    checkout = Path(str(worktree.get("path")))
+    top_result = worktrees.run_git(checkout, "rev-parse", "--show-toplevel")
+    if (
+        top_result is None
+        or top_result.returncode != 0
+        or not (top_result.stdout or "").strip()
+    ):
+        raise ServiceError(
+            "worktree checkout is not available", code="missing_worktree"
+        )
+    top = Path(top_result.stdout.strip())
+    anchor = _repo_anchor_from_checkout(top)
+    if anchor is None:
+        raise ServiceError(
+            "cannot locate the project repository", code="no_repo"
+        )
+    anchor_path = Path(anchor)
+
+    source_branch = (
+        worktrees.current_branch(worktree)
+        or worktree.get("branch")
+        or "HEAD"
+    )
+    head_result = worktrees.run_git(top, "rev-parse", "HEAD")
+    if (
+        head_result is None
+        or head_result.returncode != 0
+        or not (head_result.stdout or "").strip()
+    ):
+        raise ServiceError("cannot resolve the worktree HEAD", code="no_repo")
+    source_head = head_result.stdout.strip()
+
+    explicit = target_branch.strip() if isinstance(target_branch, str) else ""
+    if explicit.startswith("-"):
+        raise ServiceError(
+            f"invalid target branch: {explicit}", code="invalid_target"
+        )
+    saved = worktree.get("base_branch")
+    saved = saved.strip() if isinstance(saved, str) else ""
+    options: list[str] = []
+    if explicit:
+        options.append(explicit)
+    else:
+        if saved and not saved.startswith("-"):
+            options.append(saved)
+        main_result = worktrees.run_git(
+            anchor_path, "symbolic-ref", "--quiet", "--short", "HEAD"
+        )
+        if main_result is not None and main_result.returncode == 0:
+            main_branch = (main_result.stdout or "").strip()
+            if main_branch and main_branch not in options:
+                options.append(main_branch)
+        if not options:
+            options.append("HEAD")
+    target_label: str | None = None
+    target_head = ""
+    for option in options:
+        verify = worktrees.run_git(
+            anchor_path, "rev-parse", "--verify", "--quiet",
+            f"{option}^{{commit}}",
+        )
+        if (
+            verify is not None
+            and verify.returncode == 0
+            and (verify.stdout or "").strip()
+        ):
+            target_label = option
+            target_head = verify.stdout.strip()
+            break
+    if target_label is None:
+        raise ServiceError(
+            f"target branch not found: {options[0]}", code="invalid_target"
+        )
+
+    result: dict[str, Any] = {
+        "ok": False,
+        "reason": "",
+        "message": "",
+        "session_id": session_id,
+        "source_branch": source_branch,
+        "source_head": source_head,
+        "target_branch": target_label,
+        "target_head": target_head,
+        "base": worktree.get("base"),
+        "changed_files": [],
+        "suspicious_files": [],
+        "merge": {"clean": False, "conflicts": [], "output": ""},
+        "verification": None,
+        "checked_at": now_iso(),
+    }
+
+    status = worktrees.run_git(
+        top, "status", "--porcelain", "--untracked-files=all"
+    )
+    if status is None or status.returncode != 0:
+        raise ServiceError(
+            "cannot read worktree status", code="no_repo"
+        )
+    if (status.stdout or "").strip():
+        result["reason"] = "dirty"
+        result["message"] = (
+            "worktree has uncommitted changes; commit before merging"
+        )
+        return _record_merge_check(root, session_id, result)
+
+    diff = worktrees.run_git(
+        anchor_path, "diff", "--name-only",
+        f"{target_head}...{source_head}",
+    )
+    if diff is None or diff.returncode != 0:
+        result["reason"] = "diff_failed"
+        result["message"] = "cannot compute the diff against the target branch"
+        return _record_merge_check(root, session_id, result)
+    changed_files = [
+        line.strip()
+        for line in (diff.stdout or "").splitlines()
+        if line.strip()
+    ]
+    result["changed_files"] = changed_files
+    result["suspicious_files"] = [
+        item for item in changed_files
+        if item == ".agent"
+        or item.startswith(".agent/")
+        or item.startswith(".git/")
+    ]
+
+    tmp_dir = tempfile.mkdtemp(prefix="keeper-mergecheck-")
+    os.rmdir(tmp_dir)
+    added = False
+    try:
+        add = worktrees.run_git(
+            anchor_path, "worktree", "add", "--detach", tmp_dir,
+            target_head, timeout=120.0,
+        )
+        if add is None or add.returncode != 0:
+            result["reason"] = "worktree_add_failed"
+            result["message"] = clean_failure_output(
+                add.stdout if add is not None else "",
+                add.stderr if add is not None else "",
+            )
+            return _record_merge_check(root, session_id, result)
+        added = True
+        merge = worktrees.run_git(
+            tmp_dir,
+            "-c", "user.name=Keeper Merge Check",
+            "-c", "user.email=keeper@localhost",
+            "-c", "commit.gpgsign=false",
+            "merge", "--no-edit", source_head,
+            timeout=120.0,
+        )
+        merge_output = clean_failure_output(
+            merge.stdout if merge is not None else "",
+            merge.stderr if merge is not None else "",
+        )
+        if merge is None or merge.returncode != 0:
+            conflicts_result = worktrees.run_git(
+                tmp_dir, "diff", "--name-only", "--diff-filter=U"
+            )
+            conflicts = [
+                line.strip()
+                for line in (
+                    (conflicts_result.stdout if conflicts_result else "") or ""
+                ).splitlines()
+                if line.strip()
+            ]
+            result["merge"] = {
+                "clean": False,
+                "conflicts": conflicts,
+                "output": merge_output,
+            }
+            result["reason"] = "conflict" if conflicts else "merge_failed"
+            result["message"] = (
+                merge_output or "merge into the target branch failed"
+            )
+            return _record_merge_check(root, session_id, result)
+
+        result["merge"] = {
+            "clean": True,
+            "conflicts": [],
+            "output": merge_output,
+        }
+        project = _registered_project_strict(root)
+        verification = _merge_check_verification(
+            project, Path(tmp_dir), permission_mode
+        )
+        result["verification"] = verification
+        if not verification["passed"]:
+            result["reason"] = "verification_failed"
+            result["message"] = (
+                verification.get("output") or "verification failed after merge"
+            )
+            return _record_merge_check(root, session_id, result)
+        result["ok"] = True
+        result["reason"] = "ok"
+        result["message"] = (
+            "merged cleanly and passed verification"
+            if verification.get("configured")
+            else "merged cleanly; no verify_commands configured"
+        )
+        return _record_merge_check(root, session_id, result)
+    finally:
+        if added or os.path.lexists(tmp_dir):
+            removed = worktrees.run_git(
+                anchor_path, "worktree", "remove", "--force", tmp_dir,
+                timeout=120.0,
+            )
+            if removed is None or removed.returncode != 0:
+                worktrees.run_git(anchor_path, "worktree", "prune")
+                shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------

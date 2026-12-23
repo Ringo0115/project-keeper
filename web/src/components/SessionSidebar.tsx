@@ -190,6 +190,7 @@ export function SessionSidebar({
     renameSession,
     pinSession,
     restoreWorktree,
+    checkMergeWorktree,
     deleteSession,
     moveSession,
   } = useSessions(projectId);
@@ -373,6 +374,19 @@ export function SessionSidebar({
     [restoreWorktree],
   );
 
+  const handleCheckMergeWorktree = useCallback(
+    async (sessionId: string) => {
+      try {
+        return await checkMergeWorktree(sessionId);
+      } catch (e) {
+        // 409 (running) / 422 / network error — the row surfaces the message.
+        console.error('Failed to check merge readiness', e);
+        throw e;
+      }
+    },
+    [checkMergeWorktree],
+  );
+
   const handleMove = useCallback(
     async (sessionId: string, toProjectId: string) => {
       try {        const res = await moveSession(sessionId, toProjectId, MOVE_FOLD_MS);
@@ -405,6 +419,7 @@ export function SessionSidebar({
         onPin={handlePin}
         onDelete={handleDelete}
         onRestoreWorktree={handleRestoreWorktree}
+        onCheckMergeWorktree={handleCheckMergeWorktree}
         onMove={projects ? handleMove : undefined}
         moveProjects={projects}
         projectId={projectId}

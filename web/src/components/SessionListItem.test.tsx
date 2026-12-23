@@ -908,3 +908,80 @@ describe('SessionListItem — move to project (spec 180)', () => {
     expect(onMove).not.toHaveBeenCalled();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Merge check (worktree)
+// ---------------------------------------------------------------------------
+
+describe('SessionListItem — merge check', () => {
+  const keeperWorktree = {
+    path: '/tmp/wt',
+    branch: 'keeper/feature',
+    keeper: true,
+  };
+
+  it('runs the merge check from the menu and shows the result', async () => {
+    const onCheckMergeWorktree = vi.fn(async () => ({
+      ok: true,
+      reason: 'ok',
+      message: 'merged cleanly and passed verification',
+      changed_files: ['a.ts', 'b.ts'],
+      verification: { configured: true, passed: true },
+    }));
+    render(
+      <SessionListItem
+        session={makeSession({
+          session_id: 'sess-mc',
+          worktree: keeperWorktree,
+        })}
+        selected={false}
+        onSelect={vi.fn()}
+        onCheckMergeWorktree={onCheckMergeWorktree}
+      />,
+    );
+    await userEvent.click(screen.getByTestId('session-three-dot-trigger'));
+    await userEvent.click(screen.getByTestId('session-action-merge-check'));
+    expect(onCheckMergeWorktree).toHaveBeenCalledWith('sess-mc');
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('session-merge-check-dialog')).toBeInTheDocument());
+    const status = screen.getByTestId('session-merge-check-status').textContent ?? '';
+    expect(status).toContain('merged cleanly and passed verification');
+    expect(status).toContain('2');
+    await userEvent.click(screen.getByTestId('session-merge-check-close'));
+    expect(screen.queryByTestId('session-merge-check-dialog')).toBeNull();
+  });
+
+  it('shows a rejected check as an error in the dialog', async () => {
+    const onCheckMergeWorktree = vi.fn(async () => {
+      throw new Error('409 session_running');
+    });
+    render(
+      <SessionListItem
+        session={makeSession({
+          session_id: 'sess-mc-err',
+          worktree: keeperWorktree,
+        })}
+        selected={false}
+        onSelect={vi.fn()}
+        onCheckMergeWorktree={onCheckMergeWorktree}
+      />,
+    );
+    await userEvent.click(screen.getByTestId('session-three-dot-trigger'));
+    await userEvent.click(screen.getByTestId('session-action-merge-check'));
+    await vi.waitFor(() =>
+      expect(screen.getByTestId('session-merge-check-status').textContent).toContain('session_running'));
+  });
+
+  it('hides the merge check action without a keeper worktree', async () => {
+    render(
+      <SessionListItem
+        session={makeSession({ session_id: 'sess-mc-plain' })}
+        selected={false}
+        onSelect={vi.fn()}
+        onCheckMergeWorktree={vi.fn()}
+      />,
+    );
+    await userEvent.click(screen.getByTestId('session-three-dot-trigger'));
+    expect(screen.queryByTestId('session-action-merge-check')).toBeNull();
+  });
+});

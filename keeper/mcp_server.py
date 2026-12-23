@@ -47,6 +47,7 @@ from keeper.services import (
     ServiceError,
     active_tasks_snapshot,
     block_task,
+    check_session_merge,
     complete_task,
     get_task,
     list_proposals,
@@ -439,6 +440,28 @@ def build_server(root: Path, *, project_id: str | None = None):
             run_project_verification,
             root,
             session_id=session_id,
+            permission_mode=PermissionMode.WORKSPACE_WRITE,
+        )
+
+    @server.tool(
+        name="check_session_merge",
+        description=(
+            "合并前集成检查：用临时 detached worktree 把某个会话的 worktree 分支合入"
+            "目标分支（默认 base_branch，其次主仓库当前分支；可用 target_branch 指定），"
+            "在临时 checkout 里跑项目 verify_commands，返回能否合入、冲突文件、改动文件"
+            "与验收结果。不改主工作区、不移动任何分支；结果写入会话 worktree meta。"
+        ),
+        annotations=read_idempotent,
+        structured_output=False,
+    )
+    def check_session_merge_tool(
+        session_id: str, target_branch: str | None = None
+    ) -> str:
+        return _run_tool(
+            check_session_merge,
+            root,
+            session_id,
+            target_branch=target_branch,
             permission_mode=PermissionMode.WORKSPACE_WRITE,
         )
 

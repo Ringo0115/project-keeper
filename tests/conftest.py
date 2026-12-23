@@ -37,6 +37,9 @@ def _isolate_keeper_home(monkeypatch, tmp_path_factory):
     # File history spawns a watchdog observer and threads when the app's
     # lifespan runs. Unit tests drive HistoryService directly instead.
     monkeypatch.setenv("KEEPER_FILE_HISTORY", "0")
+    # Periodic worktree cleanup is a background loop; tests call
+    # sweep_worktrees directly (or opt back in explicitly).
+    monkeypatch.setenv("KEEPER_WORKTREE_CLEANUP", "0")
     # Prompts list the user's home skill folders; point them at an empty
     # folder so a developer's own ~/.agents / ~/.claude skills never leak
     # into a test (Orbital's ORBITAL_SKILLS_HOME does the same).

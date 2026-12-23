@@ -394,9 +394,38 @@ def create_app() -> FastAPI:
         service = _life["history"]
         if service is not None and os.environ.get("KEEPER_FILE_HISTORY", "1") != "0":
             service.start()
+        cleanup_task: asyncio.Task | None = None
         try:
+            # 受管 worktree 定时清扫：启动先扫一次，之后按间隔重复；单次
+            # 失败只记日志，不终止循环（与文件历史服务同寿命）。
+            from keeper import worktree_cleanup
+
+            if worktree_cleanup.cleanup_enabled():
+                async def _worktree_cleanup_loop() -> None:
+                    while True:
+                        try:
+                            await asyncio.to_thread(
+                                worktree_cleanup.sweep_worktrees
+                            )
+                        except Exception:
+                            logger.warning(
+                                "worktree cleanup failed", exc_info=True
+                            )
+                        await asyncio.sleep(
+                            worktree_cleanup.cleanup_interval_seconds()
+                        )
+
+                cleanup_task = asyncio.create_task(_worktree_cleanup_loop())
             yield
         finally:
+            if cleanup_task is not None:
+                cleanup_task.cancel()
+                try:
+                    await cleanup_task
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    logger.warning("worktree cleanup task failed", exc_info=True)
             if service is not None:
                 service.stop()
 
@@ -1584,6 +1613,62 @@ def create_app() -> FastAPI:
             "project_id": project_id,
         })
         return {"status": "restored", "session_id": session_id}
+
+    @app.post(
+        "/api/v2/agents/{project_id}/sessions/{session_id}/worktree/merge-check"
+    )
+    async def merge_check_session_worktree(
+        project_id: str, session_id: str, target_branch: str | None = None
+    ):
+        """合并前集成检查：临时 worktree 合入目标分支 + 跑项目验收。
+
+        不改主工作区和任何分支；结果写回会话 worktree meta 的
+        ``merge_check``。校验、临时 worktree 与验收逻辑都在
+        ``keeper.services.check_session_merge``。
+        """
+        from keeper import services
+
+        project = _project(project_id)
+        runtime = runtimes.get_session(project_id, session_id)
+        if _session_is_running(runtime):
+            raise HTTPException(status_code=409, detail="session_running")
+        try:
+            result = await asyncio.to_thread(
+                services.check_session_merge,
+                Path(project.root),
+                session_id,
+                target_branch=target_branch,
+            )
+        except services.ServiceError as exc:
+            if exc.code == "session_not_found":
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+            if exc.code == "no_worktree":
+                raise HTTPException(
+                    status_code=422, detail="no worktree for this session"
+                ) from exc
+            if exc.code in {"invalid_target", "invalid_worktree"}:
+                raise HTTPException(
+                    status_code=422, detail=f"merge_check_{exc.code}"
+                ) from exc
+            raise HTTPException(
+                status_code=409, detail=f"merge_check_{exc.code}"
+            ) from exc
+        if runtime is not None:
+            def update_runtime_meta() -> None:
+                session = runtime.session
+                if isinstance(session.worktree, dict) and isinstance(
+                    result, dict
+                ):
+                    session.worktree = {
+                        **session.worktree, "merge_check": result,
+                    }
+
+            await asyncio.to_thread(update_runtime_meta)
+        ws_manager.broadcast(project_id, {
+            "type": "workbench.changed",
+            "project_id": project_id,
+        })
+        return result
 
     @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/fork")
     async def fork_session(project_id: str, session_id: str, request: Request):

@@ -106,6 +106,49 @@ def _make_loop(
     return loop, llm, session
 
 
+def test_worktree_session_write_outside_worktree_is_denied(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # pytest 的 tmp_path 在系统临时目录下，而 workspace-write 默认放行
+    # 临时目录；这里清空 extra_roots 才能验证「写越界」被隔离规则拦截。
+    monkeypatch.setattr("keeper.loop.extra_writable_roots", lambda mode: ())
+    project = tmp_path / "project"
+    worktree = tmp_path / "worktree"
+    project.mkdir()
+    worktree.mkdir()
+    (project / "README.md").write_text("project\n", encoding="utf-8")
+    (worktree / "README.md").write_text("worktree\n", encoding="utf-8")
+    approver = AutoApprover(True)
+    session = Session.create(project, "test", worktree={
+        "path": str(worktree), "branch": "keeper/x", "keeper": True,
+    })
+    llm = FakeLLM([
+        _tool_call(
+            arguments=json.dumps({
+                "path": str(project / "outside.txt"), "content": "x",
+            }),
+            name="write_file",
+        ),
+        {"role": "assistant", "content": "done"},
+    ])
+    loop = AgentLoop(
+        llm=llm,
+        registry=Registry([WriteFileTool(worktree), ReadFileTool(worktree)]),
+        session=session,
+        root=project,
+        working_root=worktree,
+        max_steps=3,
+        approver=approver,
+    )
+    events = _collect(loop, "write outside")
+    assert approver.requests == []
+    assert not (project / "outside.txt").exists()
+    assert any(
+        event.type == "tool_result" and "denied" in event.output
+        for event in events
+    )
+
+
 def test_one_tool_then_final(tmp_path: Path) -> None:
     loop, llm, session = _make_loop(
         tmp_path,

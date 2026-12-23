@@ -427,6 +427,16 @@ def create_worktree(
     if result.returncode != 0:
         raise WorktreeError(
             (result.stderr or result.stdout or "git worktree add failed").strip())
+    # 加锁兜住外部 `git worktree prune` / `remove`：正在被会话使用的目录
+    # 不应被别的进程当成闲置工作树清掉。删除路径会先 unlock。
+    lock = run_git(
+        info.toplevel, "worktree", "lock", "--reason",
+        f"keeper:{session_id}", str(root),
+    )
+    if lock is None or lock.returncode != 0:
+        logger.warning(
+            "worktree: could not lock %s (%s)", root,
+            (lock.stderr if lock is not None else "no git").strip())
     copy_included(info.toplevel, str(root))
     path = os.path.join(str(root), *info.rel.split("/")) if info.rel else str(root)
     os.makedirs(path, exist_ok=True)
@@ -483,6 +493,26 @@ def copy_included(repo_root: str, worktree_root: str) -> list[str]:
 # Removal on delete — never loses work
 # --------------------------------------------------------------------------
 
+def _submodule_state_dirty(path: str) -> bool:
+    """worktree 里的子模块是否有本地改动、未提交提交或冲突。
+
+    只看已声明子模块的 checkout 状态：``git submodule status`` 的行首
+    ``+``（当前检出与索引记录不同）和 ``U``（合并冲突）算脏；未初始化的
+    ``-`` 跳过（没有本地工作可丢）。``.gitmodules`` 不存在时直接放行；
+    读不到状态或 git 返回非零按脏处理（fail-closed，不删）。
+    """
+    top = (_out(path, "rev-parse", "--show-toplevel") or "").strip() or path
+    if not os.path.isfile(os.path.join(top, ".gitmodules")):
+        return False
+    result = run_git(path, "submodule", "status", "--recursive")
+    if result is None or result.returncode != 0:
+        return True
+    for line in result.stdout.splitlines():
+        if line[:1] in {"+", "U"}:
+            return True
+    return False
+
+
 def removal_verdict(meta: dict) -> str:
     """keeper 建的 worktree 能不能删：``"remove"`` 或原因
     （``not_keeper`` / ``missing`` / ``no_git`` / ``dirty`` / ``unmerged``）。"""
@@ -494,10 +524,17 @@ def removal_verdict(meta: dict) -> str:
         return "missing"
     if not git_available():
         return "no_git"
-    status = run_git(path, "status", "--porcelain", "--untracked-files=all")
+    # --ignore-submodules=none：子模块里的未跟踪/修改内容也要体现在状态里，
+    # 不能因为用户配置了 ignoreSubmodules 就被当成干净。
+    status = run_git(
+        path, "status", "--porcelain", "--untracked-files=all",
+        "--ignore-submodules=none",
+    )
     if status is None or status.returncode != 0:
         return "no_git"
     if status.stdout.strip():
+        return "dirty"
+    if _submodule_state_dirty(path):
         return "dirty"
     tip = (_out(path, "rev-parse", "HEAD") or "").strip()
     if not tip:
@@ -541,7 +578,14 @@ def remove_worktree(meta: dict) -> str:
     )
     if not anchor or not os.path.isdir(anchor):
         return "no_git"
-    result = run_git(anchor, "worktree", "remove", root)
+    _unlock_worktree(anchor, root)
+    remove_args = ["worktree", "remove"]
+    if os.path.isfile(os.path.join(root, ".gitmodules")):
+        # git 拒绝普通 remove 含子模块的 worktree（"working trees containing
+        # submodules cannot be moved or removed"）。上面的 verdict 已经
+        # 确认干净、已合并、子模块无改动，这里才允许 --force。
+        remove_args.append("--force")
+    result = run_git(anchor, *remove_args, root)
     if result is None or result.returncode != 0:
         logger.info(
             "worktree: kept %s (%s)", root,
@@ -572,6 +616,36 @@ def _worktree_anchor(meta: dict) -> str | None:
         if os.path.basename(common) == ".git" else common
     )
     return anchor if os.path.isdir(anchor) else None
+
+
+def _unlock_worktree(anchor: str | None, path: str | os.PathLike[str]) -> None:
+    """尽力解除 Keeper 给 worktree 加的 git 锁；未锁定或已不存在时静默。
+
+    monorepo 会话的 ``meta.path`` 是 worktree 内的子目录，登记的锁却挂在
+    worktree 根上；所以从 ``path`` 起沿受管根目录逐级向上试，命中即停。
+    """
+    if not anchor:
+        return
+    candidates: list[str] = []
+    current = Path(path)
+    try:
+        managed = managed_worktrees_root().resolve()
+    except (OSError, RuntimeError):
+        managed = None
+    while True:
+        candidates.append(str(current))
+        parent = current.parent
+        if (
+            managed is None
+            or parent == current
+            or not _inside(parent, managed)
+        ):
+            break
+        current = parent
+    for candidate in candidates:
+        result = run_git(anchor, "worktree", "unlock", candidate)
+        if result is not None and result.returncode == 0:
+            return
 
 
 def _drop_branch(anchor: str | None, branch: object) -> None:
@@ -606,6 +680,7 @@ def discard_worktree(meta: dict) -> str:
     if not os.path.isdir(resolved):
         anchor = _worktree_anchor(meta)
         if anchor:
+            _unlock_worktree(anchor, resolved)
             run_git(anchor, "worktree", "prune")
         _drop_branch(anchor, meta.get("branch"))
         return "missing"
@@ -619,6 +694,7 @@ def discard_worktree(meta: dict) -> str:
         root = resolved
     # 主仓库锚点优先从 checkout 自己的 git 元数据求，不依赖可伪造的 meta.repo。
     anchor = _anchor_from_path(root) or _worktree_anchor(meta)
+    _unlock_worktree(anchor, root)
     removed = False
     if anchor:
         result = run_git(

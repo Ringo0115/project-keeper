@@ -43,7 +43,7 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { Pin } from 'lucide-react';
-import type { Project, SessionListEntry } from '../types';
+import type { Project, SessionListEntry, SessionMergeCheck } from '../types';
 import { AnchoredProjectPicker } from './workbench/ProjectPicker';
 import { SessionStatusGlyph } from './SessionStatusGlyph';
 import { getStatusDisplay, rowDisplayStatus } from './sessionStatus';
@@ -78,6 +78,12 @@ export interface SessionListItemProps {
    * the project folder. Absent: no 还原到项目目录 in the menu.
    */
   onRestoreWorktree?: (sessionId: string) => void | Promise<void>;
+  /**
+   * Pre-merge check: temporary merge of this session's worktree branch into
+   * the target branch + project verification. Resolves with the recorded
+   * evidence; rejects on failure. Absent: no 合并前检查 in the menu.
+   */
+  onCheckMergeWorktree?: (sessionId: string) => Promise<SessionMergeCheck | null>;
   /**
    * Spec 180: move this session to another project. Resolves when it moved
    * (the row is gone from this list by then); rejects to put the row back.
@@ -118,6 +124,7 @@ function SessionListItemBase({
   onPin,
   onDelete,
   onRestoreWorktree,
+  onCheckMergeWorktree,
   onMove,
   moveProjects,
   projectId = null,
@@ -131,6 +138,9 @@ function SessionListItemBase({
   const [draft, setDraft] = useState('');
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [confirmingRestore, setConfirmingRestore] = useState(false);
+  const [checkingMerge, setCheckingMerge] = useState(false);
+  const [mergeResult, setMergeResult] = useState<SessionMergeCheck | null>(null);
+  const [mergeError, setMergeError] = useState<string | null>(null);
   const [moveOpen, setMoveOpen] = useState(false);
   const [gone, setGone] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
@@ -238,6 +248,28 @@ function SessionListItemBase({
   function confirmRestore() {
     setConfirmingRestore(false);
     void onRestoreWorktree?.(session.session_id);
+  }
+
+  function closeMergeDialog() {
+    setCheckingMerge(false);
+    setMergeResult(null);
+    setMergeError(null);
+  }
+
+  async function runMergeCheck() {
+    setMenuOpen(false);
+    if (!onCheckMergeWorktree) return;
+    setCheckingMerge(true);
+    setMergeResult(null);
+    setMergeError(null);
+    try {
+      const result = await onCheckMergeWorktree(session.session_id);
+      setMergeResult(result);
+    } catch (e) {
+      setMergeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCheckingMerge(false);
+    }
   }
 
   return (
@@ -489,6 +521,23 @@ function SessionListItemBase({
                   {t('sessionItem.restoreWorktree')}
                 </button>
               )}
+              {session.worktree?.keeper === true &&
+                session.status !== 'running' &&
+                session.status !== 'pending_approval' &&
+                onCheckMergeWorktree && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="session-action-merge-check"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void runMergeCheck();
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-body text-primary hover:bg-card-hover"
+                >
+                  {t('sessionItem.mergeCheck')}
+                </button>
+              )}
               <button
                 type="button"
                 role="menuitem"
@@ -612,6 +661,79 @@ function SessionListItemBase({
                 className="px-3 py-1.5 text-body rounded-md bg-red-600 text-white hover:bg-red-700"
               >
                 {t('sessionItem.restoreWorktree.confirm')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Merge check dialog: running / result / error */}
+      {(checkingMerge || mergeResult || mergeError) && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={t('sessionItem.mergeCheck.aria')}
+          data-testid="session-merge-check-dialog"
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/30"
+          onClick={(e) => {
+            e.stopPropagation();
+            closeMergeDialog();
+          }}
+        >
+          <div
+            className="max-w-sm w-[340px] surface-float-pop p-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p className="text-body text-primary font-medium mb-1">
+              {t('sessionItem.mergeCheck.title')}
+            </p>
+            {checkingMerge ? (
+              <p
+                className="text-caption text-secondary mb-4"
+                data-testid="session-merge-check-status"
+              >
+                {t('sessionItem.mergeCheck.running')}
+              </p>
+            ) : mergeError ? (
+              <p
+                className="text-caption text-secondary mb-4 whitespace-pre-wrap"
+                data-testid="session-merge-check-status"
+              >
+                {mergeError}
+              </p>
+            ) : mergeResult ? (
+              <div
+                className="text-caption text-secondary mb-4"
+                data-testid="session-merge-check-status"
+              >
+                <p className="text-primary font-medium mb-1">
+                  {t(mergeResult.ok
+                    ? 'sessionItem.mergeCheck.passed'
+                    : 'sessionItem.mergeCheck.failed')}
+                </p>
+                {mergeResult.message && (
+                  <p className="mb-1 whitespace-pre-wrap">{mergeResult.message}</p>
+                )}
+                {Array.isArray(mergeResult.changed_files)
+                  && mergeResult.changed_files.length > 0 && (
+                  <p>
+                    {t('sessionItem.mergeCheck.files', {
+                      n: mergeResult.changed_files.length,
+                    })}
+                  </p>
+                )}
+              </div>
+            ) : null}
+            <div className="flex justify-end">
+              <button
+                type="button"
+                data-testid="session-merge-check-close"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  closeMergeDialog();
+                }}
+                className="px-3 py-1.5 text-body rounded-md border border-border text-secondary hover:bg-card-hover"
+              >
+                {t('sessionItem.mergeCheck.close')}
               </button>
             </div>
           </div>

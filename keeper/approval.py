@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import os
+import re
 import shlex
 import sys
 import threading
@@ -48,6 +49,14 @@ PREVIEW_MAX_BYTES = 1_000_000
 
 _DELETE_COMMANDS = {"rm", "del", "erase", "rmdir", "rd", "unlink", "shred"}
 _ALWAYS_DANGEROUS = {"format", "shutdown"}
+
+# 环境变量也能把 git 指向另一个仓库：GIT_DIR / GIT_WORK_TREE，以及
+# 共享目录重定向 GIT_COMMON_DIR。相对路径按项目根（shell 的 cwd）解析。
+_GIT_REDIRECT_ENV_VARS = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"})
+_ENV_ASSIGNMENT_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_ENV_FLAG_OPTIONS = frozenset(
+    {"-i", "--ignore-environment", "-0", "--null", "-v", "--debug"}
+)
 
 
 class Decision(str, Enum):
@@ -99,11 +108,14 @@ def review(
     root: Path,
     mode: PermissionMode = DEFAULT_PERMISSION_MODE,
     extra_roots: Sequence[Path] = (),
+    isolated: bool = False,
 ) -> Review:
     """执行前的静态判断。不碰 stdin，不执行工具。
 
     ``extra_roots`` 是 workspace-write 下额外放行的可写目录（平台临时目录、
-    部署方配置的根），与工具层使用同一份边界。
+    部署方配置的根），与工具层使用同一份边界。``isolated`` 表示当前会话
+    工作在隔离 worktree 里：workspace-write 下写越界直接拒绝而不是弹审批
+    （full-access 仍是全盘放行）。
     """
     summary = _summary(tool_name, args)
 
@@ -161,17 +173,29 @@ def review(
 
     if tool_name == "shell":
         detail = _shell_detail(args)
-        hazard = dangerous_command(args.get("argv"))
+        # 先剥掉前置的 VAR=value 与 env 包装，再对真正的命令做检查：
+        # `env GIT_DIR=... git ...` 和 `GIT_DIR=... git ...` 与直接写
+        # `git --git-dir=...` 等价，不能从静态检查里漏掉。
+        argv, env_assignments, env_chdirs, env_problem = _unwrap_shell_argv(
+            args.get("argv")
+        )
+        hazard = env_problem
+        if not hazard:
+            hazard = env_redirect_reason(
+                argv, env_assignments, env_chdirs, root
+            )
+        if not hazard:
+            hazard = dangerous_command(argv)
         if not hazard:
             # -C / --git-dir / --work-tree 能把 git 指向项目外另一个仓库；
             # 相对路径按 shell 的 cwd（项目根）解析，越界即拒绝。
-            hazard = git_cross_repo_reason(args.get("argv"), root)
+            hazard = git_cross_repo_reason(argv, root)
         if not hazard:
             # clone / init / worktree / submodule add 的目标路径同样受项目根约束。
-            hazard = git_write_target_reason(args.get("argv"), root)
+            hazard = git_write_target_reason(argv, root)
         if not hazard:
             # 会读取 .gitmodules 的命令：文件里的 path 也必须落在项目根内。
-            hazard = git_submodule_config_reason(args.get("argv"), root)
+            hazard = git_submodule_config_reason(argv, root)
         if hazard:
             return Review(
                 decision=Decision.DENY,
@@ -209,6 +233,18 @@ def review(
             return Review(decision=Decision.ALLOW, summary=summary)
         if _writes_within_roots(args, root, extra_roots):
             return Review(decision=Decision.ALLOW, summary=summary)
+        if isolated:
+            # 隔离会话的文件写必须留在 worktree 内：越界不是「问一次」，
+            # 而是直接拒绝（Agent 只能改自己分支的工作目录）。
+            return Review(
+                decision=Decision.DENY,
+                reason=(
+                    "worktree session: path is outside the isolated "
+                    "working folder"
+                ),
+                summary=summary,
+                detail=_write_preview(args, root, allow_outside=True),
+            )
         # 对齐 dsh 的 workspace-write 预设（approval: ask）：越界不是永久
         # 拒绝，而是问一次；批准只对本次调用生效。
         return Review(
@@ -242,6 +278,155 @@ def _writes_within_roots(
     except ValueError:
         return False
     return True
+
+
+def _command_basename(item: str) -> str:
+    """命令名归一化：取 basename、小写、去掉 .exe。"""
+    name = _basename(item).lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _env_assignment(token: str) -> tuple[str, str] | None:
+    """``NAME=value`` 形式的环境赋值；其余返回 None。"""
+    name, separator, value = token.partition("=")
+    if not separator or not _ENV_ASSIGNMENT_NAME.fullmatch(name):
+        return None
+    return name, value
+
+
+def _strip_env_call(tokens: list[str]) -> tuple[list[str], list[tuple[str, str]], str | None]:
+    """剥掉一个 ``env`` 调用。
+
+    返回（被包装的命令 token, ``-C`` 目标列表, 无法静态检查的原因）。
+    未知选项、缺少取值或 ``-S`` 解析失败都返回原因（fail-closed）。
+    """
+    chdirs: list[tuple[str, str]] = []
+    index = 1
+    rest: list[str] = []
+    while index < len(tokens):
+        item = tokens[index]
+        if item == "--":
+            rest = tokens[index + 1 :]
+            break
+        if not item.startswith("-") or item == "-":
+            rest = tokens[index:]
+            break
+        if item in _ENV_FLAG_OPTIONS:
+            index += 1
+            continue
+        if item in {"-u", "--unset"}:
+            if index + 1 >= len(tokens):
+                return [], chdirs, f"env {item} is missing its argument"
+            index += 2
+            continue
+        if item.startswith("--unset=") or (
+            item.startswith("-u") and not item.startswith("--") and len(item) > 2
+        ):
+            index += 1
+            continue
+        if item in {"-C", "--chdir"}:
+            if index + 1 >= len(tokens):
+                return [], chdirs, f"env {item} is missing its argument"
+            chdirs.append((item, tokens[index + 1]))
+            index += 2
+            continue
+        if item.startswith("--chdir="):
+            chdirs.append(("--chdir", item.split("=", 1)[1]))
+            index += 1
+            continue
+        if item.startswith("-C") and not item.startswith("--"):
+            chdirs.append(("-C", item[2:]))
+            index += 1
+            continue
+        if (
+            item in {"-S", "--split-string"}
+            or item.startswith("--split-string=")
+            or (item.startswith("-S") and len(item) > 2)
+        ):
+            if item.startswith("--split-string="):
+                text = item.split("=", 1)[1]
+                consumed = 1
+            elif item.startswith("-S") and len(item) > 2:
+                text = item[2:]
+                consumed = 1
+            else:
+                if index + 1 >= len(tokens):
+                    return [], chdirs, f"env {item} is missing its argument"
+                text = tokens[index + 1]
+                consumed = 2
+            try:
+                parts = shlex.split(text, posix=True)
+            except ValueError as exc:
+                return [], chdirs, f"env {item} cannot be parsed: {exc}"
+            rest = parts + tokens[index + consumed :]
+            break
+        return [], chdirs, f"env option {item!r} cannot be inspected"
+    return rest, chdirs, None
+
+
+def _unwrap_shell_argv(
+    argv: Any,
+) -> tuple[Any, list[tuple[str, str]], list[tuple[str, str]], str | None]:
+    """剥离 argv 前置的 ``VAR=value`` 与 ``env`` 包装。
+
+    返回（有效 argv, 环境赋值列表, env -C 目标列表, 无法检查的原因）。
+    argv 不是合法字符串数组时原样返回（由下游校验），不在这里报错。
+    """
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(item, str) and item for item in argv)
+    ):
+        return argv, [], [], None
+
+    tokens = list(argv)
+    assignments: list[tuple[str, str]] = []
+    chdirs: list[tuple[str, str]] = []
+    while tokens:
+        assignment = _env_assignment(tokens[0])
+        if assignment is not None:
+            assignments.append(assignment)
+            tokens = tokens[1:]
+            continue
+        if _command_basename(tokens[0]) != "env":
+            break
+        rest, targets, problem = _strip_env_call(tokens)
+        chdirs.extend(targets)
+        if problem:
+            return rest, assignments, chdirs, problem
+        tokens = rest
+    return tokens, assignments, chdirs, None
+
+
+def env_redirect_reason(
+    argv: Any,
+    assignments: Sequence[tuple[str, str]],
+    chdirs: Sequence[tuple[str, str]],
+    root: Path,
+) -> str | None:
+    """``env -C`` 或 git 环境变量是否把执行位置 / 仓库指向项目根之外。
+
+    ``GIT_DIR`` / ``GIT_WORK_TREE`` / ``GIT_COMMON_DIR`` 的相对路径按项目根
+    （shell 的 cwd）解析，先 ``resolve()`` 再判断，软链接同样拦。
+    """
+    base = Path(root).resolve()
+    for option, raw in chdirs:
+        reason = _outside_workspace_reason(raw, base)
+        if reason:
+            return f"env {option} target {reason}"
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or not all(isinstance(item, str) and item for item in argv)
+        or _command_basename(argv[0]) != "git"
+    ):
+        return None
+    for name, value in assignments:
+        if name in _GIT_REDIRECT_ENV_VARS:
+            reason = _outside_workspace_reason(value, base)
+            if reason:
+                return f"git {name} {reason}"
+    return None
 
 
 def dangerous_command(argv: Any) -> str | None:

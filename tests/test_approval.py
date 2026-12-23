@@ -25,6 +25,7 @@ def _review(
     args: dict,
     mode: PermissionMode = PermissionMode.WORKSPACE_WRITE,
     extra_roots: tuple[Path, ...] = (),
+    isolated: bool = False,
 ) -> Review:
     return review(
         tool_name=tool_name,
@@ -33,6 +34,7 @@ def _review(
         root=root,
         mode=mode,
         extra_roots=extra_roots,
+        isolated=isolated,
     )
 
 
@@ -86,6 +88,32 @@ def test_full_access_allows_outside_write(tmp_path: Path) -> None:
         mode=PermissionMode.FULL_ACCESS,
     )
     assert result.decision is Decision.ALLOW
+
+
+def test_isolated_session_denies_outside_write(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-isolated-outside"
+    outside.mkdir()
+    outside_write = {"path": str(outside / "a.txt"), "content": "x"}
+
+    denied = _review(tmp_path, "write_file", "write", outside_write, isolated=True)
+    assert denied.decision is Decision.DENY
+    assert "isolated" in denied.reason
+
+    # 根内写仍直接放行；越界在非隔离会话仍是逐次审批。
+    inside = _review(
+        tmp_path, "write_file", "write",
+        {"path": "a.txt", "content": "x"}, isolated=True,
+    )
+    assert inside.decision is Decision.ALLOW
+    ask = _review(tmp_path, "write_file", "write", outside_write)
+    assert ask.decision is Decision.ASK
+
+    # full-access 仍然全盘放行。
+    full = _review(
+        tmp_path, "write_file", "write", outside_write,
+        mode=PermissionMode.FULL_ACCESS, isolated=True,
+    )
+    assert full.decision is Decision.ALLOW
 
 
 def test_read_only_denies_write(tmp_path: Path) -> None:
@@ -262,6 +290,62 @@ def test_git_redirects_allowed_inside_workspace_in_full_access(tmp_path: Path) -
         mode=PermissionMode.FULL_ACCESS,
     )
     assert result.decision is Decision.ALLOW
+
+
+def test_git_env_redirects_are_denied(tmp_path: Path) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-env-repo"
+    outside.mkdir()
+    relative_escape = f"../{outside.name}"
+    cases = [
+        [f"GIT_DIR={outside / '.git'}", "git", "status"],
+        [f"GIT_WORK_TREE={outside}", "git", "status"],
+        [f"GIT_DIR={relative_escape}/.git", "git", "status"],
+        ["env", f"GIT_DIR={outside / '.git'}", "git", "status"],
+        ["env", "-i", f"GIT_WORK_TREE={outside}", "git", "status"],
+        ["env", "-u", "FOO", f"GIT_COMMON_DIR={outside / '.git'}", "git", "status"],
+        ["env", "-C", str(outside), "git", "status"],
+        ["env", f"-C{outside}", "git", "status"],
+        ["env", f"--chdir={outside}", "git", "status"],
+        ["env", "-S", f"GIT_DIR={(outside / '.git').as_posix()} git status"],
+        ["env", "--", f"GIT_DIR={outside / '.git'}", "git", "status"],
+    ]
+    for argv in cases:
+        result = _review(tmp_path, "shell", "exec", {"argv": argv})
+        assert result.decision is Decision.DENY, argv
+        assert "outside the workspace" in result.reason, argv
+    # 安全底线不随模式移动：full-access 下同样拒绝。
+    result = _review(
+        tmp_path,
+        "shell",
+        "exec",
+        {"argv": ["env", f"GIT_DIR={outside / '.git'}", "git", "status"]},
+        mode=PermissionMode.FULL_ACCESS,
+    )
+    assert result.decision is Decision.DENY
+
+
+def test_git_env_redirects_inside_workspace_still_ask(tmp_path: Path) -> None:
+    cases = [
+        ["GIT_DIR=.git", "git", "status"],
+        ["env", "GIT_DIR=.git", "git", "status"],
+        ["env", "-C", ".", "git", "status"],
+        ["env", "-u", "GIT_DIR", "git", "status"],
+        ["env", "--", "git", "status"],
+    ]
+    for argv in cases:
+        result = _review(tmp_path, "shell", "exec", {"argv": argv})
+        assert result.decision is Decision.ASK, argv
+
+
+def test_unknown_env_option_is_denied(tmp_path: Path) -> None:
+    result = _review(
+        tmp_path,
+        "shell",
+        "exec",
+        {"argv": ["env", "--unknown-option", "git", "status"]},
+    )
+    assert result.decision is Decision.DENY
+    assert "cannot be inspected" in result.reason
 
 
 def test_git_clone_init_worktree_targets_are_denied(tmp_path: Path) -> None:

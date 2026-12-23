@@ -20,7 +20,7 @@ import pytest
 
 from keeper import mcp_server, services, worktrees
 from keeper.projects import load_registry, register_project, set_project
-from keeper.session import SESSIONS_DIR, Session
+from keeper.session import SESSIONS_DIR, Session, read_session_meta
 from keeper.tasks import TaskStore
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -291,6 +291,7 @@ def test_stdio_resources_read_only_tools_and_proposals(tmp_path: Path):
             "complete_task",
             "block_task",
             "run_verification",
+            "check_session_merge",
             "list_worktrees",
             "list_proposals",
             "propose_memory_update",
@@ -694,3 +695,38 @@ def test_complete_task_tool_and_mcp_share_verification_hook(tmp_path: Path):
     assert result.ok is False
     assert "verification failed" in result.content
     assert TaskStore.load(root).get(task.id).verify_failures == 1
+
+
+def test_mcp_check_session_merge_tool(git_repo: Path) -> None:
+    _register(git_repo)
+    meta = worktrees.create_worktree(
+        git_repo,
+        project_id="demo",
+        first_message="merge check",
+        session_id="sid",
+    )
+    worktree = Path(meta["path"])
+    (worktree / "feature.txt").write_text("new\n", encoding="utf-8")
+    _git(worktree, "add", "feature.txt")
+    _git(worktree, "commit", "-m", "add feature")
+    session = Session.create(git_repo, "test", worktree=meta)
+    session_id = session.session_id
+    session.close()
+
+    async def scenario(session):
+        result = await session.call_tool(
+            "check_session_merge", {"session_id": session_id}
+        )
+        assert not _is_error(result)
+        payload = _call_json(result)
+        assert payload["ok"] is True
+        assert payload["reason"] == "ok"
+        assert "feature.txt" in payload["changed_files"]
+        assert payload["verification"]["configured"] is False
+        assert payload["recorded"] is True
+        stored = read_session_meta(
+            git_repo / SESSIONS_DIR / f"{session_id}.jsonl"
+        )["worktree"]["merge_check"]
+        assert stored["ok"] is True
+
+    _run_stdio(git_repo, scenario)

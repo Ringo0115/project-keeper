@@ -89,6 +89,12 @@
 | D-076 | 2026-12-16 | 模型窗口自动推断；分支树扁平化与去工具噪声 | accepted |
 | D-077 | 2026-12-20 | 拆出 confine 适配层；Linux 接入 bwrap → Landlock 执行链 | accepted |
 | D-078 | 2026-12-20 | 暴露 keeper 标准 MCP Server（stdio / Streamable HTTP、提议审批与验收钩子） | accepted |
+| D-079 | 2026-12-23 | 拦截 git 的环境变量 / env 包装重定向（GIT_DIR、GIT_WORK_TREE、env -C） | accepted |
+| D-080 | 2026-12-23 | 受管 worktree 创建即加 git worktree lock，删除前 unlock | accepted |
+| D-081 | 2026-12-23 | 隔离会话（worktree）写越界直接拒绝；`KEEPER_WORKTREE_STRICT` 可关 | accepted |
+| D-082 | 2026-12-23 | 受管 worktree 定时清扫；子模块状态纳入删除前脏检查 | accepted |
+| D-083 | 2026-12-23 | 合并前集成检查：临时 worktree 合入目标分支并跑验收，证据进会话 meta | accepted |
+| D-084 | 2026-12-23 | 合并检查接入 Web 前端菜单/结果对话框与 MCP `check_session_merge` 工具 | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1542,3 +1548,119 @@
 - 已知限制：MCP Server 绑定单个项目 root（每个进程/连接一个项目），不是多项目路由；`complete_task` / `block_task` 只接受 running 任务，且 MCP 无法启动/重试任务（沿用现有任务队列入口）；`propose_memory_update` 一次只改一个记忆文件，INDEX 仍由写入逻辑自动生成；项目配置提议目前只覆盖 `verify_*` 四个验收字段，不覆盖 workers/routing 等其它设置；worktree 回滚提议的批准不检查运行中的 Web 会话是否仍在用该 worktree（Web 路由保留 session_running 检查，CLI/MCP 按服务层检查路径占用）；`run_verification` 固定 workspace-write 沙箱，read-only 场景需调用方自行判断；HTTP token 是本机共享静态 bearer token，没有多用户/细粒度作用域；MCP 工具错误文本带 SDK 的 `Error executing tool <name>:` 前缀。
 - 取代：无。
 - 链接：[mcp_server.py](../keeper/mcp_server.py) · [services.py](../keeper/services.py) · [proposals.py](../keeper/proposals.py) · [proposal_routes.py](../keeper/web/proposal_routes.py) · [test_mcp_server.py](../tests/test_mcp_server.py)
+
+## D-079 拦截 git 的环境变量 / env 包装重定向
+
+- 日期：2026-12-23
+- 状态：accepted
+- 背景：D-068 只拦了 `git -C` / `--git-dir` / `--work-tree` 的参数写法，但 `GIT_DIR=... git ...`、`env GIT_DIR=... git ...`、`env -C <dir> ...`、`env -S "..."` 仍能在环境变量或工作目录层把 git / 执行位置指向项目外；此前只靠逐次审批兜底。
+- 选项：
+  1. 交给逐次审批，静态检查只看裸 `git` 参数（维持现状）。
+  2. `review()` 的 shell 分支先剥掉前置 `VAR=value` 与 `env` 包装，再对有效 argv 跑现有全部检查，并校验 `env -C` 与 git 重定向环境变量（采用）。
+  3. 全局禁止 `env` / 环境赋值写法。
+- 结论：
+  1. `_unwrap_shell_argv` 剥离前置 `VAR=value` 与 `env` 调用（支持 `-i`/`-0`/`-v`/`-u`/`--unset`/`-C`/`--chdir`/`-S`/`--split-string`/`--`），返回有效 argv、环境赋值列表、`env -C` 目标列表；未知 `env` 选项、缺取值或 `-S` 解析失败一律带原因 `DENY`（fail-closed）。
+  2. `env_redirect_reason` 校验 `env -C` 目标与 git 命令的 `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` 取值：相对路径按项目根（shell 的 cwd）解析，先 `resolve()` 再判断是否仍在项目根内，越界拒绝。
+  3. `dangerous_command` / `git_cross_repo_reason` / `git_write_target_reason` / `git_submodule_config_reason` 都改用剥离后的有效 argv；安全底线不随模式移动，`full-access` 下越界 env 重定向同样拒绝。
+- 理由：`GIT_DIR=../main/.git git reset --hard` 和 `git --git-dir=../main/.git reset --hard` 是同一件事换了层皮；静态检查如果看不穿 `env` 包装，规则就只是装饰。`env` 不在 `shell` 白名单内，fail-closed 误拒对正常命令几乎零影响。
+- 影响：`keeper/approval.py`、`tests/test_approval.py`、`docs/PERMISSION_MODES.md`。
+- 验证：`tests/test_approval.py` + `tests/test_worktrees.py` 117 passed；关联 7 个测试文件 87 passed。
+- 已知限制：只覆盖 `GIT_DIR` / `GIT_WORK_TREE` / `GIT_COMMON_DIR` 与 `env -C`；`python -c`、pytest 用例内部自行设环境变量或 `os.chdir` 无法静态检查，仍由逐次审批 + OS 沙箱兜底；`env -S` 按 POSIX `shlex` 拆串，Windows 反斜杠需按 shell 转义书写，写成盘符相对路径会被按 drive-relative 拒绝。
+- 取代：D-068 的隐含假设「只看裸 git 参数即可覆盖重定向入口」（其余不变）。
+
+## D-080 受管 worktree 创建即加锁，删除前解锁
+
+- 日期：2026-12-23
+- 状态：accepted
+- 背景：D-061 / D-074 的会话 worktree 没有 git 级锁，外部 `git worktree prune` / `remove` 可能把会话正在使用的目录当成闲置工作树清掉；后续定时清扫也需要区分受管登记项。
+- 选项：
+  1. 维持现状，只靠会话 meta 的占用检查。
+  2. `create_worktree` 成功后执行 `git worktree lock --reason keeper:<session_id>`，删除路径统一先 unlock（采用）。
+  3. 把所有 worktree 操作改为直接读写 `.git/worktrees/*` 管理文件。
+- 结论：
+  1. `create_worktree` 在 `git worktree add` 成功后立即 `git worktree lock --reason keeper:<session_id> <root>`；加锁失败只记 warning，不回滚已创建的工作树。
+  2. `remove_worktree` 在 `git worktree remove` 前、`discard_worktree` 在 `worktree remove --force` / 缺目录的 `prune` 前，先 `_unlock_worktree`：从给定路径沿受管根目录逐级向上尝试 `git worktree unlock`，兼容 monorepo 会话 `meta.path` 是子目录、锁挂在 worktree 根上的情况；未锁定或目录已不存在时静默。
+  3. 删除前仍然先判 `removal_verdict`（非受管 / 脏 / 未合并不删），锁只是在删除路径与外部 prune 之间的保护层。
+- 理由：运行中的 worktree 用 git 自身的锁声明占用，清理前显式释放；锁不替代 Keeper 自己的占用、脏与合并检查，两者叠加。
+- 影响：`keeper/worktrees.py`、`tests/test_worktrees.py`。
+- 验证：`tests/test_worktrees.py` 覆盖创建即锁定、普通删除前解锁、脏 worktree 丢弃前解锁、目录丢失后解锁再 prune 并删分支；`tests/test_approval.py` + `tests/test_worktrees.py` 117 passed，关联 7 个测试文件 87 passed。
+- 已知限制：git lock 只管 git 自身的 prune / remove，不是进程级互斥锁；进程崩溃后锁会残留，后续定时清扫需结合会话 meta 与任务状态复核后再 unlock / 删除；没有引入 `cleanupPeriodDays` 式定时清理与 submodule 检查（留给后续）。
+- 取代：无。
+- 链接：[worktrees.py](../keeper/worktrees.py) · [test_worktrees.py](../tests/test_worktrees.py)
+
+## D-081 隔离会话写越界直接拒绝
+
+- 日期：2026-12-23
+- 状态：accepted
+- 背景：worktree 会话的写工具根是 worktree，但 workspace-write 下写 worktree 之外只是「越界 → 弹一次审批」，与「选了隔离工作目录」的意图不一致；Agent 误写主仓库时容易在连续操作中被顺手批准。
+- 选项：
+  1. 维持越界逐次审批，与普通项目会话一致。
+  2. 隔离会话在 workspace-write 下把越界写直接 DENY（采用）；full-access 仍全盘放行；给 `KEEPER_WORKTREE_STRICT=0` 退回旧行为。
+  3. 对所有权限模式（含 full-access）都硬拒绝。
+- 结论：
+  1. `review()` 新增 `isolated: bool = False`；`danger == "write"` 且不在可写根内时，`isolated=True` 返回 `DENY`（reason 说明 path is outside the isolated working folder），不再返回 `ASK`。
+  2. `AgentLoop._gate_and_execute` 以 `working_root != root` 且 `worktree_isolation_strict()` 计算 `isolated` 传入；`worktree_isolation_strict()` 读 `KEEPER_WORKTREE_STRICT`，默认开启，`0/false/off/no` 关闭。
+  3. full-access 仍在更早的分支直接放行（显式全盘访问是用户自己的选择）；shell 仍按逐次审批 + OS 沙箱；临时目录与 `KEEPER_EXTRA_WRITABLE_ROOTS` 仍在允许根内。
+- 理由：隔离会话的价值在于「Agent 的错误写不会落到主仓库」；逐次审批依赖用户每次看清提示，不是硬边界。只对隔离会话收紧，不动普通项目会话的跨目录工作流。
+- 影响：`keeper/approval.py`、`keeper/permissions.py`、`keeper/loop.py`、`tests/test_approval.py`、`tests/test_loop.py`、`docs/PERMISSION_MODES.md`。
+- 验证：`tests/test_approval.py::test_isolated_session_denies_outside_write`、`tests/test_loop.py::test_worktree_session_write_outside_worktree_is_denied`；目标测试组 138 passed。
+- 已知限制：只看工具层的文件写；shell 里的 `python -c` 越界写仍靠逐次审批 + OS 沙箱；worker transport（Claude/Codex 等外部执行体）的写边界由它们自己的审批/权限配置负责，不经过 `review()`。
+- 取代：无。
+- 链接：[approval.py](../keeper/approval.py) · [permissions.py](../keeper/permissions.py) · [loop.py](../keeper/loop.py)
+
+## D-082 受管 worktree 定时清扫与子模块脏检查
+
+- 日期：2026-12-23
+- 状态：accepted
+- 背景：D-080 给 worktree 加了锁，但崩溃/放弃的会话仍会在 `~/.keeper/worktrees/<project>/` 留下目录和 `keeper/*` 分支，没有定时回收；同时 `removal_verdict` 的 `git status` 没显式包含子模块内部改动，git 也拒绝普通 `worktree remove` 含子模块的工作树。
+- 选项：
+  1. 只靠用户手动删除会话时清理。
+  2. 新增 `keeper/worktree_cleanup.py` 定时清扫服务（Web lifespan 启动后台任务），并把子模块状态纳入 `removal_verdict`（采用）。
+  3. 启动时一次性清理，不常驻定时任务。
+- 结论：
+  1. `worktree_cleanup.sweep_worktrees(projects=None, *, now=None, retention=None, dry_run=False)`：扫描各项目 `worktrees_home(project_id)` 下的目录；只有「无会话 meta 引用 → 属于登记 worktree → 未被非 keeper 锁占用 → 分支仍为 `keeper/` → 超过保留期 → `removal_verdict == remove`」才删，任一读不到即保留。返回 `removed / would_remove / kept / scanned / retention_days` 报告。
+  2. 配置：`KEEPER_WORKTREE_CLEANUP`（默认开）、`KEEPER_WORKTREE_RETENTION_DAYS`（默认 30）、`KEEPER_WORKTREE_CLEANUP_INTERVAL_HOURS`（默认 24）；Web 应用 lifespan 启动先扫一次，之后按间隔循环，单次异常只记日志。测试 conftest 默认设 `KEEPER_WORKTREE_CLEANUP=0` 保持确定性。
+  3. `removal_verdict` 的 status 加 `--ignore-submodules=none`；新增 `_submodule_state_dirty` 解析 `git submodule status --recursive`，行首 `+` / `U` 判 `dirty`，读不到或非零 fail-closed 判 `dirty`。`remove_worktree` 在 verdict 已是 `remove` 且工作树有 `.gitmodules` 时允许 `git worktree remove --force`（不 force 的 git 会拒绝含子模块的工作树）。
+- 理由：定时回收必须宁可不删：脏、未合并、他人锁定、换了分支的目录都留给人处理；子模块里的未提交内容同样是会丢的工作。
+- 影响：`keeper/worktree_cleanup.py`（新）、`keeper/worktrees.py`、`keeper/web/app.py`（lifespan）、`tests/conftest.py`、`tests/test_worktree_cleanup.py`（新）、`tests/test_worktrees.py`。
+- 验证：`tests/test_worktree_cleanup.py` 7 passed（近期/过期、会话引用、脏、未合并、他人锁、dry-run、lifespan 触发）；`tests/test_worktrees.py` 含子模块 clean/dirty/remove 用例通过。
+- 已知限制：最近活动时间用目录 mtime 与 git 管理目录 index/HEAD/logs/HEAD 的 mtime 近似，长时间只改仓库外文件的情况可能偏旧；`git worktree remove --force` 只在 verdict 已确认干净/已合并/子模块无改动后使用；没有暴露手动清扫入口（CLI/Web API）。
+- 取代：无。
+- 链接：[worktree_cleanup.py](../keeper/worktree_cleanup.py) · [worktrees.py](../keeper/worktrees.py) · [test_worktree_cleanup.py](../tests/test_worktree_cleanup.py)
+
+## D-083 合并前集成检查
+
+- 日期：2026-12-23
+- 状态：accepted
+- 背景：现有 `verify_commands` 只做单支验收（在某会话的 worktree 里跑）；两个分支各自通过、合在一起语义冲突/共享文件冲突的问题没有检查，本地 worktree 也不自动合并回主分支。
+- 选项：
+  1. 继续只靠用户在本地手动 merge + 跑测试。
+  2. 新增 `services.check_session_merge()` 与 Web 路由 `POST /api/v2/agents/{project}/sessions/{id}/worktree/merge-check`：临时 detached worktree 指向目标分支、把候选 HEAD 合入、跑 `verify_commands`、删临时目录，证据写入会话 worktree meta（采用）。
+  3. 直接自动合并回主分支。
+- 结论：
+  1. `check_session_merge(root, session_id, target_branch=None, permission_mode=WORKSPACE_WRITE)`：要求会话有合法 worktree、工作树干净（有未提交改动 → `reason=dirty`）；候选源用当前 HEAD；目标默认 `base_branch`，其次主仓库当前分支，显式 `target_branch` 时只用它。计算 `changed_files`（`diff --name-only target...source`）与 `suspicious_files`（`.agent/`、`.git/`）。
+  2. 在系统临时目录建 `git worktree add --detach <tmp> <target_head>`，用 `-c user.name/email` 与 `commit.gpgsign=false` 执行 `git merge --no-edit <source_head>`；冲突时收集 `diff --name-only --diff-filter=U` 并返回 `reason=conflict`；成功后用 `run_local_verification` 在临时 checkout 上跑项目 `verify_commands`（不经 shell、固定 workspace-write 沙箱），失败 → `verification_failed`；`finally` 里 `worktree remove --force` + prune + rmtree 兜底。
+  3. 结果 `{ok, reason, message, source_branch/head, target_branch/head, changed_files, suspicious_files, merge{clean,conflicts,output}, verification, checked_at, recorded}` 通过 `Session.set_worktree_check()` 追加写入会话 worktree meta 的 `merge_check`（`_clean_worktree` 保留该字段，读会话 meta 即可拿到上次证据）；Web 路由在会话运行中返回 409，无 worktree 返回 422，完成后广播 `workbench.changed`。
+  4. 不修改主工作区、不移动任何分支、不自动合并。
+- 理由：把它做成「只读的集成预演」：在合入前把两个分支的真实组合状态验一次，代价只是临时 checkout 与一次验收；证据落在会话 meta 里，交付前可审计。
+- 影响：`keeper/services.py`、`keeper/session.py`、`keeper/web/app.py`、`tests/test_merge_check.py`（新）、`tests/test_worktrees.py`（会话 meta 兼容）。
+- 验证：`tests/test_merge_check.py` 5 passed（合并+验收通过并落 meta、验收失败、冲突清理临时 worktree、脏工作树拒绝、Web 路由）；关联 7 个测试文件 73 passed。
+- 已知限制：临时 worktree 建在系统临时目录，仓库很大时 checkout + 验收成本与一次全量安装/测试同量级；`verify_commands` 为空时 `ok=true` 但 `verification.configured=false`（只是「能干净合入」，不是已验收）；可疑文件只标 `.agent/`、`.git/`；前端菜单、结果对话框与 MCP 工具入口由 D-084 补齐；不检查目标分支之后的新提交在验收后到达的竞态（只做预演，不锁分支）。
+- 取代：无。
+- 链接：[services.py](../keeper/services.py) · [session.py](../keeper/session.py) · [app.py](../keeper/web/app.py) · [test_merge_check.py](../tests/test_merge_check.py)
+
+## D-084 合并检查接入 Web 前端与 MCP 工具
+
+- 日期：2026-12-23
+- 状态：accepted
+- 背景：D-083 只落了共享服务与 Web HTTP 路由，Web 界面没有入口、MCP Server 没有工具，用户和外部 Agent 都用不上「合并前检查」。
+- 结论：
+  1. MCP `build_server` 新增工具 `check_session_merge(session_id, target_branch=None)`：调用共享 `services.check_session_merge(..., permission_mode=WORKSPACE_WRITE)`；标注 `read_idempotent`（不标只读，因为它会跑验收并写会话 meta 证据；不标破坏性）。
+  2. 前端类型 `SessionMergeCheck` 与 `SessionWorktree.merge_check`；`useSessions` 新增 `checkMergeWorktree(sessionId)`（POST `/api/v2/agents/{projectId}/sessions/{sessionId}/worktree/merge-check` 后 `refresh()`）；`SessionSidebar` 透传 `onCheckMergeWorktree`；`SessionListItem` 三点菜单对 `keeper === true` 且非 running / pending_approval 的会话显示「合并前检查」，点击后弹对话框显示进行中 / `ok` 结论 + `message` + 改动文件数 / 请求错误，可关闭；i18n 增加中英 8 条 `sessionItem.mergeCheck*`。
+  3. 前端不重复实现业务判定，只展示服务端返回的结果；证据本身仍由后端写入会话 meta。
+- 理由：合并检查与「还原到项目目录」同属 worktree 会话的操作，放进同一三点菜单；MCP 复用同一服务函数，避免 Web 与 MCP 各写一套校验。
+- 影响：`keeper/mcp_server.py`、`tests/test_mcp_server.py`、`web/src/types.ts`、`web/src/hooks/useSessions.ts`、`web/src/components/SessionSidebar.tsx`、`web/src/components/SessionListItem.tsx`、`web/src/i18n/strings.ts`、`web/src/components/SessionListItem.test.tsx`、`docs/REQUIREMENTS.md`。
+- 验证：后端 `tests/test_mcp_server.py` 14 passed（新增 stdio 用例调用 `check_session_merge` 并核对会话 meta 证据）；前端 `npx tsc -b` 通过；`SessionListItem.test.tsx` 62 passed（新增 3 个合并检查用例），`SessionSidebar.test.tsx` + `useSessions.test.ts` 139 passed；`npm run build` 成功。
+- 已知限制：前端对话框只显示结论、`message` 与改动文件数，不展开完整 verify 输出与冲突文件列表；会话列表行暂不显示上次检查时间徽标；MCP 用例只覆盖成功路径（失败/冲突路径由共享服务的 `tests/test_merge_check.py` 覆盖）。
+- 取代：D-083 的「暂无前端按钮与 MCP 工具入口」已知限制。
+- 链接：[mcp_server.py](../keeper/mcp_server.py) · [test_mcp_server.py](../tests/test_mcp_server.py) · [SessionListItem.tsx](../web/src/components/SessionListItem.tsx) · [useSessions.ts](../web/src/hooks/useSessions.ts)

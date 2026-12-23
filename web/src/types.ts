@@ -779,6 +779,32 @@ export interface SessionWorktree {
   keeper?: boolean;
   base?: string;
   base_branch?: string | null;
+  /** Latest pre-merge check evidence recorded by the backend. */
+  merge_check?: SessionMergeCheck;
+}
+
+/** Result of POST …/worktree/merge-check (also persisted in worktree meta). */
+export interface SessionMergeCheck {
+  ok: boolean;
+  reason: string;
+  message?: string;
+  source_branch?: string | null;
+  target_branch?: string | null;
+  changed_files?: string[];
+  suspicious_files?: string[];
+  merge?: {
+    clean?: boolean;
+    conflicts?: string[];
+    output?: string;
+  } | null;
+  verification?: {
+    configured?: boolean;
+    passed?: boolean;
+    command?: string | null;
+    output?: string;
+  } | null;
+  checked_at?: string | null;
+  recorded?: boolean;
 }
 
 export interface WorktreeOption {

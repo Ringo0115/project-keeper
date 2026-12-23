@@ -271,7 +271,7 @@ keeper 是本地项目的「长期在岗」上下文层与 AI 管家。它以项
 
 - 入口：`keeper mcp [--root DIR] [--transport stdio|streamable-http] [--port 8765]`；stdio 为默认传输；Streamable HTTP 强制只绑定 `127.0.0.1`，每个请求必须带 `Authorization: Bearer <token>`（token 存 `KEEPER_HOME/mcp_server_token.json`，POSIX 0600；`KEEPER_MCP_TOKEN` 可覆盖；缺失自动生成，损坏明确报错）。
 - Resources：`keeper://memory/{decisions,lessons,project_state,index}`、`keeper://tasks/active`、`keeper://tasks/recent-failures`。
-- Tools：只读 `project_info` / `read_memory` / `list_tasks` / `get_task` / `list_worktrees` / `list_proposals`；执行 `run_verification` / `complete_task` / `block_task`；提议 `propose_memory_update` / `propose_project_config_update` / `propose_worktree_restore`。
+- Tools：只读 `project_info` / `read_memory` / `list_tasks` / `get_task` / `list_worktrees` / `list_proposals`；执行 `run_verification` / `check_session_merge` / `complete_task` / `block_task`；提议 `propose_memory_update` / `propose_project_config_update` / `propose_worktree_restore`。
 - 审批边界：写项目记忆、改项目验收配置（含 `verify_commands`）与回滚会话 worktree 只创建 `.agent/proposals.json` 提议，需用户在 `keeper proposal approve/reject` 或 Web API 明确批准后执行；只读列表/查看与触发验收直接开放；回滚是破坏性操作，外部 Agent 不能直接执行。
 - 完成钩子：MCP `complete_task` 与内置工具、外部 worker 共用 `keeper/services.py:complete_task_verified`，必经阶段 1 验收；失败不会写 done，超限转 blocked。
 - 共享服务：`keeper/services.py` 统一 Web / CLI / MCP 的项目记忆、任务、验收与 worktree 逻辑与校验；项目验收配置校验在 `projects.validate_verify_config()` 共用。

@@ -176,11 +176,23 @@ def _read_meta_scope(
     return current
 
 
+def _clean_merge_check(value: Any) -> dict[str, Any] | None:
+    """合并前检查结果的浅拷贝；只接受可 JSON 序列化的对象。"""
+    if not isinstance(value, dict):
+        return None
+    try:
+        cleaned = json.loads(json.dumps(value, ensure_ascii=False))
+    except (TypeError, ValueError):
+        return None
+    return cleaned if isinstance(cleaned, dict) else None
+
+
 def _clean_worktree(value: Any) -> dict[str, Any] | None:
     """归一化会话的 worktree meta；没有可用的 ``path`` 时视为未设置。
 
     字段只保留已知键，``path`` 原样保存（worktree 目录被删后记录仍然
-    存在，方便界面显示“已丢失”而不是假装从未有过）。
+    存在，方便界面显示“已丢失”而不是假装从未有过）。``merge_check``
+    是最近一次合并前检查的证据，挂在 worktree 下随会话持久化。
     """
     if not isinstance(value, dict):
         return None
@@ -197,6 +209,9 @@ def _clean_worktree(value: Any) -> dict[str, Any] | None:
         item = value.get(key)
         if isinstance(item, str) and item.strip():
             result[key] = item.strip()
+    merge_check = _clean_merge_check(value.get("merge_check"))
+    if merge_check is not None:
+        result["merge_check"] = merge_check
     return result
 
 
@@ -871,6 +886,32 @@ class Session:
             "ts": time.time(),
             "worktree": cleaned,
         })
+
+    def set_worktree_check(self, check: dict[str, Any] | None) -> bool:
+        """记录最近一次合并前检查的证据（挂在 worktree meta 下，追加式）。
+
+        会话没有 worktree 时返回 False；与上次记录相同也不重复写。
+        """
+        if not isinstance(self.worktree, dict):
+            return False
+        cleaned = _clean_merge_check(check)
+        if cleaned == self.worktree.get("merge_check"):
+            return False
+        updated = dict(self.worktree)
+        if cleaned is None:
+            updated.pop("merge_check", None)
+        else:
+            updated["merge_check"] = cleaned
+        next_worktree = _clean_worktree(updated)
+        if next_worktree is None:
+            return False
+        self.worktree = next_worktree
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            "worktree": self.worktree,
+        })
+        return True
 
     def set_pinned(self, pinned: bool) -> None:
         """侧栏置顶；只影响列表排序，不参与路由。"""

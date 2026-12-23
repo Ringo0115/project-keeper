@@ -29,6 +29,13 @@ keeper 采纳同样的三个预设，但不复制其代码（GPL 只借结构）
 的 `workspace-write` 预设（`approval: ask`）一致：越界不是永久拒绝，
 而是把决定权交给用户一次。
 
+**隔离会话（worktree）的差异（D-081）**：会话工作在独立 git worktree
+（`working_root` 不等于项目根）时，`workspace-write` 下文件写落在
+worktree 之外直接拒绝，不再弹审批——用户选 worktree 就是为了隔离，
+越界写按 Agent 错误处理。shell 仍按逐次审批 + OS 沙箱执行；`full-access`
+仍然全盘放行。需要恢复「越界弹审批」旧行为可设
+`KEEPER_WORKTREE_STRICT=0`。
+
 shell 也走同一套「逐次审批」：白名单只保证命令可执行，不保证它不越界
 （`python -c` 可以读写任意路径，`pip` / `git` 会写项目外），所以在
 `workspace-write` 下每条命令都要确认一次；`full-access` 才免审批。
@@ -50,6 +57,10 @@ shell 也走同一套「逐次审批」：白名单只保证命令可执行，�
 - git 的跨仓库入口直接拒绝：`-C` / `--git-dir` / `--work-tree` 指向项目
   根之外（相对路径按项目根解析，软链接也先还原）；指向项目内的用法仍
   可用（例如 `git -C sub status`）。
+- git 的环境变量 / env 包装重定向直接拒绝：`GIT_DIR` / `GIT_WORK_TREE` /
+  `GIT_COMMON_DIR` 指向项目根之外，包括前置 `VAR=value` 与
+  `env [-i/-u/-C/-S/--] ...` 包装；`env -C <dir>` 越界同样拒绝，无法静态
+  解析的 `env` 选项 fail-closed（D-079）。
 - git 的写目标直接拒绝越界：`git clone` 的目标目录、`git init` 的目录、
   `git worktree add/move/remove/...` 的路径、`git submodule add` 的子模块
   目录，以及 `--separate-git-dir` 的值，都必须落在项目根内。clone /

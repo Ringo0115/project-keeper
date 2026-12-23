@@ -27,6 +27,7 @@ from keeper.permissions import (
     DEFAULT_PERMISSION_MODE,
     PermissionMode,
     extra_writable_roots,
+    worktree_isolation_strict,
 )
 from keeper.cache_warming import get_cache_warming_request_options
 from keeper.compaction import (
@@ -1134,6 +1135,10 @@ class AgentLoop:
                 root=self.working_root,
                 mode=self.permission_mode,
                 extra_roots=extra_writable_roots(self.permission_mode),
+                isolated=(
+                    self.working_root.resolve() != self.root.resolve()
+                    and worktree_isolation_strict()
+                ),
             )
 
             if verdict.decision is Decision.DENY:
