@@ -235,6 +235,39 @@ export function SessionSidebar({
     [sessions],
   );
 
+  // Phase 1: Manager-dispatched Worker child sessions hang under their parent
+  // row (indented). Old sessions without parent_session_id stay top-level;
+  // a child whose parent is absent from this list also stays top-level.
+  const { orderedSessions, childDepth } = useMemo(() => {
+    const ids = new Set(sessions.map((s) => s.session_id));
+    const children = new Map<string, SessionListEntry[]>();
+    const topLevel: SessionListEntry[] = [];
+    for (const session of sortedSessions) {
+      const parentId = session.parent_session_id;
+      if (parentId && parentId !== session.session_id && ids.has(parentId)) {
+        const list = children.get(parentId);
+        if (list) list.push(session);
+        else children.set(parentId, [session]);
+      } else {
+        topLevel.push(session);
+      }
+    }
+    const depth = new Map<string, number>();
+    const ordered: SessionListEntry[] = [];
+    const visit = (session: SessionListEntry, level: number) => {
+      if (depth.has(session.session_id)) return;
+      depth.set(session.session_id, level);
+      ordered.push(session);
+      for (const child of children.get(session.session_id) ?? []) {
+        visit(child, level + 1);
+      }
+    };
+    for (const session of topLevel) visit(session, 0);
+    // Defensive: any cycle / orphan not reached above still renders once.
+    for (const session of sortedSessions) visit(session, 0);
+    return { orderedSessions: ordered, childDepth: depth };
+  }, [sessions, sortedSessions]);
+
   const [filter, setFilter] = useState<SessionFilter>(readFilter);
   const [filterOpen, setFilterOpen] = useState<boolean>(readFilterOpen);
   const toggleFilterOpen = useCallback(() => {
@@ -261,8 +294,8 @@ export function SessionSidebar({
   // then the rest in the order above, with each automation's runs folded into
   // one group node.
   const { pinned, nodes, counts } = useMemo(
-    () => buildSessionList(sortedSessions, filter),
-    [sortedSessions, filter],
+    () => buildSessionList(orderedSessions, filter),
+    [orderedSessions, filter],
   );
 
   // The cap. Revealed per project and in memory only: the reveal belongs to
@@ -403,7 +436,8 @@ export function SessionSidebar({
   function renderRow(session: SessionListEntry, inGroup = false) {
     const current = selectedSessionId === session.session_id;
     const selected = current && !pageOpen;
-    return (
+    const depth = childDepth.get(session.session_id) ?? 0;
+    const row = (
       <SessionListItem
         key={session.session_uuid ?? session.session_id}
         session={session}
@@ -425,6 +459,15 @@ export function SessionSidebar({
         projectId={projectId}
       />
     );
+    return depth > 0 ? (
+      <div
+        key={`child:${session.session_uuid ?? session.session_id}`}
+        data-testid={`session-child-row-${session.session_id}`}
+        style={{ paddingLeft: `${depth * 14}px` }}
+      >
+        {row}
+      </div>
+    ) : row;
   }
 
   function renderGroup(group: AutomationGroup) {

@@ -38,6 +38,24 @@ SESSIONS_DIR = Path(".agent") / "sessions"
 DEFAULT_AGENT = "manager"
 LEGACY_WORKER_AGENT = "built-in"
 
+# 阶段二：Manager 派发的 Worker 子会话的控制权与生命周期（append-only meta）。
+# controller 是唯一控制者；lifecycle_status 是监督视图（运行态另见 runtime.status）。
+CONTROLLERS = ("manager", "user", "handoff_pending")
+LIFECYCLE_STATUSES = (
+    "queued",
+    "running",
+    "awaiting_approval",
+    "user_takeover",
+    "manager_review",
+    "succeeded",
+    "failed",
+    "blocked",
+    "cancelled",
+)
+DEFAULT_CONTROLLER = "manager"
+DEFAULT_LIFECYCLE_STATUS = "queued"
+_UNSET = object()
+
 # 每写这么多条 stat_event 落一个 checkpoint；turn_end 也会强制落一个。
 _STATS_CHECKPOINT_EVERY = 32
 
@@ -79,6 +97,41 @@ def _clean_pinned_target(value: Any) -> str | None:
     """归一化 pin；空串 / 非字符串 / null 都表示「回到管理者」。"""
     if isinstance(value, str):
         return value.strip() or None
+    return None
+
+
+def _clean_parent_session_id(value: Any) -> str | None:
+    """父会话 id（Manager 派发给 Worker 的独立子会话）。旧会话缺省为 None。"""
+    if isinstance(value, str):
+        text = value.strip()
+        if (
+            text
+            and len(text) <= SESSION_ID_MAX_LEN
+            and SESSION_ID_RE.fullmatch(text)
+        ):
+            return text
+    return None
+
+
+def _clean_controller(
+    value: Any, default: str = DEFAULT_CONTROLLER
+) -> str:
+    return value if isinstance(value, str) and value in CONTROLLERS else default
+
+
+def _clean_lifecycle_status(
+    value: Any, default: str = DEFAULT_LIFECYCLE_STATUS
+) -> str:
+    if isinstance(value, str) and value in LIFECYCLE_STATUSES:
+        return value
+    return default
+
+
+def _clean_optional_timestamp(value: Any) -> str | None:
+    if isinstance(value, str):
+        text = value.strip()
+        if text and len(text) <= TIMESTAMP_MAX_LEN and "\n" not in text:
+            return text
     return None
 
 
@@ -255,6 +308,33 @@ def _read_meta_pinned(record: dict[str, Any], current: str | None) -> str | None
     return current
 
 
+def _read_meta_parent(record: dict[str, Any], current: str | None) -> str | None:
+    """``parent_session_id``：只在记录带该键时更新；旧会话缺省为 None。"""
+    if "parent_session_id" in record:
+        return _clean_parent_session_id(record.get("parent_session_id"))
+    return current
+
+
+def _read_meta_controller(record: dict[str, Any], current: str) -> str:
+    if "controller" in record:
+        return _clean_controller(record.get("controller"))
+    return current
+
+
+def _read_meta_lifecycle_status(record: dict[str, Any], current: str) -> str:
+    if "lifecycle_status" in record:
+        return _clean_lifecycle_status(record.get("lifecycle_status"))
+    return current
+
+
+def _read_meta_time(
+    record: dict[str, Any], key: str, current: str | None
+) -> str | None:
+    if key in record:
+        return _clean_optional_timestamp(record.get(key))
+    return current
+
+
 def _legacy_agent(meta: dict[str, Any]) -> str:
     """旧会话没有 ``agent`` 字段：dispatch 用 model="worker" 建的是内置
     worker 会话，其余都按管理者处理。只影响读取，不重写文件。"""
@@ -308,6 +388,12 @@ def read_session_meta(path: Path) -> dict[str, Any]:
     meta: dict[str, Any] = {}
     agent: str | None = None
     pinned_target: str | None = None
+    parent_session_id: str | None = None
+    controller = DEFAULT_CONTROLLER
+    lifecycle_status = DEFAULT_LIFECYCLE_STATUS
+    takeover_started_at: str | None = None
+    handed_back_at: str | None = None
+    last_controller_change_at: str | None = None
     name: str | None = None
     pinned = False
     native_session_id: str | None = None
@@ -335,6 +421,18 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                     meta = record
                     agent = _read_meta_agent(record, agent)
                     pinned_target = _read_meta_pinned(record, pinned_target)
+                    parent_session_id = _read_meta_parent(
+                        record, parent_session_id)
+                    controller = _read_meta_controller(record, controller)
+                    lifecycle_status = _read_meta_lifecycle_status(
+                        record, lifecycle_status)
+                    takeover_started_at = _read_meta_time(
+                        record, "takeover_started_at", takeover_started_at)
+                    handed_back_at = _read_meta_time(
+                        record, "handed_back_at", handed_back_at)
+                    last_controller_change_at = _read_meta_time(
+                        record, "last_controller_change_at",
+                        last_controller_change_at)
                     name = _read_meta_name(record, name)
                     pinned = _read_meta_pinned_flag(record, pinned)
                     native_session_id = _read_meta_native(
@@ -348,6 +446,18 @@ def read_session_meta(path: Path) -> dict[str, Any]:
                 elif kind == "meta_update":
                     agent = _read_meta_agent(record, agent)
                     pinned_target = _read_meta_pinned(record, pinned_target)
+                    parent_session_id = _read_meta_parent(
+                        record, parent_session_id)
+                    controller = _read_meta_controller(record, controller)
+                    lifecycle_status = _read_meta_lifecycle_status(
+                        record, lifecycle_status)
+                    takeover_started_at = _read_meta_time(
+                        record, "takeover_started_at", takeover_started_at)
+                    handed_back_at = _read_meta_time(
+                        record, "handed_back_at", handed_back_at)
+                    last_controller_change_at = _read_meta_time(
+                        record, "last_controller_change_at",
+                        last_controller_change_at)
                     name = _read_meta_name(record, name)
                     pinned = _read_meta_pinned_flag(record, pinned)
                     native_session_id = _read_meta_native(
@@ -363,6 +473,12 @@ def read_session_meta(path: Path) -> dict[str, Any]:
     return {
         "agent": agent if agent is not None else _legacy_agent(meta),
         "pinned_target": pinned_target,
+        "parent_session_id": parent_session_id,
+        "controller": controller,
+        "lifecycle_status": lifecycle_status,
+        "takeover_started_at": takeover_started_at,
+        "handed_back_at": handed_back_at,
+        "last_controller_change_at": last_controller_change_at,
         "name": name,
         "pinned": pinned,
         "native_session_id": native_session_id,
@@ -391,6 +507,12 @@ class Session:
         last_context_update: bool | None = None,
         agent: str = DEFAULT_AGENT,
         pinned_target: str | None = None,
+        parent_session_id: str | None = None,
+        controller: str = DEFAULT_CONTROLLER,
+        lifecycle_status: str = DEFAULT_LIFECYCLE_STATUS,
+        takeover_started_at: str | None = None,
+        handed_back_at: str | None = None,
+        last_controller_change_at: str | None = None,
         native_session_id: str | None = None,
         seen_native_uuids: frozenset[str] | None = None,
         native_sessions: dict[str, dict[str, Any]] | None = None,
@@ -421,6 +543,16 @@ class Session:
         # 说话」的粘性选择，None = 管理者自己。字段只做追加，旧会话缺省。
         self.agent = _clean_agent(agent)
         self.pinned_target = _clean_pinned_target(pinned_target)
+        # Manager 派发的 Worker 独立子会话归属的父会话；旧会话与普通会话
+        # 缺省为 None（侧栏按顶层会话处理，不做文件迁移）。
+        self.parent_session_id = _clean_parent_session_id(parent_session_id)
+        # 阶段二：控制权与生命周期（append-only meta；旧会话缺省 manager/queued）。
+        self.controller = _clean_controller(controller)
+        self.lifecycle_status = _clean_lifecycle_status(lifecycle_status)
+        self.takeover_started_at = _clean_optional_timestamp(takeover_started_at)
+        self.handed_back_at = _clean_optional_timestamp(handed_back_at)
+        self.last_controller_change_at = _clean_optional_timestamp(
+            last_controller_change_at)
         # 侧栏的显示名与置顶（spec 067）；都只影响展示，不参与路由。
         self.name = _clean_name(name)
         self.pinned = bool(pinned)
@@ -465,6 +597,12 @@ class Session:
         *,
         agent: str = DEFAULT_AGENT,
         pinned_target: str | None = None,
+        parent_session_id: str | None = None,
+        controller: str = DEFAULT_CONTROLLER,
+        lifecycle_status: str = DEFAULT_LIFECYCLE_STATUS,
+        takeover_started_at: str | None = None,
+        handed_back_at: str | None = None,
+        last_controller_change_at: str | None = None,
         native_session_id: str | None = None,
         name: str | None = None,
         pinned: bool = False,
@@ -481,6 +619,13 @@ class Session:
         path = sessions_dir / f"{session_id}.jsonl"
         agent = _clean_agent(agent)
         pinned_target = _clean_pinned_target(pinned_target)
+        parent_session_id = _clean_parent_session_id(parent_session_id)
+        controller = _clean_controller(controller)
+        lifecycle_status = _clean_lifecycle_status(lifecycle_status)
+        takeover_started_at = _clean_optional_timestamp(takeover_started_at)
+        handed_back_at = _clean_optional_timestamp(handed_back_at)
+        last_controller_change_at = _clean_optional_timestamp(
+            last_controller_change_at)
         native_session_id = _clean_native_id(native_session_id)
         name = _clean_name(name)
         sub_agent_params = _clean_params(sub_agent_params)
@@ -495,6 +640,12 @@ class Session:
             initial_state(),
             agent=agent,
             pinned_target=pinned_target,
+            parent_session_id=parent_session_id,
+            controller=controller,
+            lifecycle_status=lifecycle_status,
+            takeover_started_at=takeover_started_at,
+            handed_back_at=handed_back_at,
+            last_controller_change_at=last_controller_change_at,
             native_session_id=native_session_id,
             name=name,
             pinned=bool(pinned),
@@ -514,6 +665,12 @@ class Session:
                 # 追加字段（D-046 / D-047）：旧文件没有这些也能加载。
                 "agent": agent,
                 "pinned_target": pinned_target,
+                "parent_session_id": parent_session_id,
+                "controller": controller,
+                "lifecycle_status": lifecycle_status,
+                "takeover_started_at": takeover_started_at,
+                "handed_back_at": handed_back_at,
+                "last_controller_change_at": last_controller_change_at,
                 "native_session_id": native_session_id,
                 "seen_native_uuids": [],
                 "name": name,
@@ -541,6 +698,12 @@ class Session:
         last_context_update: bool | None = None
         agent: str | None = None
         pinned_target: str | None = None
+        parent_session_id: str | None = None
+        controller = DEFAULT_CONTROLLER
+        lifecycle_status = DEFAULT_LIFECYCLE_STATUS
+        takeover_started_at: str | None = None
+        handed_back_at: str | None = None
+        last_controller_change_at: str | None = None
         native_session_id: str | None = None
         seen_native_uuids: frozenset[str] = frozenset()
         native_sessions: dict[str, dict[str, Any]] = {}
@@ -569,6 +732,18 @@ class Session:
                 meta = record
                 agent = _read_meta_agent(record, agent)
                 pinned_target = _read_meta_pinned(record, pinned_target)
+                parent_session_id = _read_meta_parent(
+                    record, parent_session_id)
+                controller = _read_meta_controller(record, controller)
+                lifecycle_status = _read_meta_lifecycle_status(
+                    record, lifecycle_status)
+                takeover_started_at = _read_meta_time(
+                    record, "takeover_started_at", takeover_started_at)
+                handed_back_at = _read_meta_time(
+                    record, "handed_back_at", handed_back_at)
+                last_controller_change_at = _read_meta_time(
+                    record, "last_controller_change_at",
+                    last_controller_change_at)
                 native_session_id, seen_native_uuids = _read_meta_native(
                     record, native_session_id, seen_native_uuids)
                 native_sessions = _read_meta_native_sessions(
@@ -585,6 +760,18 @@ class Session:
                 # 字段；显式 null 表示清空 pin，所以按「键是否存在」判断。
                 agent = _read_meta_agent(record, agent)
                 pinned_target = _read_meta_pinned(record, pinned_target)
+                parent_session_id = _read_meta_parent(
+                    record, parent_session_id)
+                controller = _read_meta_controller(record, controller)
+                lifecycle_status = _read_meta_lifecycle_status(
+                    record, lifecycle_status)
+                takeover_started_at = _read_meta_time(
+                    record, "takeover_started_at", takeover_started_at)
+                handed_back_at = _read_meta_time(
+                    record, "handed_back_at", handed_back_at)
+                last_controller_change_at = _read_meta_time(
+                    record, "last_controller_change_at",
+                    last_controller_change_at)
                 native_session_id, seen_native_uuids = _read_meta_native(
                     record, native_session_id, seen_native_uuids)
                 native_sessions = _read_meta_native_sessions(
@@ -651,6 +838,12 @@ class Session:
             last_context_update=last_context_update,
             agent=agent if agent is not None else _legacy_agent(meta),
             pinned_target=pinned_target,
+            parent_session_id=parent_session_id,
+            controller=controller,
+            lifecycle_status=lifecycle_status,
+            takeover_started_at=takeover_started_at,
+            handed_back_at=handed_back_at,
+            last_controller_change_at=last_controller_change_at,
             native_session_id=native_session_id,
             seen_native_uuids=seen_native_uuids,
             native_sessions=native_sessions,
@@ -815,6 +1008,95 @@ class Session:
             "seen_native_uuids": [],
             "native_sessions": {},
         })
+
+    def set_control_state(
+        self,
+        *,
+        controller: Any = _UNSET,
+        lifecycle_status: Any = _UNSET,
+        takeover_started_at: Any = _UNSET,
+        handed_back_at: Any = _UNSET,
+        last_controller_change_at: Any = _UNSET,
+    ) -> bool:
+        """更新阶段二控制权/生命周期字段（append-only meta_update）。
+
+        只有当前值与目标值不同的字段才写入；时间戳可显式传 None 清空。
+        """
+        changes: dict[str, Any] = {}
+        if controller is not _UNSET:
+            cleaned = _clean_controller(controller)
+            if cleaned != self.controller:
+                self.controller = cleaned
+                changes["controller"] = cleaned
+        if lifecycle_status is not _UNSET:
+            cleaned = _clean_lifecycle_status(lifecycle_status)
+            if cleaned != self.lifecycle_status:
+                self.lifecycle_status = cleaned
+                changes["lifecycle_status"] = cleaned
+        if takeover_started_at is not _UNSET:
+            cleaned = _clean_optional_timestamp(takeover_started_at)
+            if cleaned != self.takeover_started_at:
+                self.takeover_started_at = cleaned
+                changes["takeover_started_at"] = cleaned
+        if handed_back_at is not _UNSET:
+            cleaned = _clean_optional_timestamp(handed_back_at)
+            if cleaned != self.handed_back_at:
+                self.handed_back_at = cleaned
+                changes["handed_back_at"] = cleaned
+        if last_controller_change_at is not _UNSET:
+            cleaned = _clean_optional_timestamp(last_controller_change_at)
+            if cleaned != self.last_controller_change_at:
+                self.last_controller_change_at = cleaned
+                changes["last_controller_change_at"] = cleaned
+        if not changes:
+            return False
+        self._write({
+            "type": "meta_update",
+            "ts": time.time(),
+            **changes,
+        })
+        return True
+
+    def record_control_event(
+        self,
+        event: str,
+        *,
+        ts: float | None = None,
+        at: str | None = None,
+        **fields: Any,
+    ) -> dict[str, Any]:
+        """追加一条控制权事件（takeover / handback / manager_claim 等）。"""
+        record: dict[str, Any] = {
+            "type": "control_event",
+            "event": event,
+            "ts": (
+                float(ts)
+                if isinstance(ts, (int, float)) and not isinstance(ts, bool)
+                else time.time()
+            ),
+        }
+        if at is not None:
+            record["at"] = at
+        record.update(fields)
+        self._write(record)
+        return record
+
+    def record_worker_event(self, event: str, **fields: Any) -> dict[str, Any]:
+        """追加一条 Worker 事件（tool_use / tool_result / 审批等），供介入记录读取。"""
+        ts = fields.pop("ts", None)
+        record: dict[str, Any] = {
+            "type": "worker_event",
+            "event": event,
+            "ts": (
+                float(ts)
+                if isinstance(ts, (int, float)) and not isinstance(ts, bool)
+                else time.time()
+            ),
+            "controller": self.controller,
+        }
+        record.update(fields)
+        self._write(record)
+        return record
 
     def set_pinned_target(self, target: str | None) -> None:
         """把会话 pin 到某个 worker slug（None = 回到管理者）并落盘。

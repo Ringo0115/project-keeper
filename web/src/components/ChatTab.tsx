@@ -162,7 +162,7 @@ export default function ChatTab({
 }: ChatTabProps) {
   const projectId = project.project_id;
   const t = useT();
-  const { sessions } = useSessions(projectId);
+  const { sessions, refresh: refreshSessions } = useSessions(projectId);
   const { activeSessionId, setActiveSessionId } = useSession(projectId);
   const { selectSession, sessionMoved } = useSessionNav(projectId, setRoute);
 
@@ -170,6 +170,24 @@ export default function ChatTab({
   const activeSessionRow = sessions.find(
     (session) => session.session_id === routeSessionId,
   );
+  // Phase 2: a Manager-dispatched Worker child session stays read-only until
+  // the user explicitly takes over; its controller/lifecycle is persisted in
+  // the session list and refreshed by WS control events.
+  const managedChild = useMemo(() => {
+    const parentId = activeSessionRow?.parent_session_id;
+    if (!activeSessionRow || !parentId) return null;
+    const parent = sessions.find((session) => session.session_id === parentId);
+    return {
+      worker: activeSessionRow.agent || 'worker',
+      parentSessionId: parentId,
+      parentName: parent?.name ?? null,
+      controller: activeSessionRow.controller ?? 'manager',
+      lifecycleStatus: activeSessionRow.lifecycle_status ?? 'queued',
+      takeoverStartedAt: activeSessionRow.takeover_started_at ?? null,
+      handedBackAt: activeSessionRow.handed_back_at ?? null,
+      review: activeSessionRow.review ?? null,
+    };
+  }, [activeSessionRow, sessions]);
   // The files panel/preview show the active session's worktree when it has
   // one; every other session keeps reading the project folder.
   const filesSessionId = worktreeSessionId(sessions, routeSessionId);
@@ -830,6 +848,8 @@ export default function ChatTab({
             statusTick={statusTick}
             agents={agents}
             sessionId={routeSessionId}
+            managedChild={managedChild}
+            onRefreshSessions={refreshSessions}
             worktree={activeSessionRow?.worktree}
             sessionHasMessages={activeSessionRow?.has_messages ?? false}
             initialDraft={route.draft}

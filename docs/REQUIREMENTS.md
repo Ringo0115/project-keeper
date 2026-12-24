@@ -78,14 +78,14 @@ keeper 是本地项目的「长期在岗」上下文层与 AI 管家。它以项
 - **M2 记忆**：项目状态、决策、教训、索引；写入需审批。
 - **M3 任务队列**：持久任务文件；中断恢复；显式完成 / 阻塞。
 - **M5 记忆治理**：条目 id、软 / 硬预算、注入折叠、自动整理 pass（会话结束边界触发；当前由 CLI 入口执行）、备份与守恒、M5.1a 会话证据、M5.1b pinned / checkpoint / 自适应冷却 / 预算缩放（后台整理不做，D-024）。
-- **M6 项目上下文层与任务路由**：项目注册表；每项目一个管理 agent；worker 名册（内置 loop + Claude Code / Codex / 外部 pi）；单发与 fanout 2–5 并行；共享项目记忆 + recap + 完成记录；运行结束自动记忆记录回合；队列指派与重试。来源接入（飞书 / GitHub / 日历）不在 M6。
+- **M6 项目上下文层与任务路由**：项目注册表；每项目一个管理 agent；worker 名册（内置 loop + Claude Code / Codex / 外部 pi）；单发与 fanout 2–5 并行；共享项目记忆 + recap + 完成记录；运行结束自动记忆记录回合；队列指派与重试。Web 工作台的 C 模式还支持 Manager 派发独立 Worker 子会话、用户接管/交还同一子会话，以及 handback 后的确定性复核（accept / continue / 一次 retry / blocked）。来源接入（飞书 / GitHub / 日历）不在 M6。
 - **M7 可观测 + eval**：本地 trace；固定样本；量化指标（原 M6）。
 - **标准 MCP Server（阶段 3）**：`keeper mcp` 支持 stdio 与仅 127.0.0.1 的 Streamable HTTP（Bearer token）；资源暴露四份项目记忆与任务快照，工具支持读取/提议更新记忆、查询/标记任务状态、触发验收、查看/提议回滚 worktree；写操作只生成待审批提议（D-078）。
 - **M4 最小压缩**：token 阈值 + 切点 + 六段摘要 + JSONL compaction。
 
 ### 5.2 不做
 
-- Web UI、后台常驻服务 / installer。
+- 后台常驻服务 / installer；本地 Web / 桌面工作台是 keeper 的入口，不做独立云端 Web 产品。
 - 递归的内部子 agent 编排；M6 的管理 agent 可以派发，worker 不可再派 worker。
 - 云端事件触发器（webhook）与来源接入（飞书 / GitHub / 日历）；M6 不做来源，`keeper watch` 也不在 M6。M5.1b 的整理 pass 仍只在 keeper 自身命令边界触发。
 - 多 transport 抽象（SDK / ACP / PTY / app-server）；M6 只做一种子进程适配 + 各 CLI 的参数配置。
@@ -253,6 +253,13 @@ keeper 是本地项目的「长期在岗」上下文层与 AI 管家。它以项
   - 队列项必须显式完成或阻塞；阻塞项能重试或换 worker。
   - 派发前展示项目、worker、任务和可写范围；拒绝后不执行；审批异常/超时按拒绝处理。
   - `pytest -q` 全绿；外部 worker 测试用 fake，不联网。
+
+### Web C 模式：受管 Worker 子会话（D-085）
+
+- Web 用户可沿用 pin 直连 Worker，也可让 Manager 异步单发给 Claude Code 或 Codex。后者创建独立 Worker 子会话，挂在父会话下；切换视图不会停止 Worker，可单独查看、审批或停止。独立会话不等同于独立文件系统或自动创建 worktree。
+- 受管子会话默认只读。显式接管后用户才可发指令；交还不重启 Worker，Manager 须先读取已持久化的介入记录才能恢复控制。介入内容按日志顺序切分，同一时刻只允许一个控制者发指令。
+- 交还后，父 Manager runtime 可用时自动调度规则复核；在途 Worker 先完成当前回合。复核须留下结论和理由，不能仅凭 Worker 自报完成验收。自动续跑每次交还最多一次，可恢复失败自动重试每个子会话最多一次，后续指令只发给原 Worker。
+- 首版验收范围为确定性规则、fake transport 与组件测试；不包含 Manager LLM 语义验收、真实 Claude Code / Codex 联调、浏览器全链路、重启恢复、跨进程互斥。不会改写 CLI 即时派发、Web pin 或持久化任务队列的执行语义。
 
 ### M7 可观测 + eval（原 M6）
 

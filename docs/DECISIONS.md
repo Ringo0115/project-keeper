@@ -95,6 +95,7 @@
 | D-082 | 2026-12-23 | 受管 worktree 定时清扫；子模块状态纳入删除前脏检查 | accepted |
 | D-083 | 2026-12-23 | 合并前集成检查：临时 worktree 合入目标分支并跑验收，证据进会话 meta | accepted |
 | D-084 | 2026-12-23 | 合并检查接入 Web 前端菜单/结果对话框与 MCP `check_session_merge` 工具 | accepted |
+| D-085 | 2026-12-24 | Web C 模式：Worker 子会话的接管、交还与规则复核 | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1664,3 +1665,15 @@
 - 已知限制：前端对话框只显示结论、`message` 与改动文件数，不展开完整 verify 输出与冲突文件列表；会话列表行暂不显示上次检查时间徽标；MCP 用例只覆盖成功路径（失败/冲突路径由共享服务的 `tests/test_merge_check.py` 覆盖）。
 - 取代：D-083 的「暂无前端按钮与 MCP 工具入口」已知限制。
 - 链接：[mcp_server.py](../keeper/mcp_server.py) · [test_mcp_server.py](../tests/test_mcp_server.py) · [SessionListItem.tsx](../web/src/components/SessionListItem.tsx) · [useSessions.ts](../web/src/hooks/useSessions.ts)
+
+## D-085 Web C 模式：Worker 子会话的接管、交还与规则复核
+
+- 日期：2026-12-24
+- 状态：accepted；首版验证限离线。
+- 背景：Web pin 可直接向 Worker 发消息，但不提供 Manager 派发后由用户介入并交还同一 Worker 的流程。
+- 选项：沿用 pin 或重新派发一个 Worker；或以独立子会话显式移交控制权（采用）。
+- 结论：Web `dispatch_task` 创建并异步启动单个 Worker 子会话，使用交互式审批。复用会话 JSONL 和原生线程，以追加事件记录接管、交还与复核。交还后先读记录再恢复控制；规则复核可验收、续跑、有限重试或阻塞，不唤起 LLM，不引入后台常驻服务。
+- 理由：在不复制上下文、不重启 Worker 的前提下让两种控制方式共存，并保留可追溯的状态、证据与停止条件。
+- 影响：仅 Web Manager 派发路径；CLI / Pin / 队列仍是各自的入口。会话独立不意味着继承父会话的 worktree。真实 transport、浏览器全链路、进程恢复及跨进程互斥未纳入首版验收。
+- 取代：无；本条补充 D-046 / D-047 / D-049。
+- 链接：[需求](REQUIREMENTS.md#web-c-模式受管-worker-子会话d-085) · [控制权](../keeper/web/child_control.py) · [规则复核](../keeper/web/child_review.py) · [离线回归](../tests/test_web_worker_review.py)

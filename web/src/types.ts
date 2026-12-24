@@ -661,6 +661,36 @@ export interface SubAgentToolRow {
 // still working) — a queued session has never run.
 export type AgentRunStatus = 'running' | 'waiting' | 'queued' | 'idle' | 'error' | 'new_session' | 'pending_approval';
 
+/** Phase 2: who controls a Manager-dispatched Worker child session. */
+export type ChildController = 'manager' | 'user' | 'handoff_pending';
+
+/** Phase 2: persisted supervision lifecycle of a child session. */
+export type ChildLifecycleStatus =
+  | 'queued'
+  | 'running'
+  | 'awaiting_approval'
+  | 'user_takeover'
+  | 'manager_review'
+  | 'succeeded'
+  | 'failed'
+  | 'blocked'
+  | 'cancelled';
+
+/** Phase 3: latest persisted Manager review decision for a child session. */
+export type ChildReviewDecision = 'accept' | 'continue' | 'retry' | 'blocked';
+
+export interface ChildReviewSummary {
+  decision: ChildReviewDecision;
+  reason?: string | null;
+  summary?: string | null;
+  retryable?: boolean;
+  retry_count?: number;
+  reviewed_at?: string | null;
+  next_instruction?: string | null;
+  handback_at?: string | null;
+  trigger?: string;
+}
+
 // Per-session record of the most recent terminal event. Returned by
 // GET /api/v2/projects/{pid}/sessions on each session entry. Lets the UI
 // render a persistent indicator (e.g., warning glyph for type='error')
@@ -727,6 +757,21 @@ export interface SessionListEntry {
    * `pinned`; absent on pre-074 logs, which read as unpinned.
    */
   pinned_target?: string | null;
+  /**
+   * Parent session id when this session is a Manager-dispatched Worker child
+   * session (phase 1). Null/absent for ordinary top-level sessions (including
+   * old logs without the field).
+   */
+  parent_session_id?: string | null;
+  /** Phase 2: current controller of a Manager-dispatched child session. */
+  controller?: ChildController;
+  /** Phase 2: persisted supervision lifecycle of a child session. */
+  lifecycle_status?: ChildLifecycleStatus;
+  takeover_started_at?: string | null;
+  handed_back_at?: string | null;
+  last_controller_change_at?: string | null;
+  /** Phase 3: latest persisted Manager review decision (null for old/none). */
+  review?: ChildReviewSummary | null;
   /**
    * A worker (sub-agent) has an open turn in this session (spec 102). Set by
    * the sessions route from the live adapter slate, never persisted. `status`
@@ -1487,6 +1532,21 @@ export interface SessionCreatedEvent {
   session_id: string;
 }
 
+/** Phase 2: a Worker child session's controller/lifecycle changed. */
+export interface ChildSessionControlChangedEvent {
+  type: 'child_session.control_changed';
+  event?: 'takeover' | 'handback' | 'manager_claim';
+  project_id: string;
+  session_id: string;
+  parent_session_id?: string | null;
+  worker?: string | null;
+  controller: ChildController;
+  lifecycle_status: ChildLifecycleStatus;
+  takeover_started_at?: string | null;
+  handed_back_at?: string | null;
+  last_controller_change_at?: string | null;
+}
+
 /** Durable four-bucket token accounting; reasoning is already inside output. */
 export interface SessionTokenUsage {
   uncachedInputTokens: number;
@@ -1682,6 +1742,7 @@ export type WebSocketEvent =
   | AgentStatusEvent
   | WorkbenchChangedEvent
   | SessionCreatedEvent
+  | ChildSessionControlChangedEvent
   | ChatStatsEvent
   | BudgetSpendUpdatedEvent
   | StreamDeltaEvent

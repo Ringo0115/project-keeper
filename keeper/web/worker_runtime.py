@@ -101,6 +101,7 @@ class WorkerSessionRuntime:
         self._turn_started = False
         # Registry hooks (set by RuntimeRegistry).
         self._on_session_changed = None
+        self._on_child_turn_finished = None
         # Session worktree: the worker process starts in the session's working
         # folder; project memory and lifecycle rows stay in ``self.root``.
         self.working_root = self._resolve_working_root()
@@ -171,6 +172,55 @@ class WorkerSessionRuntime:
     def apply_pending_reload(self) -> None:
         return None
 
+    # ---------- phase 2: lifecycle + takeover-period records ----------
+
+    def _persist_lifecycle(self, status: str) -> None:
+        """Record the supervision lifecycle for Manager-dispatched child sessions.
+
+        While the user controls the worker (or it is waiting for Manager
+        review after handback), controller != manager and the control state
+        owns lifecycle_status; runtime completion must not overwrite it.
+        Phase 3 additionally protects Manager review decisions: runtime finish
+        must not overwrite manager_review / blocked / a previously accepted
+        terminal state, and must not turn awaiting_approval into succeeded.
+        """
+        if not getattr(self.session, "parent_session_id", None):
+            return
+        if getattr(self.session, "controller", "manager") != "manager":
+            return
+        current = getattr(self.session, "lifecycle_status", "queued")
+        if status in ("running", "awaiting_approval"):
+            # Never let Worker-side telemetry downgrade an in-progress Manager
+            # review into running/awaiting; an aborted review must stay
+            # reviewable instead of becoming an unreviewed success.
+            if current not in ("queued", "running", "awaiting_approval"):
+                return
+        elif status == "succeeded":
+            if current in (
+                "manager_review", "blocked", "succeeded", "failed",
+                "cancelled", "user_takeover", "awaiting_approval",
+            ):
+                return
+        elif status in ("failed", "cancelled"):
+            if current in (
+                "manager_review", "blocked", "succeeded", "failed",
+                "cancelled", "user_takeover",
+            ):
+                return
+        try:
+            self.session.set_control_state(lifecycle_status=status)
+        except Exception:  # noqa: BLE001 — telemetry write cannot break a turn
+            logger.debug("worker lifecycle persist failed", exc_info=True)
+
+    def _persist_worker_event(self, event: str, **fields: Any) -> None:
+        """Persist a tool/approval event in the child JSONL for the record."""
+        if not getattr(self.session, "parent_session_id", None):
+            return
+        try:
+            self.session.record_worker_event(event, **fields)
+        except Exception:  # noqa: BLE001 — event audit cannot break a turn
+            logger.debug("worker event persist failed", exc_info=True)
+
     # ---------- runs ----------
 
     async def send(
@@ -178,7 +228,13 @@ class WorkerSessionRuntime:
         content: str,
         nonce: str | None = None,
         session_id: str | None = None,
+        target: str | None = None,
+        attachments: list[dict] | None = None,
     ) -> dict:
+        # ``target`` / ``attachments`` are accepted for /inject compatibility:
+        # worker-owned sessions are always the target themselves and transport
+        # prompts are text (attachments are already in the content block).
+        _ = target, attachments
         if self._closing:
             return {"status": "closed"}
         if session_id and session_id != self.session.session_id:
@@ -310,6 +366,7 @@ class WorkerSessionRuntime:
 
     async def _run_turn(self, content: str, nonce: str | None) -> None:
         self.status = "running"
+        self._persist_lifecycle("running")
         self.last_terminal_event = None
         self._text_parts = []
         self._error_text = None
@@ -455,6 +512,44 @@ class WorkerSessionRuntime:
         copied chat transform renders them after a reload too.
         """
         error = self._error_text or cause
+        followup_pending = False
+        if getattr(self.session, "parent_session_id", None):
+            try:
+                from keeper.web.child_review import (
+                    should_followup_review_on_turn_end,
+                )
+
+                # Any terminal cause (success/error/stopped/cancelled/
+                # interrupted) on a continue/retry or pending-review turn must
+                # still reach Manager review; dropping non-success/error causes
+                # left the automatic loop silently stuck.
+                followup_pending = should_followup_review_on_turn_end(self.session)
+            except Exception:  # noqa: BLE001 — review hook must not break turn end
+                followup_pending = False
+        if followup_pending:
+            # A review decision (continue/retry) opened this turn; its final
+            # result must be reviewed by Manager before succeeded/failed is
+            # recorded. Keep the lifecycle in manager_review and let the
+            # registry schedule the follow-up review after markers persist.
+            try:
+                self.session.set_control_state(lifecycle_status="manager_review")
+                from keeper.web.child_control import broadcast_control_change
+
+                broadcast_control_change(
+                    self.ws,
+                    self.project_id,
+                    "manager_review_pending",
+                    self.session,
+                    extra={"reason": "worker_turn_finished"},
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("follow-up review lifecycle persist failed", exc_info=True)
+        elif cause == "success":
+            self._persist_lifecycle("succeeded")
+        elif cause in ("stopped", "cancelled"):
+            self._persist_lifecycle("cancelled")
+        else:
+            self._persist_lifecycle("failed")
         if cause == "success":
             self._persist_marker(
                 f"[Sub-agent] {self.agent} completed. "
@@ -478,6 +573,14 @@ class WorkerSessionRuntime:
             self._persist_marker(
                 f"[Sub-agent] {self.agent} could not start: {error}")
             self._broadcast_sub_agent("sub_agent.failed", reason=error)
+        if followup_pending:
+            hook = self._on_child_turn_finished
+            if callable(hook):
+                try:
+                    hook(self.session.session_id)
+                except Exception:  # noqa: BLE001
+                    logger.warning(
+                        "follow-up review scheduling failed", exc_info=True)
 
     async def _ensure_started(self) -> None:
         if not self._needs_start:
@@ -507,6 +610,7 @@ class WorkerSessionRuntime:
                 event.data.get("text") or event.raw_text)
         elif kind == "permission_request":
             self.status = "pending_approval"
+            self._persist_lifecycle("awaiting_approval")
             request_id = event.data.get("request_id") or ""
             self.approver.current = {
                 "tool_call_id": request_id,
@@ -517,7 +621,38 @@ class WorkerSessionRuntime:
                 "recent_activity": [],
                 "source": self.agent,
             }
+            self._persist_worker_event(
+                "permission_request",
+                request_id=request_id,
+                tool_name=event.data.get("tool_name") or "",
+                tool_input=event.data.get("tool_input") or {},
+                detail=event.data.get("detail") or "",
+            )
             self._broadcast_status("pending_approval")
+        elif kind == "tool_use":
+            self._persist_worker_event(
+                "tool_use",
+                tool_name=event.data.get("tool_name") or "",
+                tool_call_id=(
+                    event.data.get("tool_call_id")
+                    or event.data.get("tool_id")
+                    or ""
+                ),
+                tool_input=event.data.get("tool_input") or {},
+            )
+        elif kind == "tool_result":
+            content = event.data.get("content")
+            if not isinstance(content, str):
+                content = "" if content is None else str(content)
+            if len(content) > 4000:
+                content = content[:4000] + "…"
+            self._persist_worker_event(
+                "tool_result",
+                tool_name=event.data.get("tool_name") or "",
+                tool_call_id=event.data.get("tool_call_id") or "",
+                content=content,
+                is_error=bool(event.data.get("is_error", False)),
+            )
         elif kind == "error":
             self.last_terminal_event = "error"
             self._error_text = event.data.get("error") or event.raw_text
@@ -587,11 +722,18 @@ class WorkerSessionRuntime:
     def _on_permission_resolved(
         self, permission_id: str, approved: bool, reason: str
     ) -> None:
+        self._persist_worker_event(
+            "approval_resolved",
+            permission_id=permission_id,
+            approved=bool(approved),
+            reason=reason,
+        )
         if (self.approver.current is not None
                 and self.approver.current.get("tool_call_id") == permission_id):
             self.approver.current = None
         if self.status == "pending_approval":
             self.status = "running"
+            self._persist_lifecycle("running")
             self._broadcast_status("running")
         self.ws.broadcast(
             self.project_id,

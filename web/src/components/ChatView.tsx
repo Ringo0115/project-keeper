@@ -130,6 +130,23 @@ type AgentRunItem = Extract<DisplayItem, { type: 'agent_run' }>;
 type CapsuleChild = AgentRunItem['items'][number];
 
 // Example prompts offered in a project's empty chat (see the empty state).
+const MANAGED_CHILD_STATUS_KEY: Record<AgentRunStatus, StringKey> = {
+  running: 'chat.managedChild.status.running',
+  waiting: 'chat.managedChild.status.waiting',
+  queued: 'chat.managedChild.status.queued',
+  idle: 'chat.managedChild.status.idle',
+  error: 'chat.managedChild.status.error',
+  new_session: 'chat.managedChild.status.idle',
+  pending_approval: 'chat.managedChild.status.pending_approval',
+};
+
+const MANAGED_CHILD_REVIEW_KEY: Record<ChildReviewDecision, StringKey> = {
+  accept: 'chat.managedChild.review.accept',
+  continue: 'chat.managedChild.review.continue',
+  retry: 'chat.managedChild.review.retry',
+  blocked: 'chat.managedChild.review.blocked',
+};
+
 const EMPTY_CHAT_EXAMPLES: { key: StringKey; icon: LucideIcon }[] = [
   { key: 'chat.empty.example.explore', icon: FolderSearch },
   { key: 'chat.empty.example.plan', icon: ListChecks },
@@ -1085,6 +1102,10 @@ function countNewlines(text: string): number {
 }
 import type {
   AgentRunStatus,
+  ChildController,
+  ChildLifecycleStatus,
+  ChildReviewDecision,
+  ChildReviewSummary,
   ChatMessage as ChatMessageType,
   StreamDeltaEvent,
   ActivityEvent,
@@ -1154,6 +1175,23 @@ interface ChatViewProps {
   sessionId?: string;
   /** Session worktree: this chat's fixed working folder, once it has one. */
   worktree?: SessionWorktree;
+  /**
+   * Phase 2: Manager-dispatched Worker child session. Read-only until the user
+   * clicks take-over; controller/lifecycle are persisted and refreshed by WS.
+   * After takeover, this bar is the only composer into the same child session.
+   */
+  managedChild?: {
+    worker: string;
+    parentSessionId: string;
+    parentName?: string | null;
+    controller: ChildController;
+    lifecycleStatus: ChildLifecycleStatus;
+    takeoverStartedAt?: string | null;
+    handedBackAt?: string | null;
+    review?: ChildReviewSummary | null;
+  } | null;
+  /** Refresh the session list after takeover/handback (WS also pushes). */
+  onRefreshSessions?: () => void | Promise<unknown>;
   /** True once the session log holds a message; the working folder is fixed
    *  from the first send on, so the composer's folder picker hides. */
   sessionHasMessages?: boolean;
@@ -1388,7 +1426,7 @@ function approvalSource(source: unknown, what: string | undefined): string | und
   return m ? m[1] : undefined;
 }
 
-export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, worktree, sessionHasMessages = false, initialAskReply, initialDraft, onDraftConsumed, historyVersion = 0, composerPrefill = null, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
+export default function ChatView({ projectId, project, agentStatus, statusTick, agents, sessionId, worktree, managedChild = null, onRefreshSessions, sessionHasMessages = false, initialAskReply, initialDraft, onDraftConsumed, historyVersion = 0, composerPrefill = null, onRefreshProject, onOpenSession, onUndoTurn, checksOnView = true, onUserSend, onSessionMoved, onOpenWorker, openWorker = null, landing, onStartSession, onLandingSent }: ChatViewProps) {
   const t = useT();
   const { locale } = useLocale();
   // Chrome-only translator for the annotation chip's fallback label (the
@@ -1672,6 +1710,17 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
     pickedSkillState && pickedSkillState.sessionId === sessionId ? pickedSkillState.skill : null;
 
   const [injectError, setInjectError] = useState<string | null>(null);
+  // Phase 2: Manager-dispatched Worker child session takeover controls.
+  const [childDraft, setChildDraft] = useState('');
+  const [childActionBusy, setChildActionBusy] = useState<
+    'takeover' | 'handback' | 'send' | null
+  >(null);
+  const [childActionError, setChildActionError] = useState<string | null>(null);
+  useEffect(() => {
+    setChildDraft('');
+    setChildActionBusy(null);
+    setChildActionError(null);
+  }, [sessionId]);
   // Pending-input queue (spec 006). A NONCE-KEYED OVERLAY — NOT a flag in
   // `items` (the historyItems memo reseed would stomp that). Each entry is a
   // message the user sent to a session while that session's own turn was
@@ -1923,6 +1972,10 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   // memo (FE-A1).
   const viewingSession = sessionId !== undefined;
   const isActivelyRunning = viewingSession && agentStatus === 'running';
+  const managedChildRunning = managedChild !== null && (
+    agentStatus === 'running' || agentStatus === 'waiting'
+    || agentStatus === 'pending_approval'
+  );
   // Spec 065 §5.9: the open turn of the viewed session has not ended while
   // it is mid-run (waiting on a worker or an approval counts): its
   // changed-files line would still be growing.
@@ -1939,7 +1992,8 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
   useEffect(() => {
     publishDispatchCards(sessionMessagesKey(projectId, sessionId), dispatchCards);
   }, [projectId, sessionId, dispatchCards]);
-  const showWorkerTiles = !(HIDE_WORKER_TILES_WITH_CARDS && hasDispatchCards(dispatchCards));
+  const showWorkerTiles = !managedChild
+    && !(HIDE_WORKER_TILES_WITH_CARDS && hasDispatchCards(dispatchCards));
   // A card's amber dot: its agent waits on the user's approval.
   const needsYouHandles = useMemo(() => {
     const out = new Set<string>();
@@ -5210,6 +5264,75 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       });
   }
 
+  // ---- Phase 2: child session takeover / handback / send ----
+  async function refreshChildSessionList() {
+    try {
+      await onRefreshSessions?.();
+    } catch {
+      /* list refresh is best effort; the WS event also nudges useSessions */
+    }
+  }
+
+  async function handleTakeoverChild() {
+    if (!managedChild || !sessionId || childActionBusy) return;
+    setChildActionBusy('takeover');
+    setChildActionError(null);
+    try {
+      await api(
+        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/takeover`,
+        { method: 'POST' },
+      );
+      await refreshChildSessionList();
+    } catch (err) {
+      setChildActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChildActionBusy(null);
+    }
+  }
+
+  async function handleHandbackChild() {
+    if (!managedChild || !sessionId || childActionBusy) return;
+    setChildActionBusy('handback');
+    setChildActionError(null);
+    try {
+      await api(
+        `/api/v2/agents/${encodeURIComponent(projectId)}/sessions/${encodeURIComponent(sessionId)}/handback`,
+        { method: 'POST' },
+      );
+      setChildDraft('');
+      await refreshChildSessionList();
+    } catch (err) {
+      setChildActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChildActionBusy(null);
+    }
+  }
+
+  async function handleSendChildMessage() {
+    const text = childDraft.trim();
+    if (
+      !managedChild || managedChild.controller !== 'user'
+      || !sessionId || !text || childActionBusy
+    ) return;
+    setChildActionBusy('send');
+    setChildActionError(null);
+    try {
+      const ok = await postToInject({
+        sessionId,
+        content: text,
+        wireContent: text,
+        pinned: false,
+        rawText: text,
+        chips: [],
+      });
+      if (ok) setChildDraft('');
+    } catch (err) {
+      setChildActionError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setChildActionBusy(null);
+    }
+  }
+
   function handleKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
     // While an IME (e.g. Pinyin) is composing, Enter/Arrow/Tab belong to the
     // candidate window — don't submit or hijack them for our dropdowns.
@@ -6182,7 +6305,163 @@ export default function ChatView({ projectId, project, agentStatus, statusTick, 
       )}
 
       <div data-tour="composer" className="shrink-0 px-4 pb-4 pt-2 max-md:fixed max-md:bottom-0 max-md:left-0 max-md:right-0 max-md:bg-card max-md:z-[60] max-md:pb-[env(safe-area-inset-bottom,12px)]">
-        {queueActive ? (
+        {managedChild ? (
+          <div
+            data-testid="managed-child-bar"
+            className="surface-float-static rounded-[16px] px-3 py-2.5 flex flex-col gap-2"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-wrap">
+              <span className="text-caption font-medium text-primary truncate">
+                {t('chat.managedChild.title', { worker: managedChild.worker })}
+              </span>
+              <span
+                data-testid="managed-child-controller"
+                className="text-micro text-secondary shrink-0"
+              >
+                {t(
+                  managedChild.controller === 'user'
+                    ? 'chat.managedChild.controller.user'
+                    : managedChild.controller === 'handoff_pending'
+                      ? 'chat.managedChild.controller.handoff_pending'
+                      : 'chat.managedChild.controller.manager',
+                )}
+              </span>
+              <span
+                data-testid="managed-child-status"
+                className="text-micro text-secondary shrink-0"
+              >
+                {t(MANAGED_CHILD_STATUS_KEY[agentStatus])}
+              </span>
+            </div>
+            {managedChild.controller === 'user' ? (
+              <>
+                <p
+                  data-testid="managed-child-takeover-note"
+                  className="text-micro text-secondary"
+                >
+                  {t('chat.managedChild.takeoverNote')}
+                </p>
+                <div className="flex items-end gap-2">
+                  <textarea
+                    data-testid="managed-child-input"
+                    aria-label={t('chat.managedChild.placeholder')}
+                    value={childDraft}
+                    onChange={(e) => setChildDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (
+                        e.key === 'Enter' && !e.shiftKey
+                        && !e.nativeEvent.isComposing && e.keyCode !== 229
+                      ) {
+                        e.preventDefault();
+                        void handleSendChildMessage();
+                      }
+                    }}
+                    rows={2}
+                    disabled={childActionBusy === 'send'}
+                    placeholder={t('chat.managedChild.placeholder')}
+                    className="flex-1 min-w-0 resize-none rounded-lg border border-border bg-card px-2.5 py-1.5 text-caption text-primary placeholder:text-secondary focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 disabled:opacity-50"
+                  />
+                  <button
+                    type="button"
+                    data-testid="managed-child-send"
+                    disabled={!childDraft.trim() || childActionBusy !== null}
+                    onClick={() => void handleSendChildMessage()}
+                    className="rounded-md border border-border px-2.5 py-1 text-caption text-secondary hover:text-primary disabled:opacity-50"
+                  >
+                    {childActionBusy === 'send'
+                      ? t('chat.managedChild.sending')
+                      : t('chat.managedChild.send')}
+                  </button>
+                </div>
+              </>
+            ) : managedChild.controller === 'handoff_pending' ? (
+              <p
+                data-testid="managed-child-handoff-pending"
+                className="text-micro text-secondary"
+              >
+                {t('chat.managedChild.handoffPending')}
+              </p>
+            ) : (
+              <p className="text-micro text-secondary">
+                {t('chat.managedChild.dispatchedBy', {
+                  parent: managedChild.parentName ?? managedChild.parentSessionId,
+                })}
+                {' · '}
+                {t('chat.managedChild.readOnly')}
+              </p>
+            )}
+            {managedChild.review && (
+              <p
+                data-testid="managed-child-review"
+                className="text-micro text-secondary"
+              >
+                {t(MANAGED_CHILD_REVIEW_KEY[managedChild.review.decision])}
+                {managedChild.review.summary || managedChild.review.reason
+                  ? ` · ${managedChild.review.summary || managedChild.review.reason}`
+                  : ''}
+              </p>
+            )}
+            {childActionError && (
+              <p
+                data-testid="managed-child-error"
+                className="text-micro text-error"
+              >
+                {t('chat.managedChild.actionFailed', { error: childActionError })}
+              </p>
+            )}
+            <div className="flex items-center gap-2 flex-wrap">
+              {onOpenSession && (
+                <button
+                  type="button"
+                  data-testid="managed-child-back"
+                  onClick={() => onOpenSession(managedChild.parentSessionId)}
+                  className="text-caption text-secondary hover:text-primary transition-colors"
+                >
+                  {t('chat.managedChild.back')}
+                </button>
+              )}
+              {managedChild.controller === 'manager' && (
+                <button
+                  type="button"
+                  data-testid="managed-child-takeover"
+                  disabled={
+                    childActionBusy !== null
+                    || managedChild.lifecycleStatus === 'cancelled'
+                  }
+                  onClick={() => void handleTakeoverChild()}
+                  className="rounded-md border border-border px-2.5 py-1 text-caption text-secondary hover:text-primary disabled:opacity-50"
+                >
+                  {childActionBusy === 'takeover'
+                    ? t('chat.managedChild.takeoverBusy')
+                    : t('chat.managedChild.takeover')}
+                </button>
+              )}
+              {managedChild.controller === 'user' && (
+                <button
+                  type="button"
+                  data-testid="managed-child-handback"
+                  disabled={childActionBusy !== null}
+                  onClick={() => void handleHandbackChild()}
+                  className="rounded-md border border-border px-2.5 py-1 text-caption text-secondary hover:text-primary disabled:opacity-50"
+                >
+                  {childActionBusy === 'handback'
+                    ? t('chat.managedChild.handbackBusy')
+                    : t('chat.managedChild.handback')}
+                </button>
+              )}
+              <span className="flex-1" />
+              <button
+                type="button"
+                data-testid="managed-child-stop"
+                disabled={!managedChildRunning || isCancelling}
+                onClick={stopCurrentTurn}
+                className="rounded-md border border-border px-2.5 py-1 text-caption text-secondary hover:text-primary disabled:opacity-50"
+              >
+                {isCancelling ? t('chat.cancelling') : t('chat.stop')}
+              </button>
+            </div>
+          </div>
+        ) : queueActive ? (
           // The panel stays usable while the queue runs, so annotations can
           // still be staged here. Show them above the notice — pausing the
           // queue (the notice's own button) hands them back to the composer.
