@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import re
 import time
 from dataclasses import dataclass
@@ -42,6 +43,7 @@ NON_RETRYABLE_KINDS = frozenset({
     "permission_denied",
     "non_retryable_input",
     "approval_pending",
+    "environment_dependency_missing",
     "unknown",
 })
 
@@ -66,24 +68,75 @@ _DENY_RE = re.compile(
     r"\bdenied\b",
     re.IGNORECASE,
 )
+# Only match a runner at the executable position, never a mention in e.g.
+# `echo "pytest 2 passed"`. Codex displays PowerShell as a quoted wrapper.
+_EXECUTABLE_RE = re.compile(r'''(?:"([^"]+)"|'([^']+)'|([^\s'"]+))(?:\s+|$)''')
+_POWERSHELL_ARGS_RE = re.compile(
+    r"(?:-(?:NoLogo|NoProfile|NonInteractive)\s+)*-(?:Command|c)\s+(.+)",
+    re.IGNORECASE,
+)
 _TEST_CMD_RE = re.compile(
-    r"\b(pytest|py\.test|unittest|vitest|jest|cargo\s+test|go\s+test|"
-    r"npm\s+(run\s+)?test|yarn\s+test|pnpm\s+test|mocha|rspec|ctest|"
-    r"make\s+test|tox|nox|run[_-]?tests?)\b",
+    r"(?:(?:python(?:\d+(?:\.\d+)?)?|py)\s+-m\s+(?:pytest|unittest)|"
+    r"pytest|py\.test|unittest|vitest|jest|mocha|rspec|ctest|tox|nox|run[_-]?tests?|"
+    r"(?:cargo|go|make|yarn|pnpm|npm(?:\s+run)?)\s+test)(?=\s|$)",
     re.IGNORECASE,
 )
 _TEST_FAIL_RE = re.compile(
     r"\b[1-9]\d*\s+failed\b|\b[1-9]\d*\s+errors?\b|\bFAILED\b|\bERRORS?\b|"
     r"AssertionError|Traceback \(most recent call last\)|"
-    r"\bno tests ran\b|\bcommand not found\b|\bexit code [1-9]\d*\b",
+    r"\bno tests ran\b|\bcommand not found\b|\bexit code [1-9]\d*\b|"
+    r"\b0\s+(?:passed|passing|tests?\s+(?:passed|ran))\b|\bran 0 tests?\b",
     re.IGNORECASE,
 )
 _TEST_PASS_RE = re.compile(
-    r"\b\d+\s+passed\b|\b\d+\s+passing\b|\ball\s+tests?\s+passed\b|"
-    r"\btests?\s+passed\b|\bOK\b|\btest result:\s*ok\b|"
-    r"\b0\s+failed\b|\bexit code 0\b",
+    r"\b[1-9]\d*\s+(?:passed|passing)\b|\btests?\s+passed\b|"
+    r"^OK\s*$|\btest result:\s*ok\b",
+    re.IGNORECASE | re.MULTILINE,
+)
+# 明确的解释器/可执行文件缺失等环境问题：不可恢复，不应原样重试。
+_ENV_MISSING_RE = re.compile(
+    r"commandnotfoundexception|command not found|"
+    r"is not recognized as (?:an )?(?:internal or external command|the name of a cmdlet)|"
+    r"无法将[^\n]{0,60}?识别为|不是内部或外部命令|"
+    r"\b(?:python(?:\.exe)?|node|npm|npx|bash|sh|zsh|cmd|powershell|codex|claude)\b"
+    r"[^\n]{0,40}?\b(?:not found|not recognized|does not exist)\b|"
+    r"\b(?:executable|interpreter|command)\b[^\n]{0,40}?\b(?:not found|missing)\b|"
+    r"no such file or directory[^\n]{0,80}?\b(?:python(?:\.exe)?|node|bash|sh|cmd|codex|claude)\b|"
+    r"\b(?:python(?:\.exe)?|node|bash|sh|cmd|codex|claude)\b[^\n]{0,80}?"
+    r"no such file or directory|找不到[^\n]{0,20}?(?:python|命令|程序|解释器)",
     re.IGNORECASE,
 )
+# 确实可恢复的临时失败（连接/超时/服务暂时不可用）或失败的测试运行。
+_RECOVERABLE_RE = re.compile(
+    r"temporar(?:y|ily)|connection (?:reset|refused|aborted|closed|dropped|error)|"
+    r"timed? ?out|timeout|econnreset|econnrefused|etimedout|epipe|"
+    r"socket hang up|network (?:error|unreachable|is unreachable)|"
+    r"service unavailable|bad gateway|gateway timeout|rate[ -]?limit|overloaded|"
+    r"try again|暂时|超时|连接(?:重置|失败|中断)|网络(?:错误|不可达)",
+    re.IGNORECASE,
+)
+_TEST_FAILURE_SIGNAL_RE = re.compile(
+    r"\b[1-9]\d*\s+(?:failed|errors?)\b|\bAssertionError\b|^FAILED\s+\S+::",
+    re.IGNORECASE | re.MULTILINE,
+)
+_FAILED_TOOL_STATUSES = frozenset({
+    "failed", "failure", "error", "errored", "declined", "cancelled",
+    "canceled", "interrupted", "timeout", "timed_out", "killed", "aborted",
+})
+
+
+def _exit_code_of(value: Any) -> int | None:
+    """Structured exit code from a real transport (None when absent/old)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _status_of(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lower()
+    return text[:64] if text else None
 
 
 def _iso(ts: float) -> str:
@@ -467,7 +520,9 @@ def _marker_kind(content: str) -> str:
     return "other"
 
 
-def _classify_error_text(text: str) -> str:
+def _classify_error_text(text: str, *, test_command: bool = False) -> str:
+    if _ENV_MISSING_RE.search(text):
+        return "environment_dependency_missing"
     if _PERMISSION_RE.search(text):
         return "permission_denied"
     if _DENY_RE.search(text) and ("approval" in text.lower() or "denied" in text.lower()):
@@ -476,31 +531,18 @@ def _classify_error_text(text: str) -> str:
         return "cancelled_by_user"
     if _INPUT_RE.search(text):
         return "non_retryable_input"
-    if not text.strip() or text.strip().lower() in (
-        "error", "failed", "failure", "unknown", "unknown error", "exception",
+    if _RECOVERABLE_RE.search(text) or (
+        test_command and _TEST_FAILURE_SIGNAL_RE.search(text)
     ):
-        # Manager cannot classify an empty/generic failure: block instead of
-        # guessing that it is safe to retry.
-        return "unknown"
-    # Conservative default for an explicit runtime failure: retryable unless
-    # it carries a non-retryable signal above.
-    return "recoverable"
+        return "recoverable"
+    # Neither an exit code nor the word "failed" establishes retryability.
+    return "unknown"
 
 
-def _classify_tool_error(content: str) -> str:
-    if _PERMISSION_RE.search(content):
-        return "permission_denied"
-    if _CANCEL_RE.search(content):
-        return "cancelled_by_user"
-    if _INPUT_RE.search(content):
-        return "non_retryable_input"
-    if _DENY_RE.search(content) and "denied" in content.lower():
-        return "approval_denied"
-    if not content.strip() or content.strip().lower() in (
-        "error", "failed", "failure", "unknown", "unknown error", "exception",
-    ):
-        return "unknown"
-    return "recoverable"
+def _classify_tool_error(entry: dict[str, Any]) -> str:
+    return _classify_error_text(
+        entry["content"], test_command=_is_test_command(entry["tool_name"], entry["command"])
+    )
 
 
 def _tool_input_text(tool_input: Any) -> str:
@@ -518,9 +560,29 @@ def _tool_input_text(tool_input: Any) -> str:
     return str(tool_input or "")
 
 
+def _split_program(script: str) -> tuple[str, str]:
+    script = script.removeprefix("&").lstrip()
+    match = _EXECUTABLE_RE.match(script)
+    if not match:
+        return "", ""
+    path = next(group for group in match.groups() if group)
+    return ntpath.basename(path).lower().removesuffix(".exe"), script[match.end():]
+
+
 def _is_test_command(tool_name: str, command: str) -> bool:
-    label = f"{tool_name} {command}".strip()
-    return bool(_TEST_CMD_RE.search(label))
+    script = (command or tool_name).strip().replace(r'\"', '"')
+    if any(c in script for c in (";", "|", "\n", "\r", "`", "$", ">", "<")):
+        return False
+    program, args = _split_program(script)
+    if program in ("powershell", "pwsh"):
+        wrapper = _POWERSHELL_ARGS_RE.fullmatch(args)
+        if not wrapper:
+            return False
+        script = wrapper[1].strip()
+        if script[:1] in ("'", '"') and script.endswith(script[0]):
+            script = script[1:-1].strip()
+        program, args = _split_program(script)
+    return "&" not in script[1:] and bool(_TEST_CMD_RE.match(f"{program} {args}"))
 
 
 def _is_test_evidence(
@@ -595,6 +657,8 @@ def build_review_context(
                     "tool_call_id": str(row.get("tool_call_id") or ""),
                     "content": _content_text(row.get("content")),
                     "is_error": bool(row.get("is_error", False)),
+                    "exit_code": _exit_code_of(row.get("exit_code")),
+                    "status": _status_of(row.get("status")),
                     "controller": row.get("controller"),
                     "ts": ts,
                     "row_index": row_index,
@@ -854,6 +918,8 @@ def build_review_context(
     for order, result in enumerate(scoped_tool_results):
         content = result["content"]
         name = result["tool_name"]
+        exit_code = result.get("exit_code")
+        status = result.get("status")
         use = tool_uses.get(result["tool_call_id"])
         if use is None:
             use = next(
@@ -863,11 +929,19 @@ def build_review_context(
             )
         command = _tool_input_text(use.get("tool_input")) if use else ""
         is_test_cmd = _is_test_command(name, command)
-        if result["is_error"]:
+        structured_failure = (
+            (exit_code is not None and exit_code != 0)
+            or status in _FAILED_TOOL_STATUSES
+        )
+        if result["is_error"] or structured_failure:
+            # Structured failure (non-zero exit code / explicit failure status)
+            # wins over any passing words in the text.
             entry = {
                 "tool_name": name,
                 "command": _clip(command, 500),
                 "content": _clip(content, 500),
+                "exit_code": exit_code,
+                "status": status,
                 "ts": result["ts"],
             }
             tool_failures.append(entry)
@@ -880,6 +954,8 @@ def build_review_context(
                     "command": _clip(command, 500),
                     "content": _clip(content, 500),
                     "tool_call_id": result["tool_call_id"],
+                    "exit_code": exit_code,
+                    "status": status,
                     "ts": result["ts"],
                 }))
             else:
@@ -887,6 +963,8 @@ def build_review_context(
                     "tool_name": name,
                     "command": _clip(command, 500),
                     "content": _clip(content, 500),
+                    "exit_code": exit_code,
+                    "status": status,
                     "ts": result["ts"],
                 }
                 tool_failures.append(entry)
@@ -969,7 +1047,8 @@ def build_review_context(
     elif latest_marker is not None:
         worker_ended = latest_marker.get("kind") in (
             "completed", "cancelled_by_user", "permission_denied",
-            "approval_denied", "non_retryable_input", "recoverable", "unknown",
+            "approval_denied", "non_retryable_input",
+            "environment_dependency_missing", "recoverable", "unknown",
         )
 
     # Single failure classification for the current execution window.
@@ -987,20 +1066,21 @@ def build_review_context(
     elif latest_marker is not None and latest_marker["kind"] == "completed":
         if active_failures:
             latest_failure = active_failures[-1]
-            failure_kind = _classify_tool_error(str(latest_failure["content"]))
+            failure_kind = _classify_tool_error(latest_failure)
             failure_detail = str(latest_failure["content"])
         else:
             failure_kind = "none"
             failure_detail = ""
     elif latest_marker is not None and latest_marker["kind"] in (
         "permission_denied", "approval_denied", "cancelled_by_user",
-        "non_retryable_input", "recoverable", "unknown",
+        "non_retryable_input", "environment_dependency_missing",
+        "recoverable", "unknown",
     ):
         failure_kind = latest_marker["kind"]
         failure_detail = latest_marker["content"]
     elif active_failures:
         latest_failure = active_failures[-1]
-        failure_kind = _classify_tool_error(str(latest_failure["content"]))
+        failure_kind = _classify_tool_error(latest_failure)
         failure_detail = str(latest_failure["content"])
     else:
         failure_kind = "none"

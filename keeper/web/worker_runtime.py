@@ -646,13 +646,21 @@ class WorkerSessionRuntime:
                 content = "" if content is None else str(content)
             if len(content) > 4000:
                 content = content[:4000] + "…"
-            self._persist_worker_event(
-                "tool_result",
-                tool_name=event.data.get("tool_name") or "",
-                tool_call_id=event.data.get("tool_call_id") or "",
-                content=content,
-                is_error=bool(event.data.get("is_error", False)),
-            )
+            fields: dict[str, Any] = {
+                "tool_name": event.data.get("tool_name") or "",
+                "tool_call_id": event.data.get("tool_call_id") or "",
+                "content": content,
+                "is_error": bool(event.data.get("is_error", False)),
+            }
+            # Keep structured execution outcome from real transports
+            # (Codex exit_code/status; Claude omits them).
+            for key in ("exit_code", "status"):
+                value = event.data.get(key)
+                if key == "exit_code" and isinstance(value, int) and not isinstance(value, bool):
+                    fields[key] = value
+                elif key == "status" and isinstance(value, str) and value.strip():
+                    fields[key] = value.strip()[:64]
+            self._persist_worker_event("tool_result", **fields)
         elif kind == "error":
             self.last_terminal_event = "error"
             self._error_text = event.data.get("error") or event.raw_text
