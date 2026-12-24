@@ -192,6 +192,14 @@ class ManagerReviewResult:
     followup_of_ts: float | None = None
     manager_session_id: str | None = None
     worker: str | None = None
+    # Audit-only fields (phase 4): which reviewer strategy produced this
+    # decision, whether an LLM was asked, and which locked model was requested.
+    # Old review events lack these keys; readers default them safely.
+    review_source: str = "deterministic"
+    requested_model: str | None = None
+    llm_called: bool = False
+    # Index into this event's usable_verification, not an LLM-supplied ID.
+    verification_index: int | None = None
 
     def event_fields(self) -> dict[str, Any]:
         return {
@@ -207,6 +215,10 @@ class ManagerReviewResult:
             "followup_of_ts": self.followup_of_ts,
             "manager_session_id": self.manager_session_id,
             "worker": self.worker,
+            "review_source": self.review_source,
+            "requested_model": self.requested_model,
+            "llm_called": bool(self.llm_called),
+            "verification_index": self.verification_index,
         }
 
 
@@ -265,6 +277,9 @@ def review_summary(event: dict[str, Any] | None) -> dict[str, Any] | None:
         "next_instruction": event.get("next_instruction"),
         "handback_at": event.get("handback_at"),
         "trigger": event.get("trigger") or "handback",
+        "review_source": event.get("review_source") or "deterministic",
+        "requested_model": event.get("requested_model"),
+        "llm_called": bool(event.get("llm_called", False)),
     }
 
 
@@ -617,7 +632,7 @@ def build_review_context(
     """
     rows = child_control.read_session_records(session.path)
     message_rows: list[dict[str, Any]] = []
-    tool_uses: dict[str, dict[str, Any]] = {}
+    pending_uses: dict[str, dict[str, Any]] = {}
     tool_results: list[dict[str, Any]] = []
     approval_resolved: list[dict[str, Any]] = []
     permission_requests: list[dict[str, Any]] = []
@@ -638,23 +653,21 @@ def build_review_context(
             event = row.get("event")
             if event == "tool_use":
                 key = str(row.get("tool_call_id") or "")
-                entry = {
-                    "event": "tool_use",
-                    "tool_name": row.get("tool_name") or "",
-                    "tool_call_id": key,
-                    "tool_input": row.get("tool_input") or {},
-                    "controller": row.get("controller"),
-                    "ts": ts,
-                }
                 if key:
-                    tool_uses[key] = entry
-                else:
-                    tool_uses[f"__anon_{len(tool_uses)}"] = entry
+                    pending_uses[key] = {
+                        "tool_input": row.get("tool_input") or {},
+                        "ts": ts,
+                        "row_index": row_index,
+                    }
             elif event == "tool_result":
+                # Pair in log order. A future use, a consumed ID or merely a
+                # matching tool name must never supply the command for a pass.
+                key = str(row.get("tool_call_id") or "")
                 tool_results.append({
                     "event": "tool_result",
                     "tool_name": row.get("tool_name") or "",
-                    "tool_call_id": str(row.get("tool_call_id") or ""),
+                    "tool_call_id": key,
+                    "use": pending_uses.pop(key, None),
                     "content": _content_text(row.get("content")),
                     "is_error": bool(row.get("is_error", False)),
                     "exit_code": _exit_code_of(row.get("exit_code")),
@@ -920,18 +933,15 @@ def build_review_context(
         name = result["tool_name"]
         exit_code = result.get("exit_code")
         status = result.get("status")
-        use = tool_uses.get(result["tool_call_id"])
-        if use is None:
-            use = next(
-                (u for u in reversed(list(tool_uses.values()))
-                 if u.get("tool_name") == name),
-                None,
-            )
+        use = result["use"]
+        if use and not _in_window(use["ts"], use["row_index"]):
+            use = None
         command = _tool_input_text(use.get("tool_input")) if use else ""
-        is_test_cmd = _is_test_command(name, command)
+        is_test_cmd = bool(use) and _is_test_command(name, command)
         structured_failure = (
             (exit_code is not None and exit_code != 0)
             or status in _FAILED_TOOL_STATUSES
+            or (is_test_cmd and status not in (None, "completed", "success", "succeeded"))
         )
         if result["is_error"] or structured_failure:
             # Structured failure (non-zero exit code / explicit failure status)
@@ -1013,15 +1023,13 @@ def build_review_context(
                 for entry in scoped_tool_results
             )
 
-    latest_approval = (
-        scoped_approval_resolved[-1] if scoped_approval_resolved else None
-    )
-    approval_denied = bool(
-        latest_approval is not None and not latest_approval.get("approved", False)
-    )
+    # Approval for another tool does not undo a denial in this same window.
+    denied_approval = next((item for item in reversed(scoped_approval_resolved)
+                            if not item.get("approved")), None)
+    approval_denied = denied_approval is not None
     resolved_ids = {
         str(item.get("permission_id") or "")
-        for item in approval_resolved if item.get("permission_id")
+        for item in scoped_approval_resolved if item.get("permission_id")
     }
     pending_approval = any(
         item.get("request_id") and str(item.get("request_id")) not in resolved_ids
@@ -1058,10 +1066,10 @@ def build_review_context(
     elif latest_marker is not None and latest_marker["kind"] == "cancelled_by_user":
         failure_kind = "cancelled_by_user"
         failure_detail = latest_marker["content"]
-    elif approval_denied:
+    elif denied_approval is not None:
         failure_kind = "approval_denied"
         failure_detail = (
-            latest_approval.get("reason") or "latest approval was denied"
+            denied_approval.get("reason") or "approval was denied"
         )
     elif latest_marker is not None and latest_marker["kind"] == "completed":
         if active_failures:
@@ -1340,6 +1348,17 @@ def coerce_review_result(
     retries = int(history.get("auto_retries") or 0)
     session = context.get("session") or {}
 
+    def _audit(source: Any, model: Any, called: Any) -> tuple[str, str | None, bool]:
+        clean_source = (
+            source if source in ("deterministic", "semantic") else "deterministic"
+        )
+        clean_model = (
+            model.strip()[:128]
+            if isinstance(model, str) and model.strip()
+            else None
+        )
+        return clean_source, clean_model, bool(called) if isinstance(called, bool) else False
+
     if isinstance(raw, ManagerReviewResult):
         decision = raw.decision
         reason = raw.reason
@@ -1348,6 +1367,9 @@ def coerce_review_result(
         retry_count = int(raw.retry_count)
         reviewed_at = raw.reviewed_at or _iso(time.time())
         next_instruction = raw.next_instruction
+        review_source, requested_model, llm_called = _audit(
+            raw.review_source, raw.requested_model, raw.llm_called
+        )
     elif isinstance(raw, dict):
         decision = str(raw.get("decision") or "").strip().lower()
         reason = str(raw.get("reason") or "").strip()
@@ -1360,6 +1382,9 @@ def coerce_review_result(
         reviewed_at = str(raw.get("reviewed_at") or "").strip() or _iso(time.time())
         value = raw.get("next_instruction")
         next_instruction = str(value).strip() if isinstance(value, str) and value.strip() else None
+        review_source, requested_model, llm_called = _audit(
+            raw.get("review_source"), raw.get("requested_model"), raw.get("llm_called")
+        )
     else:
         decision = ""
         reason = "invalid_review_response"
@@ -1368,6 +1393,7 @@ def coerce_review_result(
         retry_count = retries
         reviewed_at = _iso(time.time())
         next_instruction = None
+        review_source, requested_model, llm_called = "deterministic", None, False
 
     if decision not in REVIEW_DECISIONS:
         return _blocked(
@@ -1389,6 +1415,10 @@ def coerce_review_result(
         followup_of_ts=context.get("followup_of_ts"),
         manager_session_id=session.get("parent_session_id"),
         worker=session.get("worker"),
+        review_source=review_source,
+        requested_model=requested_model,
+        llm_called=llm_called,
+        verification_index=(raw.verification_index if isinstance(raw, ManagerReviewResult) else None),
     )
     return result
 
@@ -1408,6 +1438,7 @@ def enforce_review_rules(
 
     def as_blocked(reason: str, summary: str) -> ManagerReviewResult:
         result.decision = "blocked"
+        result.verification_index = None
         result.reason = reason
         result.summary = summary
         result.retryable = retryable
@@ -1417,6 +1448,7 @@ def enforce_review_rules(
         return result
 
     if result.decision == "blocked":
+        result.verification_index = None
         if not result.reason:
             result.reason = "manager_blocked"
         if not result.summary:
@@ -1426,7 +1458,8 @@ def enforce_review_rules(
         result.next_instruction = None
         return result
 
-    if not runtime.get("present"):        return as_blocked(
+    if not runtime.get("present"):
+        return as_blocked(
             "worker_runtime_missing",
             "Worker runtime is not available; restart recovery is not supported.",
         )
@@ -1435,11 +1468,13 @@ def enforce_review_rules(
             "worker_still_running",
             "Worker is still running; Manager review cannot apply a decision yet.",
         )
-    if kind == "approval_pending":
+    if kind == "approval_pending" or evidence.get("pending_approval"):
         return as_blocked(
             "approval_pending",
             "Worker still has a pending approval; review cannot proceed.",
         )
+    if evidence.get("approval_denied"):
+        return as_blocked("approval_denied", "A current approval was denied.")
 
     if result.decision == "accept":
         usable = evidence.get("usable_verification") or []
@@ -1448,6 +1483,11 @@ def enforce_review_rules(
                 "verification_evidence_missing",
                 "Worker self-report is not enough; deterministic tool/test evidence is required for accept.",
             )
+        if result.review_source == "semantic" and (
+            type(result.verification_index) is not int
+            or not 0 <= result.verification_index < len(usable)
+        ):
+            return as_blocked("semantic_review_evidence_ref_invalid", "Invalid evidence reference.")
         if kind != "none":
             return as_blocked(
                 f"accept_rejected_{kind}",

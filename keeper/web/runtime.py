@@ -906,7 +906,13 @@ class RuntimeRegistry:
         # user_pinned 回合结束后的记忆记录协调器（D-048）。
         self._memory = memory_coordinator
         # Phase 3: Manager review policy (deterministic default; tests may
-        # inject a deterministic fake reviewer).
+        # inject a fake reviewer). Phase 4: an explicit process-level opt-in
+        # via KEEPER_C_REVIEW_MODE=semantic wires the semantic reviewer here
+        # for the real Web app entry; injection always takes precedence.
+        if reviewer is None:
+            from keeper.web.semantic_review import reviewer_from_env
+
+            reviewer = reviewer_from_env()
         self._reviewer = reviewer
         # In-flight guard + task handles; persisted review events remain the
         # source of truth, this only prevents duplicate concurrent work.
@@ -1770,6 +1776,17 @@ class RuntimeRegistry:
             followup_of_ts=followup_of_ts,
         )
         reviewer = self._reviewer or child_review.default_manager_reviewer()
+        from keeper.web.semantic_review import SemanticManagerReviewer, preflight
+
+        semantic = isinstance(reviewer, SemanticManagerReviewer)
+        parent_client = getattr(manager_runtime, "llm", None) if semantic else None
+
+        def current_parent():
+            return (self.get_session(project_id, session.parent_session_id)
+                    or self._legacy_manager.get(project_id))
+
+        if semantic and current_parent() is not manager_runtime:
+            manager_runtime = None  # Do not call a parent closed before dispatch.
         retries = int(
             (context.get("review_history") or {}).get("auto_retries") or 0)
         review_start_row_count = self._child_row_count(session)
@@ -1780,15 +1797,23 @@ class RuntimeRegistry:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — reviewer failure is blocked
+            # Never persist raw exception text (may contain model output,
+            # prompts, or credentials); keep a stable reason and audit summary.
+            logger.warning(
+                "manager reviewer failed: %s", type(exc).__name__)
             raw = child_review.ManagerReviewResult(
                 decision="blocked",
                 reason="reviewer_error",
-                summary=f"Manager reviewer failed: {type(exc).__name__}: {exc}",
+                summary="Manager reviewer failed before returning a decision.",
                 retryable=False,
                 retry_count=retries,
                 reviewed_at=child_review._iso(time.time()),
             )
 
+        if semantic and child_runtime is not None and (
+            self.get_session(project_id, child_session_id) is not child_runtime
+        ):
+            return {"status": "aborted", "reason": "worker_runtime_changed"}
         # Refresh persisted control state across the reviewer await: a user
         # takeover may have used a separately loaded Session object.
         self._sync_session_control_state(session)
@@ -1852,6 +1877,16 @@ class RuntimeRegistry:
             return {"status": "aborted", "reason": abort_reason}
 
         result = child_review.coerce_review_result(raw, context)
+        # A settings change or closed/reopened parent can invalidate an
+        # outstanding decision even when the child's control token is intact.
+        if semantic and result.llm_called and (
+            current_parent() is not manager_runtime
+            or preflight(context, manager_runtime)[0] is not parent_client
+        ):
+            result.decision = "blocked"
+            result.reason = "semantic_review_manager_changed"
+            result.summary = "Manager session or model changed during review."
+            result.next_instruction = None
         result.handback_at = expected_handback_at
         result.trigger = trigger
         result.followup_of_ts = followup_of_ts
