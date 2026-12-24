@@ -221,6 +221,8 @@ class LLMResponse:
     # 首个非空输出块的 time.perf_counter()；只有流式路径会填。decode 速度
     # 用它到消息组装完成的时间差，等待首字的延迟不计入。
     first_token_at: float | None = None
+    # Provider-reported identity, never inferred from the requested model.
+    response_model: str | None = None
 
 
 def _classify_error(exc: Exception) -> None:
@@ -302,6 +304,7 @@ def _parse_chat_response(response: Any) -> LLMResponse:
         message=_normalize_message(message),
         usage=_usage_dict(response.usage),
         finish_reason=choice.finish_reason,
+        response_model=getattr(response, "model", None),
     )
 
 

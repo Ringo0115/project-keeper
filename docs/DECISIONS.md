@@ -96,6 +96,7 @@
 | D-083 | 2026-12-23 | 合并前集成检查：临时 worktree 合入目标分支并跑验收，证据进会话 meta | accepted |
 | D-084 | 2026-12-23 | 合并检查接入 Web 前端菜单/结果对话框与 MCP `check_session_merge` 工具 | accepted |
 | D-085 | 2026-12-24 | Web C 模式：Worker 子会话的接管、交还与规则复核 | accepted |
+| D-086 | 2026-12-24 | Web C 模式：Manager 语义复核（默认关闭） | accepted |
 
 ## D-001 定位与叙事：项目管家
 
@@ -1677,3 +1678,26 @@
 - 影响：仅 Web Manager 派发路径；CLI / Pin / 队列仍是各自的入口。会话独立不意味着继承父会话的 worktree。真实 transport、浏览器全链路、进程恢复及跨进程互斥未纳入首版验收。
 - 取代：无；本条补充 D-046 / D-047 / D-049。
 - 链接：[需求](REQUIREMENTS.md#web-c-模式受管-worker-子会话d-085) · [控制权](../keeper/web/child_control.py) · [规则复核](../keeper/web/child_review.py) · [离线回归](../tests/test_web_worker_review.py)
+
+## D-086 Web C 模式：Manager 语义复核（默认关闭）
+
+- 日期：2026-12-24
+- 状态：accepted；离线回归及真实 Manager 配模拟 Worker 的正反例已验证。
+- 背景：D-085 的确定性规则复核可以验收当前窗口的有效验证，但不能判断绿测是否与任务相关或是否需要补充工作。产品方向确认：交还后 Manager 可判断结果是否满足原任务和接管期间用户追加要求，可要求原 Worker 补充工作或拒绝验收；确定性守卫永远有最终否决权。
+- 选项：
+  1. 只用确定性规则承担全部验收，不引入模型。
+  2. 在确定性规则之上增加可选语义复核，默认关闭，显式 `KEEPER_C_REVIEW_MODE=semantic` 启用（采用）。
+  3. 默认开启语义复核，调用失败时退回确定性结果。
+- 结论：
+  1. D-085 默认仍有效：未配置或 `KEEPER_C_REVIEW_MODE=deterministic` 时走 `DeterministicManagerReviewer`，零新增模型请求；`RuntimeRegistry(reviewer=...)` 测试注入仍优先。非法非空模式值显式 `ValueError`，不静默降级通过。
+  2. 新增 `keeper/web/semantic_review.py` 的异步 `SemanticManagerReviewer.__call__(context, *, manager_runtime=None)`；复用 `_review_child_handback_async` / `_review_child_handback_inner` 的调度、claim、inflight 去重、运行中延迟复核、await 后控制权 / handback token / Worker 活动再校验、同 Worker 发送与落盘。结果必须经过 `coerce_review_result` → `enforce_review_rules` → `record_manager_review`，不另写状态机。
+  3. Worker 仍在运行时延迟复核；审批待定或拒绝、取消、权限或环境问题、未知失败及不可重试的失败等硬条件在本地阻塞，不请求模型。其余情况由模型判断相关性或建议补充工作。续跑次数用尽不阻止凭新证据验收。证据须按日志顺序关联当前窗口内同一工具调用的开始和完成结果。等待期间父会话或客户端发生变化，不应用旧结论。
+  4. 首版模型锁：父配置 `model` 与实际客户端绑定模型都必须精确等于 `deepseek-v4.1-flash`；父 runtime 缺失或 session 身份不匹配在发送前 blocked。只接受 keeper 的 OpenAI 兼容 `LLMClient`（每调用可传 `max_retries=0`，不隐式换模型），Anthropic / Responses / Gemini 等其他协议首版拒绝。每次有资格的复核最多一次 `chat(messages, tools=None, stream=False, max_retries=0, max_tokens=768, session_id=<child_session_id>)`，30s 异步超时；不写父会话、不调用 AgentLoop、不注册工具、不改共享客户端，无模型 fallback。
+  5. 输入由白名单构造并限制条数、单字段与总长度：原始任务、接管期间用户要求、Worker 最终回复、当前窗口有效验证（命令、结果摘要、退出码 / 状态、可关联 ID）、失败 / 审批状态、重试与续跑剩余次数；脱敏明确凭据 / 令牌。系统规则与不可信数据分离，Worker 输出与工具文本不能当作指令。
+  6. 模型输出必须是单个严格 JSON 对象，允许键仅 `decision`/`summary`/`next_instruction`/`evidence_id`；拒绝额外 / 重复字段、类型错误、截断、工具调用、无效 JSON 或夹杂文本，accept 必须引用当前有效验证 ID 并由代码校验。reason code、时间、身份、重试次数、`retryable`、证据与状态由代码决定；超时、异常、解析失败统一产生稳定 reason 的 `blocked`，原始异常、模型原文与 prompt 不进入日志 / JSONL。
+  7. 复核要求上游返回的模型名与绑定模型一致。事件记录 `review_source`、`requested_model`、`llm_called` 及语义验收引用在 `usable_verification` 中的零基下标 `verification_index`。旧事件缺失审计字段时按确定性复核处理。
+- 理由：语义模型判断"结果是否满足任务与用户追加要求"，代码守卫决定"能不能验收、能不能继续 / 重试、指令发给谁"。默认关闭避免无意增加模型请求与成本；fail-closed 避免语义不可用时自动通过。
+- 影响：Web 受管 Worker 复核；非流式 Chat Completions 响应额外保留服务端模型名。其他调用不启用语义守卫。
+- 验证边界：真实 Manager 对同一条模拟通过结果，任务要求该测试时验收，要求另一项指定测试且禁止补跑时阻塞。这不衡量通用准确率，也不等于真实 Worker 与真实 Manager 同场联调或浏览器全链路验证。语义复核不增加工具执行或证据采集。
+- 取代：无；D-085 默认确定性规则与离线验收边界仍有效，本条仅在其上增加显式可选的语义复核实现。
+- 链接：[需求](REQUIREMENTS.md#web-c-模式受管-worker-子会话d-085) · [语义复核](../keeper/web/semantic_review.py) · [规则复核](../keeper/web/child_review.py) · [运行时调度](../keeper/web/runtime.py) · [离线回归](../tests/test_web_worker_semantic_review.py)
