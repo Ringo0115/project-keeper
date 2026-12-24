@@ -51,7 +51,9 @@ from keeper.skill_catalog import SkillCatalog
 from keeper.skill_prefix import format_skill_prefix, inside_root, read_skill_body
 from keeper.tasks import TaskLockError, TaskStore, TaskStoreError
 from keeper.web import agent_quota
+from keeper.web import child_review
 from keeper.web.cards import register_card_routes
+from keeper.web.child_control import ChildControlError, assert_user_may_send
 from keeper.web.cloud_routes import register_cloud_routes
 from keeper.web.connector_routes import register_connector_routes
 from keeper.web.context import project_context_payload
@@ -1357,6 +1359,20 @@ def create_app() -> FastAPI:
                     # D-046 / D-047：会话归属与当前 pin。
                     "agent": meta.get("agent"),
                     "pinned_target": meta.get("pinned_target"),
+                    # 阶段一：Manager 派发的 Worker 独立子会话归属的父会话；
+                    # 旧会话缺失该字段时为 None（按顶层会话处理）。
+                    "parent_session_id": meta.get("parent_session_id"),
+                    # 阶段二：控制权/生命周期（旧会话缺省 manager/queued）。
+                    "controller": meta.get("controller") or "manager",
+                    "lifecycle_status": meta.get("lifecycle_status") or "queued",
+                    "takeover_started_at": meta.get("takeover_started_at"),
+                    "handed_back_at": meta.get("handed_back_at"),
+                    "last_controller_change_at": meta.get("last_controller_change_at"),
+                    # 阶段三：最近一次 Manager 复核决策（旧会话为 None）。
+                    "review": (
+                        child_review.latest_review_summary_from_path(path)
+                        if meta.get("parent_session_id") else None
+                    ),
                     "has_messages": bool(meta.get("has_messages")),
                 }
                 if isinstance(worktree, dict):
@@ -1532,6 +1548,60 @@ def create_app() -> FastAPI:
                     reason="retarget" if target else "unpin",
                 )
         return result
+
+    # ---- phase 2: worker child session takeover / handback ----
+
+    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/takeover")
+    async def takeover_child_session(project_id: str, session_id: str):
+        """User takes control of one Manager-dispatched Worker child session."""
+        project = _project(project_id)
+        try:
+            return runtimes.takeover_child_session(
+                project_id, project.root, session_id)
+        except ChildControlError as exc:
+            raise HTTPException(
+                status_code=exc.status, detail=exc.detail) from exc
+
+    @app.post("/api/v2/agents/{project_id}/sessions/{session_id}/handback")
+    async def handback_child_session(project_id: str, session_id: str):
+        """User hands control back to Manager, persisting the intervention record."""
+        project = _project(project_id)
+        try:
+            return runtimes.handback_child_session(
+                project_id, project.root, session_id)
+        except ChildControlError as exc:
+            raise HTTPException(
+                status_code=exc.status, detail=exc.detail) from exc
+
+    @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/handback")
+    async def read_child_handback(project_id: str, session_id: str):
+        """Manager-readable entry: latest handback event + intervention record."""
+        project = _project(project_id)
+        try:
+            record = runtimes.read_child_handback(
+                project_id, project.root, session_id)
+        except ChildControlError as exc:
+            raise HTTPException(
+                status_code=exc.status, detail=exc.detail) from exc
+        if record is None:
+            raise HTTPException(
+                status_code=404, detail="Handback record not found")
+        return record
+
+    @app.get("/api/v2/agents/{project_id}/sessions/{session_id}/review")
+    async def read_child_review(project_id: str, session_id: str):
+        """Latest persisted Manager review decision for a child session."""
+        project = _project(project_id)
+        try:
+            review = runtimes.read_child_review(
+                project_id, project.root, session_id)
+        except ChildControlError as exc:
+            raise HTTPException(
+                status_code=exc.status, detail=exc.detail) from exc
+        if review is None:
+            raise HTTPException(
+                status_code=404, detail="Manager review not found")
+        return review
 
     def _session_is_running(runtime: Any) -> bool:
         if runtime is None:
@@ -2027,6 +2097,19 @@ def create_app() -> FastAPI:
                 project_id, project.root, session_id, project.card_id)
             if runtime is None:
                 raise HTTPException(status_code=404, detail="Session not found")
+            # 阶段二：子会话默认只读；用户接管（controller=user）后才允许
+            # 向该 Worker 发消息。Manager 接管期外不可同日而语。
+            if getattr(runtime.session, "parent_session_id", None):
+                try:
+                    assert_user_may_send(runtime.session)
+                except ChildControlError as exc:
+                    raise HTTPException(
+                        status_code=exc.status, detail=exc.detail) from exc
+                if target_present and target is not None:
+                    raise HTTPException(
+                        status_code=409,
+                        detail="target pin is not available on a child session",
+                    )
             if target_present and target is not None:
                 set_project(project_id, default_pinned_target=target)
         elif target is not None:
@@ -2281,24 +2364,33 @@ def create_app() -> FastAPI:
         return {"status": "ignored"}
 
     @app.get("/api/v2/agents/{project_id}/pending-approval")
-    async def pending_approval(project_id: str):
+    async def pending_approval(project_id: str, session_id: str | None = None):
         _project(project_id)
-        runtime = runtimes.get(project_id)
-        if runtime is not None:
-            card_of = getattr(runtime, "pending_approval_card", None)
-            card = card_of() if callable(card_of) else getattr(
-                getattr(runtime, "approver", None), "current", None)
-            if card is not None:
-                return {"pending": True, **card}
-        for session_runtime in runtimes.all_for_project(project_id):
+        if session_id:
+            # Session-scoped recovery (the ChatView poll passes ?session_id=):
+            # only the viewed session's own approval card may surface.
+            candidates = [runtimes.get_session(project_id, session_id)]
+        else:
+            candidates = []
+            legacy = runtimes.get(project_id)
+            if legacy is not None:
+                candidates.append(legacy)
+            candidates.extend(
+                runtime for runtime in runtimes.all_for_project(project_id)
+                if runtime is not legacy
+            )
+        for session_runtime in candidates:
+            if session_runtime is None:
+                continue
             card_of = getattr(session_runtime, "pending_approval_card", None)
             card = card_of() if callable(card_of) else getattr(
                 getattr(session_runtime, "approver", None), "current", None)
             if card is not None:
                 return {"pending": True, **card}
-        runner = queue_runners.get(project_id)
-        if runner is not None and runner.approver.current is not None:
-            return {"pending": True, **runner.approver.current}
+        if not session_id:
+            runner = queue_runners.get(project_id)
+            if runner is not None and runner.approver.current is not None:
+                return {"pending": True, **runner.approver.current}
         return {"pending": False}
 
     @app.get("/api/v2/agents/{project_id}/pending")
@@ -2343,6 +2435,12 @@ def create_app() -> FastAPI:
         nonce = body.get("nonce")
         sent = False
         for candidate in runtimes.all_for_project(project_id):
+            session = getattr(candidate, "session", None)
+            if (
+                getattr(session, "parent_session_id", None)
+                and getattr(session, "controller", "manager") != "user"
+            ):
+                continue
             send_now = getattr(candidate, "send_now", None)
             if callable(send_now) and await send_now(
                 dispatch_id=dispatch_id if isinstance(dispatch_id, str) else None,

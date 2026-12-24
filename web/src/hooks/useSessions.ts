@@ -83,6 +83,9 @@ const SESSION_LIST_EVENTS: ReadonlyArray<WebSocketEvent['type']> = [
   // A fork creates a session file with no runtime turn behind it: the list
   // (and the new session's heading) needs the row at once.
   'session.created',
+  // Phase 2: a Worker child session's controller/lifecycle changed (takeover,
+  // handback, manager claim) — refresh the list so its control bar follows.
+  'child_session.control_changed',
 ];
 
 // useSessions

@@ -175,6 +175,28 @@ describe('SessionSidebar — unified session list', () => {
     ]);
   });
 
+  // Phase 1: Manager-dispatched worker child sessions hang under their parent.
+  it('nests child sessions under their parent row', () => {
+    resetMocks();
+    mockSessions = [
+      makeSession({ session_id: 'parent-s', session_uuid: 'up', name: 'Parent', last_activity_at: '2026-01-01T00:00:00Z' }),
+      makeSession({ session_id: 'child-s', session_uuid: 'uc', name: 'Child', parent_session_id: 'parent-s', last_activity_at: '2026-06-01T00:00:00Z' }),
+      makeSession({ session_id: 'top-s', session_uuid: 'ut', name: 'Top', last_activity_at: '2026-03-01T00:00:00Z' }),
+    ];
+
+    render(<SessionSidebar projectId="proj-1" />);
+
+    const items = screen.getAllByTestId(/^session-list-item-/);
+    expect(items.map((el) => el.getAttribute('data-testid'))).toEqual([
+      'session-list-item-top-s',
+      'session-list-item-parent-s',
+      'session-list-item-child-s',
+    ]);
+    expect(screen.getByTestId('session-child-row-child-s')).toHaveStyle({
+      paddingLeft: '14px',
+    });
+  });
+
   // Spec 081 — a queued session is listed like any other row: it sorts to the
   // top on its enqueue time and highlights when selected. No new row type.
   it('a queued session sorts to the top on its enqueue time', () => {

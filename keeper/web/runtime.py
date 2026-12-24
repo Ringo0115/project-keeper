@@ -17,8 +17,11 @@ fail-closed behaviour for ASK-level tools.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+import time
 from pathlib import Path
+from typing import Any
 
 from keeper.approval import ApprovalDecision, ApprovalRequest
 from keeper.cache_warming import (
@@ -34,7 +37,12 @@ from keeper.model_cache import resolve_cache_profile
 from keeper.projects import load_registry
 from keeper.loop import AgentLoop
 from keeper.permissions import PermissionMode, parse_permission_mode
-from keeper.session import SESSIONS_DIR, Session
+from keeper.session import (
+    SESSIONS_DIR,
+    Session,
+    _normalise_session_id,
+    _safe_session_path,
+)
 from keeper.web.bridge import EventBridge
 from keeper.web.settings_store import load_ui_settings
 
@@ -139,6 +147,7 @@ class SessionRuntime:
         session_id: str | None = None,
         memory_coordinator=None,
         transport_factory=None,
+        worker_dispatcher=None,
     ) -> None:
         self.project_id = project_id
         self.root = Path(root).resolve()
@@ -147,6 +156,14 @@ class SessionRuntime:
         self._requested_session_id = session_id
         self._memory = memory_coordinator
         self._transport_factory = transport_factory
+        # Web Manager 子会话派发（阶段一）：由 RuntimeRegistry 注入；None 时
+        # 不注册派发工具（例如直接构造的测试 runtime 或非 Web 入口）。
+        self._worker_dispatcher = worker_dispatcher
+        self._loop: asyncio.AbstractEventLoop | None = None
+        try:
+            self._loop = asyncio.get_running_loop()
+        except RuntimeError:
+            pass
         # Registry hook: called with the old session id after switch/new.
         self._on_session_changed = None
         # Quick Tasks: a project-like home whose runs get the global
@@ -176,11 +193,7 @@ class SessionRuntime:
         # The settings page is the primary switch; KEEPER_PERMISSION_MODE is
         # only the fallback for headless/CLI runs.
         self.permission_mode = self._resolve_permission_mode()
-        self.registry = _build_registry(
-            self.root, self.permission_mode,
-            read_roots=self._scope_read_roots(),
-            current_session_id=lambda: self.session.session_id,
-            working_root=self.working_root)
+        self.registry = self._build_tool_registry()
         self.approver = WebApprover(self)
         self.loop = AgentLoop(
             llm=self.llm,
@@ -216,14 +229,49 @@ class SessionRuntime:
             self.root, {"worktree": worktree} if isinstance(worktree, dict) else {}
         )
 
-    def _rebuild_registry(self) -> None:
-        """Rebuild tools and the loop's working folder after a session or
-        worktree change (file tools are rooted at the worktree)."""
-        self.registry = _build_registry(
+    def _build_tool_registry(self):
+        """Build the manager's tool registry, including Web-only dispatch."""
+        extra_tools: tuple = ()
+        if self._worker_dispatcher is not None:
+            from keeper.web.worker_dispatch import WebDispatchTaskTool
+
+            extra_tools = (WebDispatchTaskTool(self._dispatch_worker_sync),)
+        return _build_registry(
             self.root, self.permission_mode,
             read_roots=self._scope_read_roots(),
             current_session_id=lambda: self.session.session_id,
-            working_root=self.working_root)
+            working_root=self.working_root,
+            extra_tools=extra_tools,
+        )
+
+    def _dispatch_worker_sync(
+        self, worker: str, task: str, label: str | None = None,
+    ) -> dict:
+        """Tool-side (executor thread) entry for `dispatch_task`.
+
+        The tool runs in the loop's tool thread pool, so the actual child
+        session creation and Worker start are scheduled on the runtime's
+        event loop (all RuntimeRegistry state stays on that loop).
+        """
+        loop = self._loop
+        if loop is None or not loop.is_running():
+            raise RuntimeError("dispatch requires a running event loop")
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            raise RuntimeError(
+                "dispatch_task must run in the tool executor, not on the event loop")
+        return self._worker_dispatcher(
+            self.project_id, self.root, self.session.session_id,
+            worker, task, label, loop=loop,
+        )
+
+    def _rebuild_registry(self) -> None:
+        """Rebuild tools and the loop's working folder after a session or
+        worktree change (file tools are rooted at the worktree)."""
+        self.registry = self._build_tool_registry()
         self.loop.working_root = self.working_root
         self.loop.set_registry(self.registry)
 
@@ -491,13 +539,17 @@ class SessionRuntime:
         return session
 
     def switch_session(self, session_id: str | None) -> None:
-        if not session_id or session_id == self.session.session_id:
+        normalized_id = _normalise_session_id(session_id)
+        if normalized_id is None or normalized_id == self.session.session_id:
+            return
+        try:
+            path = _safe_session_path(self.root, normalized_id)
+        except (ValueError, OSError, RuntimeError):
+            return
+        if not path.is_file():
             return
         self._close_workers()
         self._cancel_cache_warming()
-        path = self.root / SESSIONS_DIR / f"{session_id}.jsonl"
-        if not path.is_file():
-            return
         old_id = self.session.session_id
         self.session = Session.load(path, self.root)
         self.loop.set_session(self.session)
@@ -552,6 +604,7 @@ class SessionRuntime:
         target: str | None = None,
         attachments: list[dict] | None = None,
     ) -> dict:
+        self._loop = asyncio.get_running_loop()
         self.switch_session(session_id)
         if target:
             # Orbital's pinned send: straight to the worker, zero management
@@ -714,6 +767,7 @@ class SessionRuntime:
         nonce: str | None,
         attachments: list[dict] | None = None,
     ) -> None:
+        self._loop = asyncio.get_running_loop()
         self.status = "running"
         self._broadcast_status("running")
         last_revision = -1
@@ -840,7 +894,7 @@ class RuntimeRegistry:
     """
 
     def __init__(self, ws_manager, transport_factory=None,
-                 memory_coordinator=None) -> None:
+                 memory_coordinator=None, reviewer=None) -> None:
         self._ws = ws_manager
         self._runtimes: dict[tuple[str, str], object] = {}
         # Legacy: the runtime the old project-scoped routes talk to. It is
@@ -851,6 +905,13 @@ class RuntimeRegistry:
         self._transport_factory = transport_factory
         # user_pinned 回合结束后的记忆记录协调器（D-048）。
         self._memory = memory_coordinator
+        # Phase 3: Manager review policy (deterministic default; tests may
+        # inject a deterministic fake reviewer).
+        self._reviewer = reviewer
+        # In-flight guard + task handles; persisted review events remain the
+        # source of truth, this only prevents duplicate concurrent work.
+        self._review_inflight: set[tuple[str, str, str, str]] = set()
+        self._review_tasks: dict[tuple[str, str, str, str], asyncio.Task] = {}
 
     # ---------- legacy project-scoped view ----------
 
@@ -895,6 +956,9 @@ class RuntimeRegistry:
             runtime = self._runtime_for(
                 project_id, root, Session.load(latest, root), card_id)
         self._legacy_manager[project_id] = runtime
+        if isinstance(runtime, SessionRuntime):
+            self._schedule_pending_child_reviews(
+                project_id, root, runtime.session.session_id)
         return runtime
 
     # ---------- session-scoped view ----------
@@ -936,17 +1000,1004 @@ class RuntimeRegistry:
         session_id: str,
         card_id: str | None = None,
     ):
+        normalized_id = _normalise_session_id(session_id)
+        if normalized_id is None:
+            return None
+        session_id = normalized_id
         existing = self.get_session(project_id, session_id)
         if existing is not None:
+            if isinstance(existing, SessionRuntime):
+                self._schedule_pending_child_reviews(
+                    project_id, Path(root), existing.session.session_id)
             return existing
         root = Path(root).resolve()
-        path = root / SESSIONS_DIR / f"{session_id}.jsonl"
+        try:
+            path = _safe_session_path(root, session_id)
+        except (ValueError, OSError, RuntimeError):
+            return None
         if not path.is_file():
             return None
-        return self._runtime_for(
+        runtime = self._runtime_for(
             project_id, root, Session.load(path, root), card_id)
+        if isinstance(runtime, SessionRuntime):
+            self._schedule_pending_child_reviews(
+                project_id, root, runtime.session.session_id)
+        return runtime
+
+    # ---------- Web Manager → Worker child session dispatch (phase 1) ----------
+
+    async def _dispatch_worker_async(
+        self,
+        project_id: str,
+        root: Path,
+        parent_session_id: str,
+        worker: str,
+        task: str,
+        label: str | None,
+    ) -> dict:
+        from keeper.web.worker_dispatch import WEB_WORKER_SLUGS
+
+        root = Path(root).resolve()
+        if worker not in WEB_WORKER_SLUGS:
+            raise ValueError(
+                f"unsupported Web worker {worker!r}; "
+                f"supported: {', '.join(WEB_WORKER_SLUGS)}")
+        if not isinstance(parent_session_id, str) or not parent_session_id:
+            raise ValueError("parent session id is required")
+        normalized_parent_id = _normalise_session_id(parent_session_id)
+        if normalized_parent_id is None:
+            raise ValueError("invalid parent session id")
+        parent_session_id = normalized_parent_id
+        parent_path = _safe_session_path(root, parent_session_id)
+        if not parent_path.is_file():
+            raise ValueError(f"parent session not found: {parent_session_id}")
+        model = load_config(root=root).model
+        session = Session.create(
+            root,
+            model,
+            agent=worker,
+            parent_session_id=parent_session_id,
+            name=label,
+        )
+        runtime = self._runtime_for(project_id, root, session, None)
+        started = await runtime.send(task)
+        if not isinstance(started, dict) or started.get("status") not in (
+            "started", "queued",
+        ):
+            raise RuntimeError(
+                f"worker runtime did not start: {started!r}")
+        self._ws.broadcast(project_id, {
+            "type": "session.created",
+            "project_id": project_id,
+            "session_id": session.session_id,
+            "parent_session_id": parent_session_id,
+        })
+        return {
+            "status": "dispatched",
+            "session_id": session.session_id,
+            "parent_session_id": parent_session_id,
+            "worker": worker,
+            "worker_status": started.get("status"),
+        }
+
+    def dispatch_worker(
+        self,
+        project_id: str,
+        root: Path,
+        parent_session_id: str,
+        worker: str,
+        task: str,
+        label: str | None = None,
+        *,
+        loop: asyncio.AbstractEventLoop | None = None,
+    ) -> dict:
+        """Create a Worker child session and start it on the event loop.
+
+        Called from the Manager's tool executor thread; blocks only until the
+        child runtime has been registered and its turn task scheduled — never
+        until the Worker finishes.
+        """
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if loop is None:
+            if running is None:
+                raise RuntimeError("dispatch requires a running event loop")
+            loop = running
+        elif running is loop:
+            raise RuntimeError(
+                "dispatch_task must not run on the event loop thread")
+        coro = self._dispatch_worker_async(
+            project_id, root, parent_session_id, worker, task, label)
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        return future.result(timeout=15)
+
+    # ---------- Worker child session control (phase 2) ----------
+
+    def _child_session_for_control(
+        self, project_id: str, root: Path, child_session_id: str,
+    ) -> tuple[Session, bool]:
+        """Resolve the live child runtime's session or load it from disk.
+
+        Returns ``(session, close_after)``; a loaded session must be closed
+        by the caller when no runtime owns it.
+        """
+        from keeper.web.child_control import ChildControlError
+
+        normalized_id = _normalise_session_id(child_session_id)
+        if normalized_id is None or normalized_id != child_session_id:
+            raise ChildControlError(
+                "invalid_session_id",
+                status=422,
+                detail="invalid session_id",
+            )
+        child_session_id = normalized_id
+        runtime = self.get_session(project_id, child_session_id)
+        if runtime is not None:
+            return runtime.session, False
+        root = Path(root).resolve()
+        try:
+            path = _safe_session_path(root, child_session_id)
+        except (ValueError, OSError, RuntimeError) as exc:
+            raise ChildControlError(
+                "invalid_session_id", status=422, detail="invalid session path"
+            ) from exc
+        if not path.is_file():
+            raise ChildControlError(
+                "session_not_found",
+                status=404,
+                detail="Session not found",
+            )
+        return Session.load(path, root), True
+
+    def takeover_child_session(
+        self, project_id: str, root: Path, child_session_id: str,
+    ) -> dict:
+        from keeper.web import child_control
+
+        session, loaded = self._child_session_for_control(
+            project_id, root, child_session_id)
+        try:
+            result = child_control.takeover_child_session(
+                session, project_id=project_id, ws=self._ws)
+        finally:
+            if loaded:
+                session.close()
+        # A new user takeover stops any in-flight Manager review for this
+        # child; the review coroutine also re-checks control state itself.
+        self._cancel_child_reviews(project_id, child_session_id)
+        return result
+
+    def handback_child_session(
+        self, project_id: str, root: Path, child_session_id: str,
+    ) -> dict:
+        from keeper.web import child_control
+
+        session, loaded = self._child_session_for_control(
+            project_id, root, child_session_id)
+        try:
+            result = child_control.handback_child_session(
+                session, project_id=project_id, ws=self._ws)
+        finally:
+            if loaded:
+                session.close()
+        if result.get("status") in ("handed_back", "already_handed_back"):
+            self._schedule_child_review(
+                project_id,
+                Path(root),
+                child_session_id,
+                trigger="handback",
+                handback_at=result.get("handed_back_at"),
+                parent_session_id=result.get("parent_session_id"),
+            )
+        return result
+
+    def read_child_handback(
+        self, project_id: str, root: Path, child_session_id: str,
+    ) -> dict | None:
+        from keeper.web import child_control
+
+        session, loaded = self._child_session_for_control(
+            project_id, root, child_session_id)
+        try:
+            return child_control.read_handback_record(session)
+        finally:
+            if loaded:
+                session.close()
+
+    def read_child_review(
+        self, project_id: str, root: Path, child_session_id: str,
+    ) -> dict | None:
+        """Latest persisted Manager review event for one child session."""
+        from keeper.web import child_review
+
+        session, loaded = self._child_session_for_control(
+            project_id, root, child_session_id)
+        try:
+            event = child_review.latest_review_event(session)
+            if event is None:
+                return None
+            summary = child_review.review_summary(event)
+            return {
+                "session_id": session.session_id,
+                "parent_session_id": session.parent_session_id,
+                "controller": session.controller,
+                "lifecycle_status": session.lifecycle_status,
+                "review": summary,
+                "event": event,
+            }
+        finally:
+            if loaded:
+                session.close()
+
+    def claim_child_handback(
+        self, project_id: str, root: Path, child_session_id: str,
+    ) -> dict:
+        from keeper.web import child_control
+
+        session, loaded = self._child_session_for_control(
+            project_id, root, child_session_id)
+        try:
+            return child_control.claim_handback_for_manager(
+                session, project_id=project_id, ws=self._ws)
+        finally:
+            if loaded:
+                session.close()
+
+    async def manager_send_to_child(
+        self,
+        project_id: str,
+        root: Path,
+        child_session_id: str,
+        content: str,
+    ) -> dict:
+        """Minimal Manager control interface for an existing child session.
+
+        Not exposed as a Manager tool in this phase; it enforces the mutual
+        exclusion + handback-record-before-control rules for later wiring.
+        """
+        from keeper.web.child_control import (
+            ChildControlError,
+            assert_manager_may_send,
+        )
+
+        if not isinstance(content, str) or not content.strip():
+            raise ChildControlError(
+                "empty_content",
+                status=422,
+                detail="content is required",
+            )
+        runtime = self.get_session(project_id, child_session_id)
+        if runtime is None:
+            session, loaded = self._child_session_for_control(
+                project_id, root, child_session_id)
+            try:
+                assert_manager_may_send(session)
+            finally:
+                if loaded:
+                    session.close()
+            runtime = self.get_or_create_session(
+                project_id, Path(root).resolve(), child_session_id)
+            if runtime is None:
+                raise ChildControlError(
+                    "session_not_found",
+                    status=404,
+                    detail="Session not found",
+                )
+        assert_manager_may_send(runtime.session)
+        # A manual Manager send after claiming a handback (phase-2 control
+        # entry) resumes supervision from manager_review -> running. The
+        # Worker runtime itself never downgrades manager_review (phase-3
+        # protection against a turn bypassing an in-flight review).
+        if (
+            getattr(runtime.session, "parent_session_id", None)
+            and runtime.session.controller == "manager"
+            and runtime.session.lifecycle_status == "manager_review"
+        ):
+            runtime.session.set_control_state(lifecycle_status="running")
+        return await runtime.send(content)
+
+    # ---------- Manager review after handback (phase 3) ----------
+
+    def _sync_session_control_state(self, session) -> None:
+        """Refresh control fields from persisted meta before a review decision.
+
+        A review may await an async reviewer while a user takeover (possibly
+        through a separately loaded Session object) changes control. The JSONL
+        meta is the source of truth, so never trust the in-memory snapshot
+        across an await.
+        """
+        from keeper.session import read_session_meta
+
+        try:
+            meta = read_session_meta(session.path)
+        except Exception:  # noqa: BLE001 — best-effort refresh
+            return
+        if not isinstance(meta, dict):
+            return
+        for attr in (
+            "parent_session_id",
+            "controller",
+            "lifecycle_status",
+            "takeover_started_at",
+            "handed_back_at",
+            "last_controller_change_at",
+        ):
+            if attr in meta:
+                try:
+                    setattr(session, attr, meta.get(attr))
+                except Exception:  # noqa: BLE001
+                    logger.debug("control state refresh failed", exc_info=True)
+
+    @staticmethod
+    def _worker_is_active(runtime: Any) -> bool:
+        if runtime is None:
+            return False
+        task = getattr(runtime, "task", None)
+        if task is not None and not task.done():
+            return True
+        return getattr(runtime, "status", None) in ("running", "pending_approval")
+
+    @staticmethod
+    def _child_row_count(session) -> int:
+        try:
+            from keeper.web import child_control
+
+            return len(child_control.read_session_records(session.path))
+        except Exception:  # noqa: BLE001
+            return 0
+
+    @staticmethod
+    def _has_child_activity_since(session, start_row_count: int) -> bool:
+        """True when the Worker appended message/tool rows during a review."""
+        try:
+            from keeper.web import child_control
+
+            rows = child_control.read_session_records(session.path)
+        except Exception:  # noqa: BLE001
+            return False
+        for record in rows[start_row_count:]:
+            if record.get("type") in ("message", "worker_event"):
+                return True
+        return False
+
+    def _cancel_child_reviews(self, project_id: str, child_session_id: str) -> None:
+        for key, task in list(self._review_tasks.items()):
+            if key[0] == project_id and key[1] == child_session_id:
+                if not task.done():
+                    task.cancel()
+                self._review_tasks.pop(key, None)
+
+    def _schedule_child_review(
+        self,
+        project_id: str,
+        root: Path,
+        child_session_id: str,
+        *,
+        trigger: str = "handback",
+        handback_at: str | None = None,
+        followup_of_ts: float | None = None,
+        parent_session_id: str | None = None,
+    ) -> asyncio.Task | None:
+        """Schedule one Manager review task on the running event loop.
+
+        Auto review is only armed when the parent Manager runtime is already
+        open in this registry (the normal Web dispatch flow); without a
+        Manager runtime the handback stays persisted and is not guessed at.
+        """
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        runtime = self.get_session(project_id, child_session_id)
+        if parent_session_id is None and runtime is not None:
+            parent_session_id = getattr(runtime.session, "parent_session_id", None)
+        if not parent_session_id:
+            return None
+        parent = self.get_session(project_id, parent_session_id)
+        if not isinstance(parent, SessionRuntime):
+            legacy = self._legacy_manager.get(project_id)
+            if (
+                isinstance(legacy, SessionRuntime)
+                and getattr(legacy.session, "session_id", None) == parent_session_id
+            ):
+                parent = legacy
+            else:
+                return None
+        if trigger == "handback" and not handback_at and runtime is not None:
+            handback_at = getattr(runtime.session, "handed_back_at", None)
+        token = (
+            str(handback_at) if trigger == "handback"
+            else (str(followup_of_ts) if followup_of_ts is not None else "")
+        )
+        key = (project_id, child_session_id, trigger, token)
+        existing = self._review_tasks.get(key)
+        if existing is not None and not existing.done():
+            return None
+        if key in self._review_inflight:
+            return None
+        task = loop.create_task(
+            self._review_child_handback_async(
+                project_id,
+                Path(root),
+                child_session_id,
+                trigger=trigger,
+                expected_handback_at=handback_at,
+                followup_of_ts=followup_of_ts,
+                parent_runtime=parent,
+            )
+        )
+        self._review_tasks[key] = task
+
+        def _done(done_task: asyncio.Task, k: tuple = key) -> None:
+            if self._review_tasks.get(k) is done_task:
+                self._review_tasks.pop(k, None)
+            if done_task.cancelled():
+                return
+            exc = done_task.exception()
+            if exc is not None:
+                logger.warning("child session review task failed: %s", exc)
+
+        task.add_done_callback(_done)
+        return task
+
+    def _schedule_pending_child_reviews(
+        self, project_id: str, root: Path, parent_session_id: str
+    ) -> None:
+        """When a Manager runtime opens, consume persisted handoff_pending
+        children left by an earlier handback (no restart recovery beyond the
+        durable handback event itself)."""
+        from keeper.session import read_session_meta
+
+        sessions_dir = Path(root).resolve() / SESSIONS_DIR
+        if not sessions_dir.is_dir():
+            return
+        for path in sessions_dir.glob("*.jsonl"):
+            if path.stem == parent_session_id:
+                continue
+            try:
+                meta = read_session_meta(path)
+            except Exception:  # noqa: BLE001 — best-effort scan
+                continue
+            if meta.get("parent_session_id") != parent_session_id:
+                continue
+            if (meta.get("controller") or "manager") != "handoff_pending":
+                continue
+            self._schedule_child_review(
+                project_id,
+                root,
+                path.stem,
+                trigger="handback",
+                handback_at=meta.get("handed_back_at"),
+                parent_session_id=parent_session_id,
+            )
+
+    def _on_child_turn_finished(
+        self, project_id: str, root: Path, child_session_id: str
+    ) -> None:
+        """Hook fired by WorkerSessionRuntime after a supervised child turn.
+
+        Covers both a follow-up to a continue/retry decision and a deferred
+        first review for the current handback (Worker was still running when
+        the user handed control back).
+        """
+        runtime = self.get_session(project_id, child_session_id)
+        if runtime is None:
+            return
+        session = runtime.session
+        if (
+            not getattr(session, "parent_session_id", None)
+            or getattr(session, "controller", "manager") != "manager"
+            or getattr(session, "lifecycle_status", "") != "manager_review"
+        ):
+            return
+        try:
+            from keeper.web import child_review
+
+            active_followup = child_review.active_followup_review(session)
+        except Exception:  # noqa: BLE001 — hook must not break worker turn end
+            return
+        if active_followup is not None:
+            followup_of_ts = active_followup.get("ts")
+            if (
+                isinstance(followup_of_ts, (int, float))
+                and not isinstance(followup_of_ts, bool)
+            ):
+                self._schedule_child_review(
+                    project_id,
+                    Path(root),
+                    child_session_id,
+                    trigger="followup",
+                    followup_of_ts=float(followup_of_ts),
+                    parent_session_id=getattr(session, "parent_session_id", None),
+                )
+            return
+        handback_at = getattr(session, "handed_back_at", None)
+        if handback_at and child_review.review_for_handback(
+            session, handback_at
+        ) is None:
+            self._schedule_child_review(
+                project_id,
+                Path(root),
+                child_session_id,
+                trigger="handback",
+                handback_at=handback_at,
+                parent_session_id=getattr(session, "parent_session_id", None),
+            )
+
+    async def review_child_handback(
+        self,
+        project_id: str,
+        root: Path,
+        child_session_id: str,
+        *,
+        trigger: str = "handback",
+        handback_at: str | None = None,
+        followup_of_ts: float | None = None,
+    ) -> dict:
+        """Run (or explicitly retry) the Manager review for one child session."""
+        return await self._review_child_handback_async(
+            project_id,
+            Path(root),
+            child_session_id,
+            trigger=trigger,
+            expected_handback_at=handback_at,
+            followup_of_ts=followup_of_ts,
+            parent_runtime=None,
+        )
+
+    async def _review_child_handback_async(
+        self,
+        project_id: str,
+        root: Path,
+        child_session_id: str,
+        *,
+        trigger: str = "handback",
+        expected_handback_at: str | None = None,
+        followup_of_ts: float | None = None,
+        parent_runtime: SessionRuntime | None = None,
+    ) -> dict:
+        from keeper.web import child_review
+        from keeper.web.child_control import ChildControlError
+
+        root = Path(root).resolve()
+        try:
+            session, loaded = self._child_session_for_control(
+                project_id, root, child_session_id)
+        except ChildControlError as exc:
+            return {"status": "skipped", "reason": exc.code}
+        child_runtime = None if loaded else self.get_session(project_id, child_session_id)
+        try:
+            self._sync_session_control_state(session)
+            if (
+                not getattr(session, "parent_session_id", None)
+                or getattr(session, "agent", None) == "manager"
+            ):
+                return {"status": "skipped", "reason": "not_worker_child"}
+            manager_runtime = parent_runtime
+            if manager_runtime is None and session.parent_session_id:
+                candidate = self.get_session(project_id, session.parent_session_id)
+                if isinstance(candidate, SessionRuntime):
+                    manager_runtime = candidate
+
+            if trigger == "followup":
+                if followup_of_ts is None:
+                    latest = child_review.latest_review_event(session)
+                    ts = latest.get("ts") if latest else None
+                    if isinstance(ts, (int, float)) and not isinstance(ts, bool):
+                        followup_of_ts = float(ts)
+                if followup_of_ts is None:
+                    return {"status": "skipped", "reason": "no_followup_trigger"}
+            else:
+                trigger = "handback"
+                if expected_handback_at is None:
+                    expected_handback_at = session.handed_back_at
+
+            token = (
+                str(expected_handback_at) if trigger == "handback"
+                else str(followup_of_ts)
+            )
+            key = (project_id, child_session_id, trigger, token)
+            if key in self._review_inflight:
+                return {"status": "skipped", "reason": "review_in_progress"}
+            existing = None
+            if trigger == "handback" and expected_handback_at:
+                existing = child_review.review_for_handback(
+                    session, expected_handback_at)
+            elif trigger == "followup" and followup_of_ts is not None:
+                existing = child_review.review_for_followup(
+                    session, followup_of_ts)
+            if existing is not None:
+                return {
+                    "status": "skipped",
+                    "reason": "already_reviewed",
+                    "review": child_review.review_summary(existing),
+                }
+            if session.controller == "user":
+                return {"status": "skipped", "reason": "user_control"}
+            if session.lifecycle_status == "cancelled":
+                return {"status": "skipped", "reason": "session_cancelled"}
+            if trigger == "handback":
+                if not (
+                    session.controller == "handoff_pending"
+                    or (
+                        session.controller == "manager"
+                        and session.lifecycle_status == "manager_review"
+                    )
+                ):
+                    return {"status": "skipped", "reason": "not_handoff_pending"}
+            else:
+                if not (
+                    session.controller == "manager"
+                    and session.lifecycle_status == "manager_review"
+                ):
+                    return {"status": "skipped", "reason": "control_changed"}
+
+            self._review_inflight.add(key)
+            try:
+                return await self._review_child_handback_inner(
+                    project_id,
+                    root,
+                    child_session_id,
+                    session=session,
+                    child_runtime=child_runtime,
+                    manager_runtime=manager_runtime,
+                    trigger=trigger,
+                    expected_handback_at=expected_handback_at,
+                    followup_of_ts=followup_of_ts,
+                )
+            finally:
+                self._review_inflight.discard(key)
+        finally:
+            if loaded:
+                try:
+                    session.close()
+                except Exception:
+                    logger.debug("review child session close failed", exc_info=True)
+
+    async def _review_child_handback_inner(
+        self,
+        project_id: str,
+        root: Path,
+        child_session_id: str,
+        *,
+        session: Session,
+        child_runtime: Any,
+        manager_runtime: SessionRuntime | None,
+        trigger: str,
+        expected_handback_at: str | None,
+        followup_of_ts: float | None,
+    ) -> dict:
+        from keeper.web import child_control, child_review
+        from keeper.web.child_control import (
+            ChildControlError,
+            broadcast_control_change,
+        )
+
+        now = time.time()
+        handback_data = child_control.read_handback_record(session)
+        if handback_data is None:
+            context = child_review.build_review_context(
+                session, {}, runtime=child_runtime, trigger=trigger,
+                followup_of_ts=followup_of_ts,
+            )
+            retries = int(
+                (context.get("review_history") or {}).get("auto_retries") or 0)
+            result = child_review.ManagerReviewResult(
+                decision="blocked",
+                reason="handback_record_missing",
+                summary="Handback record is missing; Manager cannot safely review.",
+                retryable=False,
+                retry_count=retries,
+                reviewed_at=child_review._iso(now),
+                handback_at=expected_handback_at or session.handed_back_at,
+                trigger=trigger,
+                followup_of_ts=followup_of_ts,
+                manager_session_id=session.parent_session_id,
+                worker=session.agent,
+            )
+            if session.controller in ("handoff_pending", "manager"):
+                try:
+                    child_review.record_manager_review(
+                        session, result, context=context, ts=now)
+                    session.set_control_state(lifecycle_status="blocked")
+                    broadcast_control_change(
+                        self._ws, project_id, "manager_review", session,
+                        extra={
+                            "decision": "blocked",
+                            "reason": result.reason,
+                            "retry_count": result.retry_count,
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.warning("missing-record review persist failed", exc_info=True)
+            return {
+                "status": "reviewed",
+                **result.event_fields(),
+            }
+
+        # Handback record is always read BEFORE claiming control.
+        if expected_handback_at is None:
+            expected_handback_at = session.handed_back_at
+        try:
+            child_control.claim_handback_for_manager(
+                session, project_id=project_id, ws=self._ws)
+        except ChildControlError as exc:
+            return {"status": "aborted", "reason": exc.code}
+
+        # A handback can arrive while the Worker is still running. Reviewing
+        # now would either be stale or permanently block on worker_running;
+        # keep Manager review pending and let the turn-end hook re-open it.
+        if self._worker_is_active(child_runtime):
+            defer_ts = time.time()
+            try:
+                already_deferred = child_review.review_marker_exists(
+                    session,
+                    "manager_review_deferred",
+                    handback_at=expected_handback_at,
+                    followup_of_ts=followup_of_ts,
+                )
+            except Exception:  # noqa: BLE001 — idempotency probe is best-effort
+                already_deferred = False
+            if not already_deferred:
+                try:
+                    session.record_control_event(
+                        "manager_review_deferred",
+                        ts=defer_ts,
+                        at=child_review._iso(defer_ts),
+                        trigger=trigger,
+                        handback_at=expected_handback_at,
+                        followup_of_ts=followup_of_ts,
+                        reason="worker_running",
+                        worker_status=getattr(child_runtime, "status", None),
+                        controller=session.controller,
+                        lifecycle_status=session.lifecycle_status,
+                    )
+                    broadcast_control_change(
+                        self._ws, project_id, "manager_review_deferred", session,
+                        extra={"reason": "worker_running"},
+                    )
+                except Exception:  # noqa: BLE001 — audit cannot break the review loop
+                    logger.debug("review defer audit failed", exc_info=True)
+            return {"status": "deferred", "reason": "worker_running"}
+
+        context = child_review.build_review_context(
+            session,
+            handback_data,
+            runtime=child_runtime,
+            trigger=trigger,
+            followup_of_ts=followup_of_ts,
+        )
+        reviewer = self._reviewer or child_review.default_manager_reviewer()
+        retries = int(
+            (context.get("review_history") or {}).get("auto_retries") or 0)
+        review_start_row_count = self._child_row_count(session)
+        try:
+            raw = reviewer(context, manager_runtime=manager_runtime)
+            if inspect.isawaitable(raw):
+                raw = await raw
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — reviewer failure is blocked
+            raw = child_review.ManagerReviewResult(
+                decision="blocked",
+                reason="reviewer_error",
+                summary=f"Manager reviewer failed: {type(exc).__name__}: {exc}",
+                retryable=False,
+                retry_count=retries,
+                reviewed_at=child_review._iso(time.time()),
+            )
+
+        # Refresh persisted control state across the reviewer await: a user
+        # takeover may have used a separately loaded Session object.
+        self._sync_session_control_state(session)
+        abort_reason: str | None = None
+        if session.controller != "manager":
+            abort_reason = f"controller_{session.controller}"
+        elif expected_handback_at and session.handed_back_at != expected_handback_at:
+            abort_reason = "handback_changed"
+        elif session.lifecycle_status != "manager_review":
+            abort_reason = f"lifecycle_{session.lifecycle_status}"
+        elif self._worker_is_active(child_runtime):
+            abort_reason = "worker_running"
+        elif self._has_child_activity_since(session, review_start_row_count):
+            abort_reason = "worker_activity_during_review"
+        if abort_reason:
+            try:
+                session.record_control_event(
+                    "manager_review_aborted",
+                    ts=time.time(),
+                    at=child_review._iso(time.time()),
+                    trigger=trigger,
+                    handback_at=expected_handback_at,
+                    followup_of_ts=followup_of_ts,
+                    reason=abort_reason,
+                    controller=session.controller,
+                    lifecycle_status=session.lifecycle_status,
+                )
+            except Exception:  # noqa: BLE001
+                logger.debug("review abort audit failed", exc_info=True)
+            if abort_reason in ("worker_running", "worker_activity_during_review"):
+                # The Worker moved during review. Re-open the pending review
+                # once this task has released its in-flight slot; if the
+                # Worker is still running, the inner review defers again and
+                # the turn-end hook picks it up when the turn completes.
+                def _reopen_review(
+                    pid: str = project_id,
+                    root_path: Path = Path(root),
+                    child_id: str = child_session_id,
+                    trg: str = trigger,
+                    hb: str | None = expected_handback_at,
+                    fts: float | None = followup_of_ts,
+                    parent_id: str | None = session.parent_session_id,
+                ) -> None:
+                    try:
+                        self._schedule_child_review(
+                            pid,
+                            root_path,
+                            child_id,
+                            trigger=trg,
+                            handback_at=hb if trg == "handback" else None,
+                            followup_of_ts=fts if trg == "followup" else None,
+                            parent_session_id=parent_id,
+                        )
+                    except Exception:  # noqa: BLE001
+                        logger.debug("review reopen scheduling failed", exc_info=True)
+
+                try:
+                    asyncio.get_running_loop().call_later(0.02, _reopen_review)
+                except RuntimeError:
+                    pass
+            return {"status": "aborted", "reason": abort_reason}
+
+        result = child_review.coerce_review_result(raw, context)
+        result.handback_at = expected_handback_at
+        result.trigger = trigger
+        result.followup_of_ts = followup_of_ts
+        result.manager_session_id = session.parent_session_id
+        result.worker = session.agent
+        result = child_review.enforce_review_rules(result, context)
+
+        if result.decision == "accept":
+            event = child_review.record_manager_review(
+                session, result, context=context)
+            session.set_control_state(lifecycle_status="succeeded")
+            broadcast_control_change(
+                self._ws, project_id, "manager_review", session,
+                extra={
+                    "decision": result.decision,
+                    "reason": result.reason,
+                    "retry_count": result.retry_count,
+                },
+            )
+            return {"status": "reviewed", **result.event_fields(), "event": event}
+
+        if result.decision == "blocked":
+            event = child_review.record_manager_review(
+                session, result, context=context)
+            session.set_control_state(lifecycle_status="blocked")
+            broadcast_control_change(
+                self._ws, project_id, "manager_review", session,
+                extra={
+                    "decision": result.decision,
+                    "reason": result.reason,
+                    "retry_count": result.retry_count,
+                },
+            )
+            return {"status": "reviewed", **result.event_fields(), "event": event}
+
+        # continue / retry: must reuse the live child runtime and same session.
+        live = self.get_session(project_id, child_session_id)
+        if live is None or not callable(getattr(live, "send", None)):
+            result.decision = "blocked"
+            result.reason = "worker_runtime_missing"
+            result.summary = (
+                "Worker runtime is not available; cannot continue the same Worker session."
+            )
+            result.next_instruction = None
+            result.retry_count = retries
+            result.retryable = bool(
+                ((context.get("evidence") or {}).get("failure") or {}).get("retryable")
+            )
+            event = child_review.record_manager_review(
+                session, result, context=context)
+            session.set_control_state(lifecycle_status="blocked")
+            broadcast_control_change(
+                self._ws, project_id, "manager_review", session,
+                extra={
+                    "decision": result.decision,
+                    "reason": result.reason,
+                    "retry_count": result.retry_count,
+                },
+            )
+            return {"status": "reviewed", **result.event_fields(), "event": event}
+
+        instruction = result.next_instruction
+        if not isinstance(instruction, str) or not instruction.strip():
+            # Defensive: enforce_review_rules already rejects missing text.
+            result.decision = "blocked"
+            result.reason = "continue_instruction_missing"
+            result.summary = "No instruction is available to continue the Worker."
+            event = child_review.record_manager_review(
+                session, result, context=context)
+            session.set_control_state(lifecycle_status="blocked")
+            broadcast_control_change(
+                self._ws, project_id, "manager_review", session,
+                extra={"decision": result.decision, "reason": result.reason},
+            )
+            return {"status": "reviewed", **result.event_fields(), "event": event}
+
+        # Persist the decision before starting the Worker turn so retry_count
+        # and follow-up-review detection are durable facts even if the Worker
+        # finishes immediately. Control guard is re-checked synchronously.
+        if session.controller != "manager" or (
+            expected_handback_at
+            and session.handed_back_at != expected_handback_at
+        ):
+            return {"status": "aborted", "reason": "control_changed"}
+        event = child_review.record_manager_review(
+            session, result, context=context)
+        session.set_control_state(lifecycle_status="running")
+        broadcast_control_change(
+            self._ws, project_id, "manager_review", session,
+            extra={
+                "decision": result.decision,
+                "reason": result.reason,
+                "retry_count": result.retry_count,
+            },
+        )
+        try:
+            sent = await self.manager_send_to_child(
+                project_id, root, child_session_id, instruction)
+            if not isinstance(sent, dict) or sent.get("status") not in (
+                "started", "queued",
+            ):
+                raise RuntimeError(f"worker send did not start: {sent!r}")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — audit and block safely
+            fail_now = time.time()
+            try:
+                session.record_control_event(
+                    "manager_review_send_failed",
+                    ts=fail_now,
+                    at=child_review._iso(fail_now),
+                    trigger=trigger,
+                    handback_at=expected_handback_at,
+                    followup_of_ts=followup_of_ts,
+                    decision=result.decision,
+                    retry_count=result.retry_count,
+                    error=f"{type(exc).__name__}: {exc}",
+                )
+                if (
+                    session.controller == "manager"
+                    and (
+                        not expected_handback_at
+                        or session.handed_back_at == expected_handback_at
+                    )
+                ):
+                    session.set_control_state(lifecycle_status="blocked")
+                    broadcast_control_change(
+                        self._ws, project_id, "manager_review", session,
+                        extra={
+                            "decision": "blocked",
+                            "reason": "review_send_failed",
+                            "retry_count": result.retry_count,
+                        },
+                    )
+            except Exception:  # noqa: BLE001
+                logger.warning("review send failure audit failed", exc_info=True)
+            return {
+                "status": "send_failed",
+                "decision": result.decision,
+                "reason": f"{type(exc).__name__}: {exc}",
+                "event": event,
+            }
+        return {"status": "reviewed", **result.event_fields(), "event": event}
 
     def close_session(self, project_id: str, session_id: str) -> bool:
+        self._cancel_child_reviews(project_id, session_id)
         runtime = self._runtimes.pop((project_id, session_id), None)
         if runtime is None:
             return False
@@ -962,6 +2013,11 @@ class RuntimeRegistry:
         return True
 
     def close_project(self, project_id: str) -> None:
+        for key, task in list(self._review_tasks.items()):
+            if key[0] == project_id:
+                if not task.done():
+                    task.cancel()
+                self._review_tasks.pop(key, None)
         for _pid, session_id in [
             (pid, sid) for (pid, sid) in self._runtimes if pid == project_id
         ]:
@@ -996,6 +2052,7 @@ class RuntimeRegistry:
                 session_id=session.session_id,
                 memory_coordinator=self._memory,
                 transport_factory=self._transport_factory,
+                worker_dispatcher=self.dispatch_worker,
             )
             self._legacy_manager.setdefault(project_id, runtime)
         else:
@@ -1014,6 +2071,11 @@ class RuntimeRegistry:
         runtime._on_session_changed = (
             lambda old_id, new_id, r=runtime: self._rekey(r, old_id, new_id)
         )
+        if hasattr(runtime, "_on_child_turn_finished"):
+            runtime._on_child_turn_finished = (
+                lambda session_id, pid=runtime.project_id, root=runtime.root:
+                    self._on_child_turn_finished(pid, root, session_id)
+            )
 
     def _rekey(self, runtime, old_id: str, new_id: str) -> None:
         self._runtimes.pop((runtime.project_id, old_id), None)

@@ -230,6 +230,7 @@ def _build_registry(
     *,
     current_session_id: str | Callable[[], str | None] | None = None,
     working_root: Path | None = None,
+    extra_tools: Iterable[Any] = (),
 ) -> Registry:
     root = Path(root).resolve()
     # 会话级 worktree：文件 / shell 工具以 working_root 为工作目录；项目记忆、
@@ -273,6 +274,8 @@ def _build_registry(
             ListSessionsTool(root, current_session_id=current_session_id),
             ReadSessionTool(root),
         ])
+    # 调用方注入的上下文专用工具（例如 Web 管理者的子会话派发工具）。
+    tools.extend(extra_tools)
     return Registry(tools)
 
 

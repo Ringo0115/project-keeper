@@ -814,6 +814,23 @@ function renderChat(props: {
   project?: Project;
   onRefreshProject?: (id: string) => void;
   onOpenWorker?: (target: WorkerPanelTarget) => void;
+  managedChild?: {
+    worker: string;
+    parentSessionId: string;
+    parentName?: string | null;
+    controller: 'manager' | 'user' | 'handoff_pending';
+    lifecycleStatus:
+      | 'queued' | 'running' | 'awaiting_approval' | 'user_takeover'
+      | 'manager_review' | 'succeeded' | 'failed' | 'blocked' | 'cancelled';
+    takeoverStartedAt?: string | null;
+    handedBackAt?: string | null;
+    review?: {
+      decision: 'accept' | 'continue' | 'retry' | 'blocked';
+      reason?: string | null;
+      summary?: string | null;
+    } | null;
+  } | null;
+  onRefreshSessions?: () => void | Promise<unknown>;
 }) {
   return act(async () => {
     root.render(
@@ -825,6 +842,8 @@ function renderChat(props: {
         agentStatus={(props.agentStatus ?? 'idle') as never}
         agents={props.agents ?? []}
         sessionId={props.sessionId}
+        managedChild={props.managedChild}
+        onRefreshSessions={props.onRefreshSessions}
         initialDraft={props.initialDraft}
         onDraftConsumed={props.onDraftConsumed}
       />,
@@ -8293,5 +8312,144 @@ describe('ChatView: cloud execution', () => {
     expect(cloudDispatchCalls).toHaveLength(1);
     expect(cloudDispatchCalls[0].project_id).toBe('p1');
     expect(cloudDispatchCalls[0].prompt).toBe('修复登录');
+  });
+});
+
+describe('ChatView: phase 2 worker child takeover controls', () => {
+  const childBase = {
+    worker: 'claude-code',
+    parentSessionId: 'parent-1',
+    parentName: 'Parent chat',
+    takeoverStartedAt: null,
+    handedBackAt: null,
+  };
+
+  it('manager-controlled child stays read-only with takeover and stop', async () => {
+    await renderChat({
+      sessionId: 'child-1',
+      agentStatus: 'running',
+      managedChild: {
+        ...childBase,
+        controller: 'manager',
+        lifecycleStatus: 'running',
+      },
+    });
+    await flushEffects();
+
+    expect(container.querySelector('[data-testid="managed-child-bar"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="managed-child-takeover"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="managed-child-stop"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="managed-child-input"]')).toBeNull();
+    expect(container.querySelector('[data-testid="composer-box"]')).toBeNull();
+  });
+
+  it('takeover posts to the child session endpoint and refreshes sessions', async () => {
+    const refresh = vi.fn();
+    await renderChat({
+      sessionId: 'child-1',
+      agentStatus: 'running',
+      managedChild: {
+        ...childBase,
+        controller: 'manager',
+        lifecycleStatus: 'running',
+      },
+      onRefreshSessions: refresh,
+    });
+    await flushEffects();
+
+    const takeover = container.querySelector(
+      '[data-testid="managed-child-takeover"]',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      takeover.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushEffects();
+
+    expect(apiCalls).toContain('/api/v2/agents/p1/sessions/child-1/takeover');
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it('user-controlled child shows input, send and handback (not takeover)', async () => {
+    const refresh = vi.fn();
+    await renderChat({
+      sessionId: 'child-1',
+      agentStatus: 'running',
+      managedChild: {
+        ...childBase,
+        controller: 'user',
+        lifecycleStatus: 'user_takeover',
+        takeoverStartedAt: '2026-12-23T10:00:00+00:00',
+      },
+      onRefreshSessions: refresh,
+    });
+    await flushEffects();
+
+    const input = container.querySelector(
+      '[data-testid="managed-child-input"]',
+    ) as HTMLTextAreaElement;
+    expect(input).toBeTruthy();
+    expect(container.querySelector('[data-testid="managed-child-send"]')).toBeTruthy();
+    const handback = container.querySelector(
+      '[data-testid="managed-child-handback"]',
+    ) as HTMLButtonElement;
+    expect(handback).toBeTruthy();
+    expect(container.querySelector('[data-testid="managed-child-takeover"]')).toBeNull();
+    expect(container.querySelector('[data-testid="composer-box"]')).toBeNull();
+
+    await act(async () => {
+      handback.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await flushEffects();
+    expect(apiCalls).toContain('/api/v2/agents/p1/sessions/child-1/handback');
+    expect(refresh).toHaveBeenCalled();
+  });
+
+  it('handoff_pending shows waiting-for-Manager state without controls', async () => {
+    await renderChat({
+      sessionId: 'child-1',
+      agentStatus: 'idle',
+      managedChild: {
+        ...childBase,
+        controller: 'handoff_pending',
+        lifecycleStatus: 'manager_review',
+        takeoverStartedAt: '2026-12-23T10:00:00+00:00',
+        handedBackAt: '2026-12-23T10:05:00+00:00',
+      },
+    });
+    await flushEffects();
+
+    expect(
+      container.querySelector('[data-testid="managed-child-handoff-pending"]'),
+    ).toBeTruthy();
+    expect(container.querySelector('[data-testid="managed-child-input"]')).toBeNull();
+    expect(container.querySelector('[data-testid="managed-child-takeover"]')).toBeNull();
+    expect(container.querySelector('[data-testid="managed-child-handback"]')).toBeNull();
+  });
+
+  it('shows the persisted Manager review decision and reason', async () => {
+    await renderChat({
+      sessionId: 'child-1',
+      agentStatus: 'idle',
+      managedChild: {
+        ...childBase,
+        controller: 'manager',
+        lifecycleStatus: 'blocked',
+        handedBackAt: '2026-12-23T10:05:00+00:00',
+        review: {
+          decision: 'blocked',
+          reason: 'verification_evidence_missing',
+          summary: 'Worker reported completion without deterministic evidence',
+        },
+      },
+    });
+    await flushEffects();
+
+    const review = container.querySelector('[data-testid="managed-child-review"]');
+    expect(review).toBeTruthy();
+    expect(review?.textContent).toContain('Worker reported completion without deterministic evidence');
   });
 });
